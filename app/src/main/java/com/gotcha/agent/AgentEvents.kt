@@ -52,6 +52,25 @@ interface AgentEvents {
     fun onPermissionRequest(marker: String)
 
     /**
+     * Blocks until the special-access [marker] is actually granted, or a timeout
+     * expires; returns whether it is granted.
+     *
+     * This must not resolve on "the user came back to the app": the agent
+     * reaches a permission request while the app is still in front, and the
+     * user's return says nothing about what they toggled. Only the grant itself
+     * answers the question.
+     */
+    suspend fun awaitSpecialAccessGrant(marker: String): Boolean = false
+
+    /**
+     * Whether the special-access [marker] is actually granted right now.
+     *
+     * Checked rather than inferred, so a refused or abandoned request retries
+     * nothing.
+     */
+    fun isSpecialAccessGranted(marker: String): Boolean = false
+
+    /**
      * A tool just reported that it needs the runtime [permission] it names.
      * The host should explain why and raise the system dialog, returning
      * whether the permission ended up granted — the engine retries the call

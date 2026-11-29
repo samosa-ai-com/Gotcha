@@ -147,6 +147,12 @@ data class Settings(
     /** The signed-in user's name, cached from the last profile read so the drawer can show it offline. */
     val samosaDisplayName: String = "",
     val subAgentModel: String = "", // empty = same as main agent
+    /**
+     * Gateway model the `generate_image` tool calls, chosen in AI config.
+     * Empty means [DEFAULT_IMAGE_MODEL]. Stored as the real model id (e.g.
+     * `samosa-image-small`) so the label cannot drift from what is callable.
+     */
+    val imageModel: String = "",
     val navigatorModel: String = "", // empty = same as main model
     val maxToolRounds: Int = 300,
     val maxRepeatedToolCalls: Int = 20,
@@ -477,6 +483,21 @@ data class Settings(
     companion object {
         const val DEFAULT_BASE_URL = "https://api.openai.com/v1/"
         const val DEFAULT_MODEL = "chai-small"
+
+        /**
+         * Gateway model used by the `generate_image` tool.
+         *
+         * A virtual model, not a provider model: which backend actually renders
+         * the image is a server-side routing decision the user never sees, and
+         * naming a backend here would leak an operational detail into a public
+         * repository. The id is the same one the server publishes in
+         * `/v1/models` (categorised `image`), so the label cannot drift from
+         * what is callable.
+         *
+         * "Small" is the fast, everyday tier. A larger paid tier
+         * (`samosa-image-medium`) is planned for Pro and is not wired yet.
+         */
+        const val DEFAULT_IMAGE_MODEL = "samosa-image-small"
     }
 }
 
@@ -695,6 +716,7 @@ class SettingsRepository(context: Context) : SettingsStore {
         samosaEmail = string(KEY_SAMOSA_EMAIL),
         samosaDisplayName = string(KEY_SAMOSA_DISPLAY_NAME),
         subAgentModel = string(KEY_SUB_AGENT_MODEL),
+        imageModel = string(KEY_IMAGE_MODEL),
         navigatorModel = string(KEY_NAVIGATOR_MODEL),
         maxToolRounds = prefs.getInt(KEY_MAX_TOOL_ROUNDS, 300),
         maxRepeatedToolCalls = prefs.getInt(KEY_MAX_REPEATED_TOOL_CALLS, 20),
@@ -795,6 +817,7 @@ class SettingsRepository(context: Context) : SettingsStore {
             .putString(KEY_BASE_URL, settings.baseUrl)
             .putString(KEY_MODEL, settings.model)
             .putString(KEY_SUB_AGENT_MODEL, settings.subAgentModel)
+            .putString(KEY_IMAGE_MODEL, settings.imageModel)
             .putString(KEY_NAVIGATOR_MODEL, settings.navigatorModel)
             .putInt(KEY_MAX_TOOL_ROUNDS, settings.maxToolRounds)
             .putInt(KEY_MAX_REPEATED_TOOL_CALLS, settings.maxRepeatedToolCalls)
@@ -1004,6 +1027,7 @@ class SettingsRepository(context: Context) : SettingsStore {
         const val KEY_SAMOSA_EMAIL = "samosa_email"
         const val KEY_SAMOSA_DISPLAY_NAME = "samosa_display_name"
         const val KEY_SUB_AGENT_MODEL = "sub_agent_model"
+        const val KEY_IMAGE_MODEL = "image_model"
         const val KEY_NAVIGATOR_MODEL = "navigator_model"
         const val KEY_MAX_TOOL_ROUNDS = "max_tool_rounds"
         const val KEY_MAX_REPEATED_TOOL_CALLS = "max_repeated_tool_calls"

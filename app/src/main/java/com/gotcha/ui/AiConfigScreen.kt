@@ -67,6 +67,10 @@ fun AiConfigScreen(
     onSave: ((Settings) -> Settings) -> Unit,
     onBack: () -> Unit,
     onTestConnection: suspend (Settings) -> Result<String>,
+    /** The image models this endpoint advertises, for the picker below the main model. */
+    onRefreshImageModels: suspend (Settings) -> Result<List<String>> = {
+        Result.failure(Exception("Not available"))
+    },
     onRefreshChatModels: suspend (Settings) -> Result<List<String>> = {
         Result.failure(Exception("Not available"))
     },
@@ -96,6 +100,9 @@ fun AiConfigScreen(
     var samosaEmail by remember { mutableStateOf(initial.samosaEmail) }
     var samosaBusy by remember { mutableStateOf(false) }
     var subAgentModel by remember { mutableStateOf(initial.subAgentModel) }
+    var imageModel by remember { mutableStateOf(initial.imageModel) }
+    var availableImageModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var refreshingImageModels by remember { mutableStateOf(false) }
     var navigatorModel by remember { mutableStateOf(initial.navigatorModel) }
     var maxToolRounds by remember { mutableStateOf(initial.maxToolRounds.toString()) }
     var maxRepeatedToolCalls by remember { mutableStateOf(initial.maxRepeatedToolCalls.toString()) }
@@ -166,6 +173,7 @@ fun AiConfigScreen(
         model = model.trim(),
         subAgentModel = subAgentModel.trim(),
         navigatorModel = navigatorModel.trim(),
+        imageModel = imageModel.trim(),
         maxToolRounds = maxToolRounds.toIntOrNull()?.takeIf { it > 0 } ?: 300,
         maxRepeatedToolCalls = maxRepeatedToolCalls.toIntOrNull()?.takeIf { it > 0 } ?: 20,
         maxNavigationToolCalls = maxNavigationToolCalls.toIntOrNull()?.takeIf { it > 0 } ?: 30,
@@ -229,6 +237,16 @@ fun AiConfigScreen(
             availableChatModels.firstOrNull { !isLocked(it) }?.let { replacement ->
                 status = localContext.getString(R.string.ai_config_model_not_in_plan, model, replacement)
                 model = replacement
+            }
+        }
+    }
+
+    val refreshImageModelsAction: () -> Unit = {
+        if (!refreshingImageModels) {
+            refreshingImageModels = true
+            scope.launch {
+                onRefreshImageModels(draftAiConfig()).onSuccess { availableImageModels = it }
+                refreshingImageModels = false
             }
         }
     }
@@ -425,6 +443,18 @@ fun AiConfigScreen(
                 }
             }
         }
+        // Image model, directly under the main model: it is the same kind of
+        // choice and belongs beside it, not folded into Advanced. The value is
+        // the real gateway model id (e.g. samosa-image-small) taken from the
+        // server's own list, so the label never drifts from what is callable.
+        ImageModelField(
+            options = availableImageModels,
+            selected = imageModel,
+            onPick = { imageModel = it },
+            locked = { m -> provider == LlmProvider.SAMOSA_AI && isLocked(m) },
+            onLocked = { openUpsell(UpsellReason.GENERAL) },
+            onRefresh = { refreshImageModelsAction() }
+        )
         // ---- Advanced: model overrides, agent-loop limits, maintenance ----
         // Collapsed by default. The fields' state lives at the top of this
         // composable and `applyAiConfig` reads it either way, so folding the
@@ -666,10 +696,73 @@ fun AiConfigScreen(
 }
 
 /**
- * One model in a model menu. A model outside the user's Samosa AI plan keeps
- * its place in the list, dimmed with a lock, and opens the Pro offer instead of
- * being chosen.
+ * The image model, shown under the main model.
+ *
+ * Options come from the server's own list filtered to image models, so the
+ * label is the real callable id (`samosa-image-small`) rather than a display
+ * name the app invents. A model the plan does not allow stays in the list,
+ * dimmed, and opens the upsell instead of being chosen — the same rule the chat
+ * models follow.
  */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ImageModelField(
+    options: List<String>,
+    selected: String,
+    onPick: (String) -> Unit,
+    locked: (String) -> Boolean,
+    onLocked: () -> Unit,
+    onRefresh: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    // Fall back to the documented default when the list has not loaded yet, so
+    // the field never shows an empty box the user cannot interpret.
+    val shown = selected.ifBlank {
+        options.firstOrNull { !locked(it) } ?: Settings.DEFAULT_IMAGE_MODEL
+    }
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = {
+            expanded = it
+            if (it) onRefresh()
+        }
+    ) {
+        OutlinedTextField(
+            value = shown,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(stringResource(R.string.ai_config_image_model)) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            modifier = Modifier.fillMaxWidth().menuAnchor().settingsField("settings_image_model")
+        )
+        SkinExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            if (options.isEmpty()) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.ai_config_no_models_found)) },
+                    onClick = { expanded = false }
+                )
+            }
+            options.forEach { m ->
+                ModelMenuItem(
+                    model = m,
+                    locked = locked(m),
+                    onPick = {
+                        onPick(m)
+                        expanded = false
+                    },
+                    onLocked = {
+                        expanded = false
+                        onLocked()
+                    }
+                )
+            }
+        }
+    }
+}
+
 @Composable
 internal fun ModelMenuItem(
     model: String,

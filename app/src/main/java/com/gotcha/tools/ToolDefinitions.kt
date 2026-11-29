@@ -1794,6 +1794,47 @@ object ToolDefinitions {
         }
     )
 
+    val generateImage = tool(
+        "generate_image",
+        "Generate an image from a text description and show it to the user in this chat. The image is " +
+            "saved into this chat's assets, so it appears alongside the conversation and survives a " +
+            "reload; the user can tap it to zoom and to save or share it. Use this whenever the user asks " +
+            "for a picture, drawing, illustration, render or design. Describe what you want in the prompt " +
+            "itself — the description is sent exactly as written, so include the subject, setting, style " +
+            "and lighting you want. Requires the Samosa AI provider and a signed-in session, and it costs " +
+            "the user credits, so do not call it speculatively. Only these sizes are supported: " +
+            "1024x1024 (square), 1536x1024 (landscape) and 1024x1536 (portrait).",
+        schema {
+            putJsonObject("properties") {
+                putJsonObject("prompt") {
+                    put("type", "string")
+                    put(
+                        "description",
+                        "What to draw, as a full description — subject, setting, style and lighting. " +
+                            "Sent to the image model verbatim."
+                    )
+                }
+                putJsonObject("size") {
+                    put("type", "string")
+                    putJsonArray("enum") { com.gotcha.tools.GenerateImageTool.SIZES.forEach { add(it) } }
+                    put(
+                        "description",
+                        "Output size: 1024x1024 square (default), 1536x1024 landscape, 1024x1536 portrait."
+                    )
+                }
+                putJsonObject("filename") {
+                    put("type", "string")
+                    put(
+                        "description",
+                        "Optional file name such as 'bicycle.png'. The chat folder is chosen for you; " +
+                            "a .png extension is added when omitted."
+                    )
+                }
+            }
+            putJsonArray("required") { add("prompt") }
+        }
+    )
+
     val sharePodcast = tool(
         "share_podcast",
         "Open the system share sheet for an audio file under the Gotcha folder — a generated podcast, a " +
@@ -3190,6 +3231,8 @@ object ToolDefinitions {
         synthesizePodcast, synthesizePodcastDialogue, sharePodcast,
         // Audio-file transcription via the STT API (Operator only)
         transcribeFile,
+        // Image generation via the Samosa gateway (Operator only)
+        generateImage,
         // Content search and file discovery
         glob, grep,
         // Web search + fetch

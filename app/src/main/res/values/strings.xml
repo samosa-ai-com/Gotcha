@@ -894,6 +894,11 @@
     <string name="message_copy_as_text">Copy as text</string>
     <string name="message_copy_as_markdown">Copy as markdown</string>
     <string name="message_attached_image">Attached image</string>
+    <string name="ai_config_image_model">Image model</string>
+    <string name="image_viewer_close">Close</string>
+    <string name="image_viewer_save">Save</string>
+    <string name="image_viewer_share">Share</string>
+    <string name="image_viewer_unreadable">This image could not be opened.</string>
     <string name="message_reasoning_process">💭 Reasoning process</string>
     <string name="message_toggle_reasoning">Toggle reasoning</string>
     <string name="message_general_agent">⚡ General Agent</string>

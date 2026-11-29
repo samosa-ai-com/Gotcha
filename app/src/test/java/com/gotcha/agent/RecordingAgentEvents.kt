@@ -76,6 +76,22 @@ class RecordingAgentEvents : AgentEvents {
         return permissionAnswer(permission)
     }
 
+    /**
+     * What [awaitSpecialAccessGrant] should answer.
+     *
+     * Counted, so a test can prove the loop actually blocked on it: the bug this
+     * replaced answered instantly, and only an assertion on the ask shows that.
+     */
+    var specialAccessAnswer: (String) -> Boolean = { false }
+    val specialAccessAsks = mutableListOf<String>()
+
+    override suspend fun awaitSpecialAccessGrant(marker: String): Boolean {
+        specialAccessAsks += marker
+        return specialAccessAnswer(marker)
+    }
+
+    override fun isSpecialAccessGranted(marker: String): Boolean = specialAccessAnswer(marker)
+
     override fun onHistoryReset() {
         historyResets++
     }
