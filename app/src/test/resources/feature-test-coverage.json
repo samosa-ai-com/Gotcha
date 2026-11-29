@@ -904,6 +904,14 @@
       "tier": "MANUAL_ONLY",
       "reason": "Needs an Android Context and a system service with real device state; no JVM-tier coverage yet — scheduled for the Robolectric tier.",
       "manualSteps": "With a timer ringing, ask the agent to dismiss it; confirm it stops."
+    },
+    {
+      "tool": "generate_image",
+      "tier": "ROBOLECTRIC",
+      "tests": [
+        "com.gotcha.tools.GenerateImageToolTest"
+      ],
+      "notes": "sends the virtual model name (never the upstream provider), forwards the prompt verbatim, saves into the chat folder, refuses an unsupported size, an empty prompt, a non-Samosa provider, a signed-out session and an oversized reply without writing a file, and cannot be steered outside the chat folder by a file name"
     }
   ]
 }

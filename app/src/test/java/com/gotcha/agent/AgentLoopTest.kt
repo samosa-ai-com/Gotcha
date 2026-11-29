@@ -148,8 +148,61 @@ class AgentLoopTest {
     }
 
     @Test
-    fun `a plain text response ends the loop after one call`() = runTest {
-        enqueueTextReply("No tools needed.")
+    fun `a tool needing all-files access blocks on the grant and then runs once`() = runTest {
+        // Write OUTSIDE the app sandbox, as the real chat folder is: that is the
+        // case that needs "All files access". A filesDir path needs no grant, so
+        // it would never exercise the gate at all.
+        ShadowExternalStorageManager.granted = false
+        val target = File(
+            android.os.Environment.getExternalStorageDirectory(),
+            "Gotcha/after-grant.txt"
+        )
+        target.delete()
+        enqueueToolCall("write_file", """{"path":"${target.absolutePath}","content":"granted"}""")
+        enqueueTextReply("Written.")
+        FileResolver.WORKING_DIR_BASE = android.os.Environment.getExternalStorageDirectory().absolutePath
+
+        // The user flips the switch WHILE the tool is blocked: the grant must
+        // arrive during the wait, not before the run, or the tool simply never
+        // asks and the test would prove nothing.
+        events.specialAccessAnswer = {
+            ShadowExternalStorageManager.granted = true
+            true
+        }
+
+        engine.run(AgentMode.OPERATOR)
+
+        assertEquals(
+            "the run must consult the special-access gate",
+            listOf(ToolResult.ALL_FILES_ACCESS),
+            events.specialAccessAsks
+        )
+        assertTrue("the tool did not run after the grant", target.isFile)
+        assertEquals("granted", target.readText())
+        target.delete()
+    }
+
+    @Test
+    fun `a denied all-files access reports the failure instead of retrying`() = runTest {
+        ShadowExternalStorageManager.granted = false
+        val target = File(
+            android.os.Environment.getExternalStorageDirectory(),
+            "Gotcha/never-written.txt"
+        )
+        target.delete()
+        enqueueToolCall("write_file", """{"path":"${target.absolutePath}","content":"x"}""")
+        enqueueTextReply("I still cannot write there.")
+        FileResolver.WORKING_DIR_BASE = android.os.Environment.getExternalStorageDirectory().absolutePath
+        events.specialAccessAnswer = { false }
+
+        engine.run(AgentMode.OPERATOR)
+
+        assertEquals(listOf(ToolResult.ALL_FILES_ACCESS), events.specialAccessAsks)
+        assertFalse("nothing may be written without the grant", target.exists())
+    }
+
+    @Test
+    fun `a plain text response ends the loop after one call`() = runTest {        enqueueTextReply("No tools needed.")
 
         engine.run(AgentMode.OPERATOR)
 

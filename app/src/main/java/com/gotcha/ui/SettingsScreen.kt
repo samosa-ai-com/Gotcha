@@ -87,6 +87,9 @@ fun SettingsScreen(
     onRefreshAudioModels: suspend (Settings) -> Pair<List<AudioModel>, List<AudioModel>> = {
         Pair(emptyList(), emptyList())
     },
+    onRefreshImageModels: suspend (Settings) -> Result<List<String>> = {
+        Result.failure(Exception("Not available"))
+    },
     onRefreshChatModels: suspend (Settings) -> Result<List<String>> = {
         Result.failure(Exception("Not available"))
     },
@@ -241,6 +244,7 @@ fun SettingsScreen(
                     onBack = backToHome,
                     onTestConnection = onTestConnection,
                     onRefreshChatModels = onRefreshChatModels,
+                    onRefreshImageModels = onRefreshImageModels,
                     onFetchAllowedModels = onFetchAllowedModels,
                     onSamosaSignIn = onSamosaSignIn,
                     onSamosaSignInWithGoogle = onSamosaSignInWithGoogle,

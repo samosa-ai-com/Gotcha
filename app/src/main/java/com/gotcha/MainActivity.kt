@@ -1399,6 +1399,18 @@ class MainActivity : ComponentActivity() {
                                 Pair(ttsModels, sttModels)
                             }
                         },
+                        onRefreshImageModels = { s ->
+                            withContext(Dispatchers.IO) {
+                                val client = LLMClient(
+                                    apiKey = s.effectiveApiKey,
+                                    baseUrl = s.effectiveBaseUrl,
+                                    model = s.model,
+                                    context = this@MainActivity,
+                                    apiTimeoutSeconds = s.apiTimeoutSeconds
+                                )
+                                client.listImageModels()
+                            }
+                        },
                         onRefreshChatModels = { s ->
                             withContext(Dispatchers.IO) {
                                 val client = LLMClient(

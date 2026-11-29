@@ -229,6 +229,27 @@ class AgentEngine(
                 }
             },
             onUpdateUserProfile = onUpdateUserProfile,
+            onImageGenerated = { file ->
+                // Post the generated image as a transcript bubble the user can
+                // tap. AgentEngine talks to the UI only through `events`, and
+                // onUi already carries imageBase64 — the same shape a user-sent
+                // image uses, so the bubble renders through the existing path.
+                //
+                // Re-encoded to a bounded JPEG rather than the raw PNG: the
+                // base64 ends up inside the saved chat transcript, and a 1.5 MB
+                // PNG would bloat every session save. The full-quality file
+                // stays in the chat folder; the bubble is a preview.
+                val encoded = withContext(Dispatchers.IO) {
+                    runCatching {
+                        com.gotcha.agent.AttachmentFiles.imageBase64(file.readBytes(), maxDimension = 1024)
+                    }.getOrNull()
+                }
+                if (encoded != null) {
+                    withContext(Dispatchers.Main) {
+                        events.onUi(MessageKind.TOOL, file.name, imageBase64 = encoded)
+                    }
+                }
+            },
             onBeforeTool = { name, args -> foregroundControl.check(name, args) ?: confirmAfterShellOutput(name, args) },
             onNavigateApp = { task ->
                 events.onSubAgentUpdate("App Navigation", "starting…")
@@ -1578,8 +1599,12 @@ class AgentEngine(
     ): ToolResult {
         val permission = result.needsPermission ?: return result
         if (permission.startsWith("special:")) {
+            // Special access is granted on a system Settings screen, so there is
+            // no dialog callback. Open it, then block until the grant is actually
+            // in place (or the timeout) — returning to the app proves nothing,
+            // and the app is still in front when we get here.
             events.onPermissionRequest(permission)
-            return result
+            return if (events.awaitSpecialAccessGrant(permission)) retry() else result
         }
         return if (events.awaitPermissionGrant(permission)) retry() else result
     }

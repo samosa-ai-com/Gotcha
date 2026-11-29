@@ -42,6 +42,7 @@ import com.gotcha.tools.mergeProfileUpdate
 import com.gotcha.ui.ConfirmationOverlay
 import com.gotcha.ui.ForegroundControlIndicator
 import com.gotcha.ui.nameRes
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -1001,6 +1002,46 @@ class ChatRunner(private val app: Application) : AgentEvents {
         if (appInForeground) deliverHeldSpecialAccess()
     }
 
+    /**
+     * Wait for the user to actually grant a special-access marker.
+     *
+     * Polling the real permission rather than watching app foreground is
+     * deliberate. Foreground is the wrong signal: the agent reaches this while
+     * the app is *still* in front (the Settings screen has not opened yet), and
+     * "came back" does not mean "granted" either. Watching foreground therefore
+     * returns true immediately and the tool fails before the user has even seen
+     * the toggle — the exact bug this replaces.
+     *
+     * Polling instead pauses the run for as long as the user needs to find the
+     * setting, resumes the moment the grant lands, and gives up only at
+     * [SPECIAL_ACCESS_TIMEOUT_MS] so a run cannot hang forever.
+     *
+     * Returns whether the grant is in place.
+     */
+    override suspend fun awaitSpecialAccessGrant(marker: String): Boolean {
+        if (isSpecialAccessGranted(marker)) return true
+        val deadline = SystemClock.elapsedRealtime() + SPECIAL_ACCESS_TIMEOUT_MS
+        while (SystemClock.elapsedRealtime() < deadline) {
+            delay(SPECIAL_ACCESS_POLL_MS)
+            if (isSpecialAccessGranted(marker)) return true
+        }
+        return false
+    }
+
+    /**
+     * Whether a special-access marker is granted right now.
+     *
+     * Only the checks the app can make synchronously are answered; anything
+     * needing a UI round trip returns false, which is the safe direction (no
+     * retry, so no charge and no second write attempt).
+     */
+    override fun isSpecialAccessGranted(marker: String): Boolean = when (marker) {
+        ToolResult.ALL_FILES_ACCESS ->
+            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
+                android.os.Environment.isExternalStorageManager()
+        else -> false
+    }
+
     private fun deliverHeldSpecialAccess() {
         val (marker, heldAt) = heldSpecialAccess.getAndSet(null) ?: return
         if (SystemClock.elapsedRealtime() - heldAt <= HELD_ACCESS_MS) _permissionRequests.tryEmit(marker)
@@ -1323,6 +1364,17 @@ class ChatRunner(private val app: Application) : AgentEvents {
 
         /** How long a permission ask waits for Gotcha to come to the front. */
         const val FOREGROUND_RETURN_MS = 3_000L
+
+        /**
+         * How long a special-access grant is waited for before the run gives up.
+         * Long enough to find the toggle in Android Settings and flip it; short
+         * enough that a run abandoned there eventually reports what is missing.
+         * Five minutes matches the other blocking gates.
+         */
+        const val SPECIAL_ACCESS_TIMEOUT_MS = 300_000L
+
+        /** How often the grant is re-checked while waiting (cheap, no I/O). */
+        const val SPECIAL_ACCESS_POLL_MS = 500L
 
         /**
          * How long a special-access ask made out of sight waits for Gotcha to

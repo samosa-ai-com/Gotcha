@@ -75,7 +75,9 @@ fun MessageBubble(
     isSpeaking: Boolean = false,
     onStopSpeaking: () -> Unit = {},
     onEdit: (UiMessage) -> Unit = {},
-    onRevert: (UiMessage) -> Unit = {}
+    onRevert: (UiMessage) -> Unit = {},
+    /** Opens the full-screen viewer for an image this message carries. */
+    onOpenImage: (base64: String, name: String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val isUser = message.kind == MessageKind.USER
@@ -166,7 +168,11 @@ fun MessageBubble(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(160.dp)
-                                .clip(RoundedCornerShape(8.dp)),
+                                .clip(RoundedCornerShape(8.dp))
+                                // Tap opens the full-screen viewer (zoom, save,
+                                // share); the bubble itself stays a readable
+                                // thumbnail so it does not dominate the chat.
+                                .clickable { onOpenImage(base64, message.text) },
                             contentScale = ContentScale.Fit
                         )
                     }
