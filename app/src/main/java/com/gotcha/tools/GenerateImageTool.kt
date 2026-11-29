@@ -170,8 +170,8 @@ class GenerateImageTool(
         val safe = NAME_SAFE.replace(raw, "-").trim('-', '.', '_').ifEmpty { "image" }
         val named = if (safe.contains('.')) safe else "$safe.png"
         val file = File(base, named)
-        if (!file.canonicalPath.startsWith(base.canonicalPath + File.separator)) {
-            throw IllegalArgumentException("'$filename' is not a valid file name for this chat.")
+        require(file.canonicalPath.startsWith(base.canonicalPath + File.separator)) {
+            "'$filename' is not a valid file name for this chat."
         }
         return file
     }

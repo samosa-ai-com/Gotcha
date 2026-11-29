@@ -4,6 +4,7 @@ import android.util.Log
 import com.gotcha.auth.SamosaAuthInterceptor
 import com.gotcha.util.GotchaLog
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -45,8 +46,10 @@ class ImageApi(
     ) {
         /** Byte arrays need structural equality; the data class default is identity. */
         override fun equals(other: Any?): Boolean =
-            this === other || (other is GeneratedImage &&
-                bytes.contentEquals(other.bytes) && revisedPrompt == other.revisedPrompt)
+            this === other || (
+                other is GeneratedImage &&
+                    bytes.contentEquals(other.bytes) && revisedPrompt == other.revisedPrompt
+                )
 
         override fun hashCode(): Int = 31 * bytes.contentHashCode() + (revisedPrompt?.hashCode() ?: 0)
     }
@@ -102,25 +105,57 @@ class ImageApi(
         client.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) throw apiError(response.code, text)
-
-            val root = try {
-                jsonParser.parseToJsonElement(text).jsonObject
-            } catch (e: Exception) {
-                Log.w(TAG, "unreadable image response", e)
-                throw ImageApiException("The server sent a reply this app could not read.", response.code)
-            }
-            val first = root["data"]?.jsonArray?.firstOrNull()?.jsonObject
-                ?: throw ImageApiException("The server did not return an image.", response.code)
-            val b64 = first["b64_json"]?.jsonPrimitive?.contentOrNull
-                ?: throw ImageApiException("The server did not return image data.", response.code)
-            val bytes = try {
-                android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-            } catch (e: IllegalArgumentException) {
-                throw ImageApiException("The image data was corrupt.", response.code)
-            }
-            if (bytes.isEmpty()) throw ImageApiException("The server returned an empty image.", response.code)
-            return GeneratedImage(bytes, first["revised_prompt"]?.jsonPrimitive?.contentOrNull)
+            return decode(response.code, text)
         }
+    }
+
+    /**
+     * Pull the first image out of a successful reply.
+     *
+     * Every failure below is the same event — "the reply was not a usable image" —
+     * differing only in wording, so they are separated here rather than scattered as
+     * throws through [generate]. Each message is written to be shown to the user as-is.
+     */
+    private fun decode(statusCode: Int, text: String): GeneratedImage {
+        val first = firstImageObject(statusCode, text)
+        val bytes = decodeImageBytes(statusCode, first)
+        return GeneratedImage(bytes, first["revised_prompt"]?.jsonPrimitive?.contentOrNull)
+    }
+
+    /** The `data[0]` object of a reply, or the sentence explaining what was missing. */
+    private fun firstImageObject(statusCode: Int, text: String): JsonObject {
+        val root = try {
+            jsonParser.parseToJsonElement(text).jsonObject
+        } catch (e: Exception) {
+            Log.w(TAG, "unreadable image response", e)
+            throw ImageApiException("The server sent a reply this app could not read.", statusCode)
+        }
+        return root["data"]?.jsonArray?.firstOrNull()?.jsonObject
+            ?: throw ImageApiException("The server did not return an image.", statusCode)
+    }
+
+    /**
+     * Decode `b64_json`, refusing anything that is not a usable image.
+     *
+     * A missing payload, an undecodable one and an empty one are the same outcome for
+     * the caller — no image — so they share one throw and differ only in wording.
+     */
+    private fun decodeImageBytes(statusCode: Int, first: JsonObject): ByteArray {
+        val b64 = first["b64_json"]?.jsonPrimitive?.contentOrNull
+        val bytes = b64?.let {
+            try {
+                android.util.Base64.decode(it, android.util.Base64.DEFAULT)
+            } catch (e: IllegalArgumentException) {
+                // Unexpected, so keep the cause for diagnosis — but it is never
+                // shown: the message below is what the user sees.
+                Log.w(TAG, "undecodable image data", e)
+                null
+            }
+        }
+        if (bytes == null || bytes.isEmpty()) {
+            throw ImageApiException("The server did not return a usable image.", statusCode)
+        }
+        return bytes
     }
 
     /** Turn an error response into a sentence the user can act on. */

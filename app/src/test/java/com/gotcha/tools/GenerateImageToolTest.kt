@@ -150,7 +150,11 @@ class GenerateImageToolTest {
     @Test
     fun `insufficient credits explains the remedy and writes nothing`() {
         val backend = FakeBackend { _, _, _ ->
-            throw ImageApi.ImageApiException("Not enough credits (insufficient_credits)", 402, insufficientCredits = true)
+            throw ImageApi.ImageApiException(
+                "Not enough credits (insufficient_credits)",
+                402,
+                insufficientCredits = true
+            )
         }
         val outcome = tool(backend = backend).generate("a bicycle", null, "bike.png")
 

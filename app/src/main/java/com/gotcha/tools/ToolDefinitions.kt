@@ -1836,7 +1836,8 @@ object ToolDefinitions {
     )
 
     val sharePodcast = tool(
-        "share_podcast",        "Open the system share sheet for an audio file under the Gotcha folder — a generated podcast, a " +
+        "share_podcast",
+        "Open the system share sheet for an audio file under the Gotcha folder — a generated podcast, a " +
             "recording, a converted track — so the user can send it through any app they choose. Nothing is " +
             "sent by this call itself: it only presents the chooser, and the user picks (or dismisses) the " +
             "destination. Accepts .m4a, .mp3, .wav, .ogg, .opus, .flac, .aac and .mp4 audio. The file must " +

@@ -220,7 +220,9 @@ internal suspend fun share(context: Context, bytes: ByteArray, name: String): St
                 writeBytes(bytes)
             }
             val uri = androidx.core.content.FileProvider.getUriForFile(
-                context, "${context.packageName}.fileprovider", file
+                context,
+                "${context.packageName}.fileprovider",
+                file
             )
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = mimeOf(name)
