@@ -136,6 +136,16 @@ class GenerateImageToolTest {
     }
 
     @Test
+    fun `the extension always matches the returned format`() {
+        assertEquals("sunset.png", tool().generate("a sunset", null, "sunset.jpg").file?.name)
+        assertEquals("v1.final.png", tool().generate("a draft", null, "v1.final").file?.name)
+
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0, 1)
+        val jpegBackend = FakeBackend { _, _, _ -> ImageApi.GeneratedImage(jpeg) }
+        assertEquals("cat.jpg", tool(backend = jpegBackend).generate("a cat", null, "cat.png").file?.name)
+    }
+
+    @Test
     fun `defaults to a square image and adds a png extension`() {
         val backend = FakeBackend { _, _, _ -> ImageApi.GeneratedImage(png) }
         val outcome = tool(backend = backend).generate("a bicycle", size = null, filename = "bike")

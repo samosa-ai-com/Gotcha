@@ -1,5 +1,8 @@
 package com.gotcha.ui
 
+import com.gotcha.image.ImageType
+import com.gotcha.image.imageTypeOf
+import com.gotcha.image.withExtension
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

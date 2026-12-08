@@ -1827,7 +1827,7 @@ object ToolDefinitions {
                     put(
                         "description",
                         "Optional file name such as 'bicycle.png'. The chat folder is chosen for you; " +
-                            "a .png extension is added when omitted."
+                            "the extension is set to match the image's format."
                     )
                 }
             }

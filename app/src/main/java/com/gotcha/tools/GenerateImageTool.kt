@@ -5,6 +5,8 @@ import com.gotcha.data.LlmProvider
 import com.gotcha.data.Settings
 import com.gotcha.data.SettingsRepository
 import com.gotcha.image.ImageApi
+import com.gotcha.image.imageTypeOf
+import com.gotcha.image.withExtension
 import java.io.File
 
 /**
@@ -72,8 +74,9 @@ class GenerateImageTool(
      *
      * @param prompt the user's description, sent verbatim.
      * @param size one of [SIZES]; defaults to [DEFAULT_SIZE].
-     * @param filename optional file name (a `.png` is added when missing). The
-     *   chat folder is chosen for the caller, so a bare name is expected.
+     * @param filename optional file name; its extension is set to match the
+     *   returned image's format. The chat folder is chosen for the caller, so a
+     *   bare name is expected.
      */
     fun generate(prompt: String?, size: String?, filename: String?): Outcome {
         val cleaned = prompt?.trim().orEmpty()
@@ -143,7 +146,10 @@ class GenerateImageTool(
 
         val saved = try {
             destination.parentFile?.mkdirs()
-            claimFreeName(destination).also { file ->
+            // The name's extension follows the bytes the server returned, so
+            // the bubble, Save and Share all see the real type.
+            val typed = File(destination.parentFile, withExtension(destination.name, imageTypeOf(image.bytes)))
+            claimFreeName(typed).also { file ->
                 try {
                     file.writeBytes(image.bytes)
                 } catch (e: Exception) {
