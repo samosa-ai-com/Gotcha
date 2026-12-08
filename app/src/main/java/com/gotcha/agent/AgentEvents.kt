@@ -66,9 +66,9 @@ interface AgentEvents {
      * Whether the special-access [marker] is actually granted right now.
      *
      * Checked rather than inferred, so a refused or abandoned request retries
-     * nothing.
+     * nothing. Null when the host can't tell, which callers must not wait on.
      */
-    fun isSpecialAccessGranted(marker: String): Boolean = false
+    fun isSpecialAccessGranted(marker: String): Boolean? = false
 
     /**
      * A tool just reported that it needs the runtime [permission] it names.

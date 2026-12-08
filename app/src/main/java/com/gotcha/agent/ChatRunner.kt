@@ -49,7 +49,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -1002,45 +1001,22 @@ class ChatRunner(private val app: Application) : AgentEvents {
         if (appInForeground) deliverHeldSpecialAccess()
     }
 
+    private val specialAccessWait = SpecialAccessWait(
+        isGranted = ::isSpecialAccessGranted,
+        timeoutMs = SPECIAL_ACCESS_TIMEOUT_MS,
+        pollMs = SPECIAL_ACCESS_POLL_MS
+    )
+
     /**
-     * Wait for the user to actually grant a special-access marker.
-     *
-     * Polling the real permission rather than watching app foreground is
-     * deliberate. Foreground is the wrong signal: the agent reaches this while
-     * the app is *still* in front (the Settings screen has not opened yet), and
-     * "came back" does not mean "granted" either. Watching foreground therefore
-     * returns true immediately and the tool fails before the user has even seen
-     * the toggle — the exact bug this replaces.
-     *
-     * Polling instead pauses the run for as long as the user needs to find the
-     * setting, resumes the moment the grant lands, and gives up only at
-     * [SPECIAL_ACCESS_TIMEOUT_MS] so a run cannot hang forever.
+     * Wait for the user to actually grant a special-access marker; see
+     * [SpecialAccessWait]. A marker that can't be checked is not waited on.
      *
      * Returns whether the grant is in place.
      */
-    override suspend fun awaitSpecialAccessGrant(marker: String): Boolean {
-        if (isSpecialAccessGranted(marker)) return true
-        val deadline = SystemClock.elapsedRealtime() + SPECIAL_ACCESS_TIMEOUT_MS
-        while (SystemClock.elapsedRealtime() < deadline) {
-            delay(SPECIAL_ACCESS_POLL_MS)
-            if (isSpecialAccessGranted(marker)) return true
-        }
-        return false
-    }
+    override suspend fun awaitSpecialAccessGrant(marker: String): Boolean = specialAccessWait.await(marker)
 
-    /**
-     * Whether a special-access marker is granted right now.
-     *
-     * Only the checks the app can make synchronously are answered; anything
-     * needing a UI round trip returns false, which is the safe direction (no
-     * retry, so no charge and no second write attempt).
-     */
-    override fun isSpecialAccessGranted(marker: String): Boolean = when (marker) {
-        ToolResult.ALL_FILES_ACCESS ->
-            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
-                android.os.Environment.isExternalStorageManager()
-        else -> false
-    }
+    /** Whether [marker] is granted right now; null when it can't be told. */
+    override fun isSpecialAccessGranted(marker: String): Boolean? = SpecialAccessCheck.isGranted(app, marker)
 
     private fun deliverHeldSpecialAccess() {
         val (marker, heldAt) = heldSpecialAccess.getAndSet(null) ?: return

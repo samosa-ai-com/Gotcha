@@ -90,7 +90,7 @@ class RecordingAgentEvents : AgentEvents {
         return specialAccessAnswer(marker)
     }
 
-    override fun isSpecialAccessGranted(marker: String): Boolean = specialAccessAnswer(marker)
+    override fun isSpecialAccessGranted(marker: String): Boolean? = specialAccessAnswer(marker)
 
     override fun onHistoryReset() {
         historyResets++
