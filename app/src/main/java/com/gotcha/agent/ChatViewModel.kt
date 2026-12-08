@@ -461,20 +461,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
         return client.listModels()
     }
 
-    /** The image models this endpoint advertises, for the AI-config image picker. */
-    suspend fun refreshImageModels(): Result<List<String>> {
-        val cfg = settings
-        if (!cfg.isConfigured) return Result.failure(Exception("API not configured"))
-        val client = LLMClient(
-            apiKey = cfg.effectiveApiKey,
-            baseUrl = cfg.effectiveBaseUrl,
-            model = cfg.model,
-            context = getApplication(),
-            apiTimeoutSeconds = cfg.apiTimeoutSeconds
-        )
-        return client.listImageModels()
-    }
-
     fun sendMessage(
         text: String,
         attachments: List<ComposerAttachment> = emptyList(),

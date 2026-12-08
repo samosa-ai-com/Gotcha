@@ -167,10 +167,8 @@ class ImageApi(
             null
         }
         return when (code) {
-            401 -> {
-                onUnauthorized?.invoke()
-                ImageApiException("Your session expired. Sign in again to generate images.", code)
-            }
+            // SamosaAuthInterceptor has already signed the session out.
+            401 -> ImageApiException("Your session expired. Sign in again to generate images.", code)
             402 -> ImageApiException(
                 message ?: "Not enough credits to generate this image.",
                 code,

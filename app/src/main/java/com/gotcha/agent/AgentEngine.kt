@@ -1554,13 +1554,12 @@ class AgentEngine(
      * the tool reached for it (issue #79 — permissions used to be demanded in a
      * burst at first launch, before the user had asked for anything).
      *
-     * The two kinds of permission are answered differently. A special access
-     * ("special:*") lives on a Settings screen the host deep-links to; there is
-     * no result to wait for, so the marker is emitted and the tool's own error
-     * message stands as this turn's answer. A runtime permission can be granted
-     * then and there, so the host is asked to explain and request it, and the
-     * call is retried once when the user allows it — otherwise a grant would
-     * land a beat too late, after the model had already been told it failed.
+     * Both kinds end with one retry when the grant lands, so it does not come a
+     * beat too late, after the model has already been told the call failed. A
+     * special access ("special:*") lives on a Settings screen the host deep-links
+     * to: the marker is emitted and the host waits for the grant itself, or for
+     * the user to come back without it. A runtime permission can be granted then
+     * and there, so the host is asked to explain and request it.
      *
      * Anything other than a grant (declined, no Activity to ask from, a host
      * that cannot ask at all) returns [result] untouched.
