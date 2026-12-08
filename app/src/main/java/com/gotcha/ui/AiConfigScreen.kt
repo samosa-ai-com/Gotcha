@@ -715,11 +715,9 @@ private fun ImageModelField(
     onRefresh: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-    // Fall back to the documented default when the list has not loaded yet, so
-    // the field never shows an empty box the user cannot interpret.
-    val shown = selected.ifBlank {
-        options.firstOrNull { !locked(it) } ?: Settings.DEFAULT_IMAGE_MODEL
-    }
+    // Nothing chosen shows the model generate_image falls back to, never the
+    // first in the list: the field must name the model that is actually called.
+    val shown = Settings.imageModelOrDefault(selected)
     ExposedDropdownMenuBox(
         expanded = expanded,
         onExpandedChange = {

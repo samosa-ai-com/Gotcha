@@ -122,7 +122,7 @@ class GenerateImageTool(
 
         val api = backendFactory(LlmProvider.SAMOSA_BASE_URL, settings.samosaSessionToken)
         val image = try {
-            api.generate(settings.imageModel.ifBlank { Settings.DEFAULT_IMAGE_MODEL }, cleaned, wanted)
+            api.generate(settings.effectiveImageModel, cleaned, wanted)
         } catch (e: ImageApi.ImageApiException) {
             // The API layer already turned the status into a sentence; 402 needs
             // the top-up hint appended because the model cannot infer it.

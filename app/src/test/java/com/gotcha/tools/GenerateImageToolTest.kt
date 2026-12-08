@@ -105,6 +105,19 @@ class GenerateImageToolTest {
     }
 
     @Test
+    fun `the settings field names the model the tool calls`() {
+        // The field shows Settings.imageModelOrDefault(chosen); the tool must call that same model,
+        // whether or not one was chosen (the review found the field showing the first list entry).
+        listOf("", "samosa-image-medium").forEach { chosen ->
+            val backend = FakeBackend { _, _, _ -> ImageApi.GeneratedImage(png) }
+            tool(settings = samosaSettings.copy(imageModel = chosen), backend = backend)
+                .generate("a bicycle", null, null)
+            assertEquals(Settings.imageModelOrDefault(chosen), backend.calls.single().first)
+        }
+        assertEquals(Settings.DEFAULT_IMAGE_MODEL, Settings.imageModelOrDefault(""))
+    }
+
+    @Test
     fun `saves into the current chat folder`() {
         val outcome = tool().generate("a bicycle", null, "bicycle.png")
 

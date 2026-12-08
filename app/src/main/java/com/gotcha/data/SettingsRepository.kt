@@ -392,6 +392,10 @@ data class Settings(
                 baseUrl.isNotBlank() && apiKey.isNotBlank() && model.isNotBlank()
         }
 
+    /** The image model `generate_image` actually calls: the chosen one, else the default. */
+    val effectiveImageModel: String
+        get() = imageModelOrDefault(imageModel)
+
     /** Base URL the networking stack should actually use for the active provider. */
     val effectiveBaseUrl: String
         get() = when (provider) {
@@ -498,6 +502,9 @@ data class Settings(
          * (`samosa-image-medium`) is planned for Pro and is not wired yet.
          */
         const val DEFAULT_IMAGE_MODEL = "samosa-image-small"
+
+        /** [model], or [DEFAULT_IMAGE_MODEL] when none is chosen; see [effectiveImageModel]. */
+        fun imageModelOrDefault(model: String): String = model.ifBlank { DEFAULT_IMAGE_MODEL }
     }
 }
 
