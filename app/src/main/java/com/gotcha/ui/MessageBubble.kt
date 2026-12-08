@@ -172,7 +172,7 @@ fun MessageBubble(
                                 // Tap opens the full-screen viewer (zoom, save,
                                 // share); the bubble itself stays a readable
                                 // thumbnail so it does not dominate the chat.
-                                .clickable { onOpenImage(base64, message.text, message.imagePath) },
+                                .clickable { onOpenImage(base64, imageFileName(message), message.imagePath) },
                             contentScale = ContentScale.Fit
                         )
                     }
@@ -572,3 +572,12 @@ private fun stripMarkdown(md: String): String {
         .replace(Regex("^>\\s+", RegexOption.MULTILINE), "")
         .trim()
 }
+
+/**
+ * The file name Save and Share use for [message]'s image. Never the message
+ * text: on a user-sent image that is the prompt, which can be long, span lines
+ * or hold a `/`, and breaks both the share file and the Downloads entry.
+ */
+internal fun imageFileName(message: UiMessage): String =
+    message.imagePath?.let { java.io.File(it).name }?.takeIf { it.isNotBlank() }
+        ?: "image-${message.id}.jpg"
