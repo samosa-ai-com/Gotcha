@@ -174,6 +174,12 @@ class ChatRunner(private val app: Application) : AgentEvents {
     val appInForeground: Boolean get() = foreground.value
     private val foreground = MutableStateFlow(true)
 
+    /**
+     * [foreground] without the onStop of a rotation: a special-access wait reads
+     * leaving and coming back as "returned from Settings", which a rotation is not.
+     */
+    private val shownForAccess = MutableStateFlow(true)
+
     internal val engine = AgentEngine(
         appContext = app,
         events = this,
@@ -769,6 +775,7 @@ class ChatRunner(private val app: Application) : AgentEvents {
      */
     fun setForeground(foreground: Boolean, recreating: Boolean = false) {
         this.foreground.value = foreground
+        if (foreground || !recreating) shownForAccess.value = foreground
         if (foreground) deliverHeldSpecialAccess()
         // A question or confirmation left on screen is out of sight now; back
         // in the app, its dialog is showing again.
@@ -1003,8 +1010,10 @@ class ChatRunner(private val app: Application) : AgentEvents {
 
     private val specialAccessWait = SpecialAccessWait(
         isGranted = ::isSpecialAccessGranted,
+        visible = shownForAccess,
         timeoutMs = SPECIAL_ACCESS_TIMEOUT_MS,
-        pollMs = SPECIAL_ACCESS_POLL_MS
+        pollMs = SPECIAL_ACCESS_POLL_MS,
+        settleMs = SPECIAL_ACCESS_SETTLE_MS
     )
 
     /**
@@ -1351,6 +1360,12 @@ class ChatRunner(private val app: Application) : AgentEvents {
 
         /** How often the grant is re-checked while waiting (cheap, no I/O). */
         const val SPECIAL_ACCESS_POLL_MS = 500L
+
+        /**
+         * How long a grant gets to show up once the user is back from Settings
+         * without it, before the wait answers no. Some toggles land a moment late.
+         */
+        const val SPECIAL_ACCESS_SETTLE_MS = 1_500L
 
         /**
          * How long a special-access ask made out of sight waits for Gotcha to
