@@ -40,14 +40,37 @@ Only these three files use them, so they can be split out per flavor:
 
 `tools/CompanionApkInstaller.kt` downloads the Gotcha Shell APK from the Samosa
 backend and installs it. Gotcha Shell's source is not published, so this is
-both downloaded executable code and a non-free add-on. The F-Droid build must
-leave out the installer and the Shell offers (the Linux shell page, the Pro
-cards that point at it). Termux, which is itself on F-Droid, would be the shell
-there.
+both downloaded executable code and a non-free add-on. f-droid.org accepts only
+apps it builds from public source, so Gotcha Shell cannot be listed there
+either.
 
-The alternative is to publish Gotcha Shell's source under a free licence. Even
-then, F-Droid would list it as a separate app instead of letting Gotcha install
-it.
+**Decision: Gotcha Shell stays closed source, and the F-Droid build ships
+without it.** Gotcha Shell remains available in the GitHub build. In the
+F-Droid build:
+
+- Termux, which is itself on F-Droid, is the only shell backend for
+  `run_shell`.
+- `CompanionApkInstaller` and the "Get Gotcha Shell" action are left out.
+- The Gotcha Shell rows under Settings ▸ Shell (state, Repair, Reset,
+  Uninstall, Open terminal) and the Linux runtime row are hidden. Settings ▸
+  Shell shows Termux only.
+- The offers that point at the Linux shell (the card under a chat that needed
+  it, the Shell entries in the Pro offers) are hidden. Pro offers for credits
+  and models can stay. Leaving out any mention of Gotcha Shell, including a
+  link to the GitHub build, keeps the *NonFreeAdd* anti-feature off the
+  listing.
+
+Even a user who installs Gotcha Shell from GitHub could not use it with the
+F-Droid build. Gotcha Shell only accepts callers signed with its own key (the
+`com.gotcha.permission.SHELL` signature permission and the check in
+`tools/CompanionConnection.kt`), and F-Droid signs Gotcha with F-Droid's key.
+The F-Droid build should therefore never offer the companion, rather than offer
+it and fail.
+
+If F-Droid users should be able to get Gotcha Shell later, the route is our own
+F-Droid repository: it may hold closed-source apps, and it ships APKs signed
+with our key, so the signature check passes. That is separate from the
+f-droid.org listing and needs nothing from it.
 
 ### 3. Self-updater
 
@@ -91,7 +114,7 @@ training data's licences constrain `hey_gotcha.onnx`.
   read from the released APK.
 - **Anti-features.** Expect *NonFreeNet* (Samosa AI, and hosted model providers
   such as OpenAI). It is a label on the listing and does not block inclusion.
-  If Pro offers stay in the F-Droid build, expect *NonFreeAdd* as well.
+  Leaving Gotcha Shell out (section 2) keeps *NonFreeAdd* off.
 - **Permissions.** Accessibility, SMS, call log, all-files access, root and the
   like are fine: F-Droid has no rules like Google Play's here.
 - **Other libraries.** The Health Connect client, Media3, CameraX,
@@ -124,12 +147,17 @@ training data's licences constrain `hey_gotcha.onnx`.
    release build has no minification, which helps, but both builds would need
    identical build settings.
 
-## Open decisions
+## Decisions
 
-1. Does the F-Droid edition leave out Gotcha Shell, or is Gotcha Shell
-   open-sourced first?
-2. What replaces ML Kit: ZXing plus Tesseract, or no OCR in the F-Droid build?
-3. Is ONNX Runtime built from source, or is the wake word left out of the
+Made:
+
+- **Gotcha Shell** stays closed source and is left out of the F-Droid build;
+  Termux is the shell there (section 2).
+
+Open:
+
+1. What replaces ML Kit: ZXing plus Tesseract, or no OCR in the F-Droid build?
+2. Is ONNX Runtime built from source, or is the wake word left out of the
    F-Droid build?
 
 The smallest build likely to be accepted leaves out Gotcha Shell, the updater,
