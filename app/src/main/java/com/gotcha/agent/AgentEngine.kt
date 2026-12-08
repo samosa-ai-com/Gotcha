@@ -229,6 +229,26 @@ class AgentEngine(
                 }
             },
             onUpdateUserProfile = onUpdateUserProfile,
+            onImageGenerated = { file ->
+                // Post the generated image as a transcript bubble the user can
+                // tap. The bubble renders through the same path a user-sent image
+                // uses; the host also keeps the file's path for Save and Share.
+                //
+                // Re-encoded to a bounded JPEG rather than the raw PNG: the
+                // base64 ends up inside the saved chat transcript, and a 1.5 MB
+                // PNG would bloat every session save. The full-quality file
+                // stays in the chat folder; the bubble is a preview.
+                val encoded = withContext(Dispatchers.IO) {
+                    runCatching {
+                        com.gotcha.agent.AttachmentFiles.imageBase64(file.readBytes(), maxDimension = 1024)
+                    }.getOrNull()
+                }
+                if (encoded != null) {
+                    withContext(Dispatchers.Main) {
+                        events.onImageGenerated(file, encoded)
+                    }
+                }
+            },
             onBeforeTool = { name, args -> foregroundControl.check(name, args) ?: confirmAfterShellOutput(name, args) },
             onNavigateApp = { task ->
                 events.onSubAgentUpdate("App Navigation", "starting…")
@@ -1534,13 +1554,12 @@ class AgentEngine(
      * the tool reached for it (issue #79 — permissions used to be demanded in a
      * burst at first launch, before the user had asked for anything).
      *
-     * The two kinds of permission are answered differently. A special access
-     * ("special:*") lives on a Settings screen the host deep-links to; there is
-     * no result to wait for, so the marker is emitted and the tool's own error
-     * message stands as this turn's answer. A runtime permission can be granted
-     * then and there, so the host is asked to explain and request it, and the
-     * call is retried once when the user allows it — otherwise a grant would
-     * land a beat too late, after the model had already been told it failed.
+     * Both kinds end with one retry when the grant lands, so it does not come a
+     * beat too late, after the model has already been told the call failed. A
+     * special access ("special:*") lives on a Settings screen the host deep-links
+     * to: the marker is emitted and the host waits for the grant itself, or for
+     * the user to come back without it. A runtime permission can be granted then
+     * and there, so the host is asked to explain and request it.
      *
      * Anything other than a grant (declined, no Activity to ask from, a host
      * that cannot ask at all) returns [result] untouched.
@@ -1578,8 +1597,12 @@ class AgentEngine(
     ): ToolResult {
         val permission = result.needsPermission ?: return result
         if (permission.startsWith("special:")) {
+            // Special access is granted on a system Settings screen, so there is
+            // no dialog callback. Open it, then block until the grant is actually
+            // in place (or the timeout) — returning to the app proves nothing,
+            // and the app is still in front when we get here.
             events.onPermissionRequest(permission)
-            return result
+            return if (events.awaitSpecialAccessGrant(permission)) retry() else result
         }
         return if (events.awaitPermissionGrant(permission)) retry() else result
     }

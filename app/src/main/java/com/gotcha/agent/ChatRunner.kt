@@ -174,6 +174,12 @@ class ChatRunner(private val app: Application) : AgentEvents {
     val appInForeground: Boolean get() = foreground.value
     private val foreground = MutableStateFlow(true)
 
+    /**
+     * [foreground] without the onStop of a rotation: a special-access wait reads
+     * leaving and coming back as "returned from Settings", which a rotation is not.
+     */
+    private val shownForAccess = MutableStateFlow(true)
+
     internal val engine = AgentEngine(
         appContext = app,
         events = this,
@@ -461,7 +467,8 @@ class ChatRunner(private val app: Application) : AgentEvents {
         imageBase64: String? = null,
         attachments: List<ComposerAttachment> = emptyList(),
         subAgentSteps: List<String> = emptyList(),
-        reasoningContent: String? = null
+        reasoningContent: String? = null,
+        imagePath: String? = null
     ) {
         when (kind) {
             MessageKind.ERROR -> runEndedOnError = true
@@ -477,7 +484,8 @@ class ChatRunner(private val app: Application) : AgentEvents {
                 subAgentSteps = subAgentSteps,
                 subAgentCollapsed = true,
                 reasoningContent = reasoningContent,
-                attachments = attachments
+                attachments = attachments,
+                imagePath = imagePath
             )
             it.copy(transcript = it.transcript + message)
         }
@@ -769,6 +777,7 @@ class ChatRunner(private val app: Application) : AgentEvents {
      */
     fun setForeground(foreground: Boolean, recreating: Boolean = false) {
         this.foreground.value = foreground
+        if (foreground || !recreating) shownForAccess.value = foreground
         if (foreground) deliverHeldSpecialAccess()
         // A question or confirmation left on screen is out of sight now; back
         // in the app, its dialog is showing again.
@@ -933,6 +942,10 @@ class ChatRunner(private val app: Application) : AgentEvents {
         )
     }
 
+    override fun onImageGenerated(file: java.io.File, previewBase64: String) {
+        appendTranscript(MessageKind.TOOL, file.name, imageBase64 = previewBase64, imagePath = file.absolutePath)
+    }
+
     override fun onActivity(activity: String?) {
         setState { it.copy(activity = activity) }
         // Once per round: picks up the chat's title when the first save generates it.
@@ -1000,6 +1013,25 @@ class ChatRunner(private val app: Application) : AgentEvents {
         // setForeground(true) racing it sees the marker, so it is never stranded.
         if (appInForeground) deliverHeldSpecialAccess()
     }
+
+    private val specialAccessWait = SpecialAccessWait(
+        isGranted = ::isSpecialAccessGranted,
+        visible = shownForAccess,
+        timeoutMs = SPECIAL_ACCESS_TIMEOUT_MS,
+        pollMs = SPECIAL_ACCESS_POLL_MS,
+        settleMs = SPECIAL_ACCESS_SETTLE_MS
+    )
+
+    /**
+     * Wait for the user to actually grant a special-access marker; see
+     * [SpecialAccessWait]. A marker that can't be checked is not waited on.
+     *
+     * Returns whether the grant is in place.
+     */
+    override suspend fun awaitSpecialAccessGrant(marker: String): Boolean = specialAccessWait.await(marker)
+
+    /** Whether [marker] is granted right now; null when it can't be told. */
+    override fun isSpecialAccessGranted(marker: String): Boolean? = SpecialAccessCheck.isGranted(app, marker)
 
     private fun deliverHeldSpecialAccess() {
         val (marker, heldAt) = heldSpecialAccess.getAndSet(null) ?: return
@@ -1323,6 +1355,23 @@ class ChatRunner(private val app: Application) : AgentEvents {
 
         /** How long a permission ask waits for Gotcha to come to the front. */
         const val FOREGROUND_RETURN_MS = 3_000L
+
+        /**
+         * How long a special-access grant is waited for before the run gives up.
+         * Long enough to find the toggle in Android Settings and flip it; short
+         * enough that a run abandoned there eventually reports what is missing.
+         * Five minutes matches the other blocking gates.
+         */
+        const val SPECIAL_ACCESS_TIMEOUT_MS = 300_000L
+
+        /** How often the grant is re-checked while waiting (cheap, no I/O). */
+        const val SPECIAL_ACCESS_POLL_MS = 500L
+
+        /**
+         * How long a grant gets to show up once the user is back from Settings
+         * without it, before the wait answers no. Some toggles land a moment late.
+         */
+        const val SPECIAL_ACCESS_SETTLE_MS = 1_500L
 
         /**
          * How long a special-access ask made out of sight waits for Gotcha to
