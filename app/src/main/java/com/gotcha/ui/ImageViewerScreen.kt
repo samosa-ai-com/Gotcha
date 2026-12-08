@@ -58,7 +58,7 @@ import java.io.File
  * copy, never a move, and the chat keeps showing the image afterwards.
  */
 @Composable
-fun ImageViewerScreen(imageBase64: String, name: String, onClose: () -> Unit) {
+fun ImageViewerScreen(imageBase64: String, name: String, sourcePath: String?, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -81,6 +81,9 @@ fun ImageViewerScreen(imageBase64: String, name: String, onClose: () -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            // Takes every touch, so none reaches the chat underneath even when
+            // there is no image to catch it.
+            .pointerInput(Unit) { detectTapGestures { } }
             .systemBarsPadding()
     ) {
         if (bitmap == null) {
@@ -137,23 +140,31 @@ fun ImageViewerScreen(imageBase64: String, name: String, onClose: () -> Unit) {
             TextButton(onClick = onClose) {
                 Text(stringResource(R.string.image_viewer_close), color = Color.White)
             }
+            // Nothing to save or share when the image could not be read.
+            val usable = bitmap != null
             TextButton(
+                enabled = usable,
                 onClick = {
                     scope.launch {
-                        status = withContext(Dispatchers.IO) { saveToDownloads(context, bytes ?: ByteArray(0), name) }
+                        status = withContext(Dispatchers.IO) {
+                            shareableImage(bytes, name, sourcePath)?.let { saveToDownloads(context, it) }
+                                ?: UNREADABLE
+                        }
                     }
                 }
             ) {
-                Text(stringResource(R.string.image_viewer_save), color = Color.White)
+                Text(stringResource(R.string.image_viewer_save), color = if (usable) Color.White else Color.Gray)
             }
             TextButton(
+                enabled = usable,
                 onClick = {
                     scope.launch {
-                        status = share(context, bytes ?: ByteArray(0), name)
+                        val image = withContext(Dispatchers.IO) { shareableImage(bytes, name, sourcePath) }
+                        status = image?.let { share(context, it) } ?: UNREADABLE
                     }
                 }
             ) {
-                Text(stringResource(R.string.image_viewer_share), color = Color.White)
+                Text(stringResource(R.string.image_viewer_share), color = if (usable) Color.White else Color.Gray)
             }
         }
 
@@ -178,12 +189,12 @@ fun ImageViewerScreen(imageBase64: String, name: String, onClose: () -> Unit) {
  * Uses MediaStore on API 29+ so no storage permission is needed; the file lands
  * in Downloads and is visible in Files and in gallery apps.
  */
-internal fun saveToDownloads(context: Context, bytes: ByteArray, name: String): String {
+internal fun saveToDownloads(context: Context, image: ShareableImage): String {
     return try {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, name)
-            put(MediaStore.Downloads.MIME_TYPE, mimeOf(name))
+            put(MediaStore.Downloads.DISPLAY_NAME, image.name)
+            put(MediaStore.Downloads.MIME_TYPE, image.type.mime)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                 put(MediaStore.Downloads.IS_PENDING, 1)
@@ -191,14 +202,14 @@ internal fun saveToDownloads(context: Context, bytes: ByteArray, name: String): 
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: return "Could not save — storage is unavailable."
-        resolver.openOutputStream(uri)?.use { out -> out.write(bytes) }
+        resolver.openOutputStream(uri)?.use { out -> out.write(image.bytes) }
             ?: return "Could not save — storage is unavailable."
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
         }
-        "Saved to Downloads/$name"
+        "Saved to Downloads/${image.name}"
     } catch (e: Exception) {
         "Could not save: ${e.message ?: e::class.simpleName}"
     }
@@ -212,12 +223,12 @@ internal fun saveToDownloads(context: Context, bytes: ByteArray, name: String): 
  * chat's assets, but a *user-sent* one only exists as base64 in the message —
  * one code path that works for both is cheaper than two.
  */
-internal suspend fun share(context: Context, bytes: ByteArray, name: String): String? {
+internal suspend fun share(context: Context, image: ShareableImage): String? {
     return withContext(Dispatchers.IO) {
         try {
-            val file = File(File(context.cacheDir, "shared"), name).apply {
+            val file = File(File(context.cacheDir, "shared"), image.name).apply {
                 parentFile?.mkdirs()
-                writeBytes(bytes)
+                writeBytes(image.bytes)
             }
             val uri = androidx.core.content.FileProvider.getUriForFile(
                 context,
@@ -225,12 +236,12 @@ internal suspend fun share(context: Context, bytes: ByteArray, name: String): St
                 file
             )
             val send = Intent(Intent.ACTION_SEND).apply {
-                type = mimeOf(name)
+                type = image.type.mime
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(
-                Intent.createChooser(send, name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                Intent.createChooser(send, image.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
             null
         } catch (e: Exception) {
@@ -241,8 +252,53 @@ internal suspend fun share(context: Context, bytes: ByteArray, name: String): St
     }
 }
 
-private fun mimeOf(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
-    "png" -> "image/png"
-    "webp" -> "image/webp"
-    else -> "image/jpeg"
+private const val UNREADABLE = "Could not read this image."
+
+/** An image as the viewer opened it: the bubble's preview, its label and the original file, if any. */
+internal data class ViewedImage(val base64: String, val name: String, val path: String?)
+
+/** What Save and Share hand over: the bytes, a name whose extension matches them, and their type. */
+internal class ShareableImage(val bytes: ByteArray, val name: String, val type: ImageType)
+
+internal enum class ImageType(val mime: String, val extension: String) {
+    PNG("image/png", "png"),
+    JPEG("image/jpeg", "jpg"),
+    WEBP("image/webp", "webp"),
+    GIF("image/gif", "gif")
 }
+
+/**
+ * The image Save and Share should hand over: the original file when it is still
+ * there (a generated image), else the preview bytes. Either way the type comes
+ * from the bytes, never from the name: the preview is a JPEG whatever its label.
+ */
+internal fun shareableImage(previewBytes: ByteArray?, name: String, sourcePath: String?): ShareableImage? {
+    val original = sourcePath?.let(::File)?.takeIf { it.isFile }
+    val bytes = original?.let { runCatching { it.readBytes() }.getOrNull() } ?: previewBytes
+    if (bytes == null || bytes.isEmpty()) return null
+    val type = imageTypeOf(bytes)
+    return ShareableImage(bytes, withExtension(original?.name ?: name, type), type)
+}
+
+/** The format the bytes are in, read from their signature; JPEG when unrecognised. */
+internal fun imageTypeOf(bytes: ByteArray): ImageType {
+    fun at(offset: Int, vararg expected: Int) =
+        bytes.size >= offset + expected.size &&
+            expected.indices.all { bytes[offset + it].toInt() and 0xFF == expected[it] }
+    return when {
+        at(0, 0x89, 0x50, 0x4E, 0x47) -> ImageType.PNG
+        at(0, 0xFF, 0xD8, 0xFF) -> ImageType.JPEG
+        at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50) -> ImageType.WEBP
+        at(0, 0x47, 0x49, 0x46, 0x38) -> ImageType.GIF
+        else -> ImageType.JPEG
+    }
+}
+
+/** [name] with an extension for [type]: an image extension is replaced, anything else is kept. */
+internal fun withExtension(name: String, type: ImageType): String {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    val base = if (ext in IMAGE_EXTENSIONS) name.substringBeforeLast('.') else name
+    return "$base.${type.extension}"
+}
+
+private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif")

@@ -166,7 +166,7 @@ fun ChatScreen(
     // Id of the user message pending a revert confirmation.
     var pendingRevertId by remember { mutableStateOf<Long?>(null) }
     // Image opened in the full-screen viewer: base64 plus its label.
-    var pendingImage by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingImage by remember { mutableStateOf<ViewedImage?>(null) }
     // "New for you" means new to this user, not merely shipped: a feature they
     // already use never offers its chip, even if they never tapped it. Re-run
     // per empty chat, so using it during this session retires the chip too.
@@ -537,8 +537,8 @@ fun ChatScreen(
                                     onSetAttachments(target.attachments)
                                 },
                                 onRevert = { target -> pendingRevertId = target.id },
-                                onOpenImage = { b64, label ->
-                                    pendingImage = b64 to label
+                                onOpenImage = { b64, label, path ->
+                                    pendingImage = ViewedImage(b64, label, path)
                                 }
                             )
                         }
@@ -994,10 +994,11 @@ fun ChatScreen(
     // Full-screen image viewer, shown above the chat rather than as a separate
     // navigation destination: closing it must land back on the same scroll
     // position and run.
-    pendingImage?.let { (b64, label) ->
+    pendingImage?.let { image ->
         ImageViewerScreen(
-            imageBase64 = b64,
-            name = label.ifBlank { "image.png" },
+            imageBase64 = image.base64,
+            name = image.name.ifBlank { "image.png" },
+            sourcePath = image.path,
             onClose = { pendingImage = null }
         )
     }

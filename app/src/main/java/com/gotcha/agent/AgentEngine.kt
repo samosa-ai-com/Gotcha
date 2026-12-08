@@ -231,9 +231,8 @@ class AgentEngine(
             onUpdateUserProfile = onUpdateUserProfile,
             onImageGenerated = { file ->
                 // Post the generated image as a transcript bubble the user can
-                // tap. AgentEngine talks to the UI only through `events`, and
-                // onUi already carries imageBase64 — the same shape a user-sent
-                // image uses, so the bubble renders through the existing path.
+                // tap. The bubble renders through the same path a user-sent image
+                // uses; the host also keeps the file's path for Save and Share.
                 //
                 // Re-encoded to a bounded JPEG rather than the raw PNG: the
                 // base64 ends up inside the saved chat transcript, and a 1.5 MB
@@ -246,7 +245,7 @@ class AgentEngine(
                 }
                 if (encoded != null) {
                     withContext(Dispatchers.Main) {
-                        events.onUi(MessageKind.TOOL, file.name, imageBase64 = encoded)
+                        events.onImageGenerated(file, encoded)
                     }
                 }
             },

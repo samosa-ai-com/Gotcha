@@ -165,7 +165,13 @@ data class UiMessage(
     val subAgentCollapsed: Boolean = true,
     val reasoningContent: String? = null,
     /** Files the user sent with this message, in the order they were picked. */
-    val attachments: List<ComposerAttachment> = emptyList()
+    val attachments: List<ComposerAttachment> = emptyList(),
+    /**
+     * The full-quality file behind [imageBase64], when there is one: a generated
+     * image keeps its original in the chat folder and the bubble holds a bounded
+     * JPEG preview. Save and Share copy this file, not the preview.
+     */
+    val imagePath: String? = null
 )
 
 data class SubAgentStepUi(

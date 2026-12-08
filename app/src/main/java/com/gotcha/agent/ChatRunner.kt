@@ -467,7 +467,8 @@ class ChatRunner(private val app: Application) : AgentEvents {
         imageBase64: String? = null,
         attachments: List<ComposerAttachment> = emptyList(),
         subAgentSteps: List<String> = emptyList(),
-        reasoningContent: String? = null
+        reasoningContent: String? = null,
+        imagePath: String? = null
     ) {
         when (kind) {
             MessageKind.ERROR -> runEndedOnError = true
@@ -483,7 +484,8 @@ class ChatRunner(private val app: Application) : AgentEvents {
                 subAgentSteps = subAgentSteps,
                 subAgentCollapsed = true,
                 reasoningContent = reasoningContent,
-                attachments = attachments
+                attachments = attachments,
+                imagePath = imagePath
             )
             it.copy(transcript = it.transcript + message)
         }
@@ -938,6 +940,10 @@ class ChatRunner(private val app: Application) : AgentEvents {
             subAgentSteps = subAgentSteps,
             reasoningContent = reasoningContent
         )
+    }
+
+    override fun onImageGenerated(file: java.io.File, previewBase64: String) {
+        appendTranscript(MessageKind.TOOL, file.name, imageBase64 = previewBase64, imagePath = file.absolutePath)
     }
 
     override fun onActivity(activity: String?) {

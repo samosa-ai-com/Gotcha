@@ -36,6 +36,14 @@ interface AgentEvents {
         reasoningContent: String? = null
     )
 
+    /**
+     * `generate_image` saved [file]; [previewBase64] is a bounded JPEG of it for
+     * the bubble. Hosts that can open the original override this to keep its path.
+     */
+    fun onImageGenerated(file: java.io.File, previewBase64: String) {
+        onUi(MessageKind.TOOL, file.name, imageBase64 = previewBase64)
+    }
+
     /** Current activity line ("Thinking…", "Running: x…"); null clears it. */
     fun onActivity(activity: String?)
 
