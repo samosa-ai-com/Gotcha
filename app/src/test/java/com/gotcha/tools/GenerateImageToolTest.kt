@@ -119,6 +119,23 @@ class GenerateImageToolTest {
     }
 
     @Test
+    fun `a reused name gets a suffix instead of overwriting the earlier image`() {
+        val first = byteArrayOf(*png, 1)
+        val second = byteArrayOf(*png, 2)
+        val replies = ArrayDeque(listOf(first, second))
+        val backend = FakeBackend { _, _, _ -> ImageApi.GeneratedImage(replies.removeFirst()) }
+
+        val a = tool(backend = backend).generate("a bicycle", null, "bicycle.png")
+        val b = tool(backend = backend).generate("another bicycle", null, "bicycle.png")
+
+        assertEquals("bicycle.png", a.file?.name)
+        assertEquals("bicycle-2.png", b.file?.name)
+        assertTrue("the first image is untouched", File(chatDir, "bicycle.png").readBytes().contentEquals(first))
+        assertTrue(File(chatDir, "bicycle-2.png").readBytes().contentEquals(second))
+        assertTrue("the model is told the name actually used", b.result.message.contains("bicycle-2.png"))
+    }
+
+    @Test
     fun `defaults to a square image and adds a png extension`() {
         val backend = FakeBackend { _, _, _ -> ImageApi.GeneratedImage(png) }
         val outcome = tool(backend = backend).generate("a bicycle", size = null, filename = "bike")

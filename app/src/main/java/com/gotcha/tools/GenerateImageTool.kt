@@ -54,6 +54,9 @@ class GenerateImageTool(
         const val MAX_IMAGE_BYTES = 25L * 1024 * 1024
 
         private val NAME_SAFE = Regex("[^A-Za-z0-9._-]+")
+
+        /** How many `-n` variants of a taken name are tried before giving up. */
+        private const val MAX_NAME_TRIES = 999
     }
 
     /**
@@ -138,23 +141,46 @@ class GenerateImageTool(
             )
         }
 
-        try {
+        val saved = try {
             destination.parentFile?.mkdirs()
-            destination.writeBytes(image.bytes)
+            claimFreeName(destination).also { file ->
+                try {
+                    file.writeBytes(image.bytes)
+                } catch (e: Exception) {
+                    file.delete()
+                    throw e
+                }
+            }
         } catch (e: Exception) {
             return Outcome(ToolResult.error("Could not save the image: ${e.message ?: e::class.simpleName}."))
         }
 
-        val relative = relativeToChat(destination)
+        val relative = relativeToChat(saved)
         val note = image.revisedPrompt?.takeIf { it.isNotBlank() }?.let { "\nRevised prompt: $it" } ?: ""
         return Outcome(
             ToolResult.ok(
-                "Generated a $wanted image and saved it as '$relative' (${formatSize(destination.length())}) " +
+                "Generated a $wanted image and saved it as '$relative' (${formatSize(saved.length())}) " +
                     "in this chat's assets; the user can see it and tap it to zoom, save or share. " +
                     "Mention it in one short sentence rather than describing it in detail.$note"
             ),
-            destination
+            saved
         )
+    }
+
+    /**
+     * [wanted], or `name-2.ext`, `name-3.ext`… when it is taken, created empty so
+     * the name is ours. Never an existing file: overwriting one replaces an image
+     * the user already paid for, and only the old bubble's preview would be left.
+     */
+    private fun claimFreeName(wanted: File): File {
+        val dir = wanted.parentFile ?: File(".")
+        val stem = wanted.nameWithoutExtension
+        val ext = wanted.extension.let { if (it.isEmpty()) "" else ".$it" }
+        for (n in 1..MAX_NAME_TRIES) {
+            val candidate = if (n == 1) wanted else File(dir, "$stem-$n$ext")
+            if (candidate.createNewFile()) return candidate
+        }
+        throw java.io.IOException("'${wanted.name}' and its numbered variants are all taken")
     }
 
     /**
