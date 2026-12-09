@@ -124,6 +124,41 @@ training data's licences constrain `hey_gotcha.onnx`.
   `versionCode`/`versionName` in `app/build.gradle.kts` let F-Droid pick up new
   versions with `UpdateCheckMode: Tags`.
 
+## Where the code lives and how it is built
+
+**The code stays in this repository on GitHub.** F-Droid does not host source.
+Its build recipe lives in F-Droid's own
+[`fdroiddata`](https://gitlab.com/fdroid/fdroiddata) repository and points at
+this repository's URL. When a `v<versionName>` tag is pushed, F-Droid's build
+server clones this repository at that tag and builds its own APK. No fork,
+mirror or `fdroid` branch is needed. A separate branch or repository would fall
+behind `development` with every PR and need merging by hand for each release.
+
+The GitHub release must not change: `release.yml` builds `:app:assembleRelease`
+and publishes `app/build/outputs/apk/release/app-release.apk`, and devices
+update from that APK through `update.json`.
+
+**Recommended: a build switch, not product flavors.**
+
+- `./gradlew assembleRelease` with no switch builds exactly what it builds
+  today, to the same path, so `release.yml` needs no change.
+- `./gradlew assembleRelease -Pfdroid` builds the F-Droid version. It swaps in
+  F-Droid source files for the parts that differ and drops the dependencies in
+  section 1 (and ONNX Runtime, if the wake word is left out). F-Droid's recipe
+  passes the switch.
+
+Android product flavors (`full` and `fdroid`) are the more common way to do
+this, but with flavors `assembleRelease` builds both versions and the APK moves
+to `apk/full/release/app-full-release.apk`. That breaks `release.yml` until it
+is updated, which is a change to the release pipeline the switch avoids.
+
+Either way, CI builds the F-Droid version on every PR (`assembleDebug
+-Pfdroid`, then `fdroid scanner` on the APK). That way a change that breaks it,
+such as a new Google dependency, fails the PR instead of F-Droid's next build.
+
+Gotcha Shell's source stays in its own private repository. This repository is
+already public, so building an F-Droid version from it exposes nothing new.
+
 ## Missing pieces
 
 1. **Store-listing text and images**, which F-Droid reads from the repository:
@@ -138,11 +173,12 @@ training data's licences constrain `hey_gotcha.onnx`.
      images/phoneScreenshots/
    ```
 
-2. **An `fdroid` product flavor** that leaves out sections 1–3 (and 4, unless
-   ONNX Runtime is built from source).
-3. **A build recipe**, submitted as a merge request to
+2. **The `-Pfdroid` build switch** (see above) that leaves out sections 1–3
+   (and 4, unless ONNX Runtime is built from source).
+3. **A CI job** that builds the F-Droid version and scans it on every PR.
+4. **A build recipe**, submitted as a merge request to
    [`fdroiddata`](https://gitlab.com/fdroid/fdroiddata) on GitLab.
-4. **Optional: reproducible builds.** These let F-Droid ship the APK signed with
+5. **Optional: reproducible builds.** These let F-Droid ship the APK signed with
    our key, so users could move between the GitHub and F-Droid builds. The
    release build has no minification, which helps, but both builds would need
    identical build settings.
@@ -153,12 +189,15 @@ Made:
 
 - **Gotcha Shell** stays closed source and is left out of the F-Droid build;
   Termux is the shell there (section 2).
+- **Hosting:** the code stays in this GitHub repository, and F-Droid builds
+  from its tags. The GitHub release build stays as it is.
 
 Open:
 
 1. What replaces ML Kit: ZXing plus Tesseract, or no OCR in the F-Droid build?
 2. Is ONNX Runtime built from source, or is the wake word left out of the
    F-Droid build?
+3. Build switch (`-Pfdroid`, recommended) or product flavors?
 
 The smallest build likely to be accepted leaves out Gotcha Shell, the updater,
 ML Kit, Google sign-in and the wake word, sends no telemetry, and ships the
