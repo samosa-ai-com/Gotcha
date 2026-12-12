@@ -45,8 +45,8 @@ apps it builds from public source, so Gotcha Shell cannot be listed there
 either.
 
 **Until Gotcha Shell's source is published, the F-Droid build ships without
-it.** The plan for publishing it is in "Making Gotcha Shell public" below. Gotcha Shell remains available in the GitHub build. In the
-F-Droid build:
+it.** The plan for publishing it is in "Making Gotcha Shell public" below.
+Gotcha Shell remains available in the GitHub build. In the F-Droid build:
 
 - Termux, which is itself on F-Droid, is the only shell backend for
   `run_shell`.
