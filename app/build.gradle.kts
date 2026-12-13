@@ -628,8 +628,11 @@ dependencies {
 
     // On-device wake word ("Hey Gotcha") via OpenWakeWord ONNX models run with
     // Microsoft's official ONNX Runtime. The three models live in
-    // app/src/main/assets/openwakeword (see docs/MODEL_CARD.md).
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.26.0")
+    // app/src/github/assets/openwakeword (see docs/MODEL_CARD.md). Left out of
+    // the F-Droid build, where the wake word is stubbed out.
+    if (!fdroid) {
+        implementation("com.microsoft.onnxruntime:onnxruntime-android:1.26.0")
+    }
 
     // Static analysis
     detektPlugins("io.gitlab.arturbosch.detekt:detekt-formatting:1.23.6")

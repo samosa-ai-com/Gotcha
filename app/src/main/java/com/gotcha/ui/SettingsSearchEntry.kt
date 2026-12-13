@@ -3,6 +3,7 @@ package com.gotcha.ui
 import androidx.annotation.StringRes
 import com.gotcha.R
 import com.gotcha.i18n.StringLookup
+import com.gotcha.service.WakeWordDetector
 
 /**
  * The search index behind the field at the top of the settings home list.
@@ -276,17 +277,28 @@ private fun entryFor(page: SettingsPage): SettingsSearchEntry = when (page) {
     SettingsPage.ASSISTIVE_BALL -> SettingsSearchEntry(
         page,
         words("overlay, hands free, hands-free"),
-        listOf(
-            field("settings_assistive_ball", R.string.settings_field_assistive_ball, "floating ball, bubble"),
-            field(
-                "settings_pause_night_light",
-                R.string.settings_field_pause_night_light,
-                "night mode, blue light, yellow tint, eye comfort, screenshot colours, screenshot colors",
-                section = BALL_ADVANCED_SECTION
-            ),
-            field("settings_wake_word", R.string.settings_field_wake_word, "always listening"),
-            field("settings_wake_word_sensitivity", R.string.settings_field_wake_word_sensitivity, "sensitivity")
-        )
+        // The F-Droid build leaves the wake word out: no fields pointing at it.
+        buildList {
+            add(field("settings_assistive_ball", R.string.settings_field_assistive_ball, "floating ball, bubble"))
+            add(
+                field(
+                    "settings_pause_night_light",
+                    R.string.settings_field_pause_night_light,
+                    "night mode, blue light, yellow tint, eye comfort, screenshot colours, screenshot colors",
+                    section = BALL_ADVANCED_SECTION
+                )
+            )
+            if (WakeWordDetector.isAvailable) {
+                add(field("settings_wake_word", R.string.settings_field_wake_word, "always listening"))
+                add(
+                    field(
+                        "settings_wake_word_sensitivity",
+                        R.string.settings_field_wake_word_sensitivity,
+                        "sensitivity"
+                    )
+                )
+            }
+        }
     )
     SettingsPage.APPEARANCE -> SettingsSearchEntry(
         page,
