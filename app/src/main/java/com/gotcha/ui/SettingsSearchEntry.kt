@@ -1,6 +1,7 @@
 package com.gotcha.ui
 
 import androidx.annotation.StringRes
+import com.gotcha.Channel
 import com.gotcha.R
 import com.gotcha.i18n.StringLookup
 import com.gotcha.service.WakeWordDetector
@@ -326,14 +327,26 @@ private fun entryFor(page: SettingsPage): SettingsSearchEntry = when (page) {
     )
     SettingsPage.ABOUT -> SettingsSearchEntry(
         page,
-        words("version, update, check for updates, contact, support, company, samosa"),
-        listOf(
-            field(
-                "settings_update_notifications_enabled",
-                R.string.settings_field_update_notifications_enabled,
-                "update, updates, new version, release"
-            )
-        )
+        // The F-Droid build leaves the self-updater out, so "update" finds nothing here.
+        words(
+            if (Channel.isFdroid) {
+                "version, contact, support, company, samosa"
+            } else {
+                "version, update, check for updates, contact, support, company, samosa"
+            }
+        ),
+        // The F-Droid build leaves the self-updater out: no field pointing at it.
+        buildList {
+            if (!Channel.isFdroid) {
+                add(
+                    field(
+                        "settings_update_notifications_enabled",
+                        R.string.settings_field_update_notifications_enabled,
+                        "update, updates, new version, release"
+                    )
+                )
+            }
+        }
     )
     SettingsPage.ABOUT_SAMOSA -> SettingsSearchEntry(
         page,
