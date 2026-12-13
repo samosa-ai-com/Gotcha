@@ -604,9 +604,16 @@ dependencies {
     }
 
     // ML Kit on-device text recognition (for Lens mode OCR) and barcode scanning
-    implementation("com.google.mlkit:text-recognition:16.0.1")
-    implementation("com.google.mlkit:barcode-scanning:17.3.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.7.3")
+    // (GitHub build; the F-Droid build uses ZXing / leaves OCR out instead).
+    if (!fdroid) {
+        implementation("com.google.mlkit:text-recognition:16.0.1")
+        implementation("com.google.mlkit:barcode-scanning:17.3.0")
+        implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.7.3")
+    }
+    // F-Droid barcode scanning: pure-Java ZXing, no Play services.
+    if (fdroid) {
+        implementation("com.google.zxing:core:3.5.3")
+    }
 
     // CameraX for automated photo capture
     val cameraxVersion = "1.4.0"
