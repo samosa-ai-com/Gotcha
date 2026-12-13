@@ -60,17 +60,12 @@ Gotcha Shell remains available in the GitHub build. In the F-Droid build:
   link to the GitHub build, keeps the *NonFreeAdd* anti-feature off the
   listing.
 
-Even a user who installs Gotcha Shell from GitHub could not use it with the
-F-Droid build. Gotcha Shell only accepts callers signed with its own key (the
-`com.gotcha.permission.SHELL` signature permission and the check in
-`tools/CompanionConnection.kt`), and F-Droid signs Gotcha with F-Droid's key.
-The F-Droid build should therefore never offer the companion, rather than offer
-it and fail.
-
-If F-Droid users should be able to get Gotcha Shell later, the route is our own
-F-Droid repository: it may hold closed-source apps, and it ships APKs signed
-with our key, so the signature check passes. That is separate from the
-f-droid.org listing and needs nothing from it.
+The F-Droid build is signed with our key (see "Plan"), so Gotcha Shell would
+work with it. It is hidden anyway: the F-Droid build cannot install it, and
+pointing to a closed-source add-on would bring the *NonFreeAdd* anti-feature.
+Once Gotcha Shell is public and on F-Droid (Phase 6), the F-Droid build shows
+the Shell screens again and sends the user to Shell's F-Droid listing to
+install it.
 
 ### 3. Self-updater
 
@@ -103,10 +98,16 @@ training data's licences constrain `hey_gotcha.onnx`.
 
 ## Fine as is, or a decision only
 
-- **Telemetry, feedback form, influencer form.** All are off when their build
-  settings are blank, which is what F-Droid's build would have. Keep them blank
-  there: setting them would add the *Tracking* anti-feature, and data sent by
-  default would draw objections.
+- **Usage data.** Decided: the F-Droid build sends usage data, on by default,
+  with the same switch under Settings ▸ Privacy and the same up-front consent
+  where the law asks for it. `TELEMETRY_URL` and `TELEMETRY_KEY` therefore go
+  into F-Droid's public recipe; the key is an ingest key that already ships in
+  the APK, not a secret. Expect the *Tracking* anti-feature. A reviewer may ask
+  for usage data to be off by default; if that becomes a condition for
+  inclusion, the F-Droid build's default can change without touching the
+  GitHub build.
+- **Feedback form, influencer form.** Both stay blank in the F-Droid build,
+  which hides them, as in any build without those settings.
 - **Samosa backend.** A build from source points at the placeholder
   `api.samosa-ai.example`. F-Droid's build recipe is public, so for Samosa
   sign-in to work, the real `SAMOSA_API_URL` and `SAMOSA_DASHBOARD_URL` go into
@@ -135,13 +136,15 @@ mirror or `fdroid` branch is needed. A separate branch or repository would fall
 behind `development` with every PR and need merging by hand for each release.
 
 The GitHub release must not change: `release.yml` builds `:app:assembleRelease`
-and publishes `app/build/outputs/apk/release/app-release.apk`, and devices
-update from that APK through `update.json`.
+and publishes `app/build/outputs/apk/release/app-release.apk` as `Gotcha.apk`,
+and devices update from that APK through `update.json`. The only change to
+`release.yml` is an added step that also publishes the F-Droid reference APK
+(see "Plan", Phase 3); every existing step stays as it is.
 
-**Recommended: a build switch, not product flavors.**
+**Decided: a build switch, not product flavors.**
 
 - `./gradlew assembleRelease` with no switch builds exactly what it builds
-  today, to the same path, so `release.yml` needs no change.
+  today, to the same path.
 - `./gradlew assembleRelease -Pfdroid` builds the F-Droid version. It swaps in
   F-Droid source files for the parts that differ and drops the dependencies in
   section 1 (and ONNX Runtime, if the wake word is left out). F-Droid's recipe
@@ -152,12 +155,13 @@ this, but with flavors `assembleRelease` builds both versions and the APK moves
 to `apk/full/release/app-full-release.apk`. That breaks `release.yml` until it
 is updated, which is a change to the release pipeline the switch avoids.
 
-Either way, CI builds the F-Droid version on every PR (`assembleDebug
+CI builds the F-Droid version on every PR (`assembleDebug
 -Pfdroid`, then `fdroid scanner` on the APK). That way a change that breaks it,
 such as a new Google dependency, fails the PR instead of F-Droid's next build.
 
-Gotcha Shell's source stays in its own private repository. This repository is
-already public, so building an F-Droid version from it exposes nothing new.
+Gotcha Shell's source stays in its own repository, private until Phase 5 of
+the plan. This repository is already public, so building an F-Droid version
+from it exposes nothing new.
 
 ## Making Gotcha Shell public
 
@@ -195,24 +199,25 @@ require Pro.
 4. Review the internal docs (backend specifications, security audit, handoff
    and review notes) and keep, trim or move each before the repository goes
    public.
-5. Decide whether to publish the full history or a single fresh commit. A scan
-   found no secrets in the history.
+5. Publish the full history, which a scan found free of secrets, unless the
+   review in step 4 finds a document that must stay private: then publish a
+   single fresh commit, since trimming a file at the tip leaves it in the
+   history.
 6. Confirm every contributor agrees to the relicence.
 
 ### B. Keeping Pro
 
 - **Nothing is strictly required.** The tier check in Gotcha and the key
   pairing keep working for official builds.
-- **Recommended: Shell checks a signed licence itself.** The backend signs a
+- **Optional: Shell checks a signed licence itself.** The backend signs a
   short-lived token (account, tier, expiry). Shell holds the public key and
   refuses `run`, `startJob` and `openSession` without a valid token. Gotcha
   hands the token over through a new Binder method (an additive change,
   interface 7). This puts the check in the app that does the work and makes it
   harder to get around on a modified phone. A rebuild with the check removed
   still gets around it: nothing local can prevent that.
-- **The signed licence becomes required** if the F-Droid builds are not
-  reproducible (C4), because then the key pairing has to be loosened and the
-  licence is the only gate left.
+- With one signing key for both channels (C4), the key pairing stays, so the
+  signed licence is optional hardening.
 
 ### C. F-Droid
 
@@ -231,15 +236,15 @@ require Pro.
    F-Droid that this is accepted.
 3. **Keep `targetSdk = 28`.** It is what allows running files from app
    storage, and F-Droid does not enforce Google Play's target level.
-4. **Signing.** F-Droid signs each app with its own key, which breaks the
-   signature permission and the certificate pin between the two apps. Either:
-   - **reproducible builds for both apps (recommended):** F-Droid ships our
-     signed APKs and nothing in the trust model changes. The hard part is the
-     native code, `libshellspawn.so` and PRoot, which must come out
-     byte-identical: pinned NDK and CMake versions (already pinned), build-path
-     flags such as `-ffile-prefix-map`, and stable build IDs; or
-   - **loosen the trust:** drop the signature-only permission and pin F-Droid's
-     Gotcha certificate as well. Then the signed licence (B) is the Pro gate.
+4. **Signing: reproducible builds, one key (decided).** F-Droid would otherwise
+   sign each app with its own key, which breaks the signature permission and
+   the certificate pin between the two apps. With reproducible builds F-Droid
+   ships our signed APKs and nothing in the trust model changes. The hard part
+   is the native code, `libshellspawn.so` and PRoot, which must come out
+   byte-identical: pinned NDK and CMake versions (already pinned), build-path
+   flags such as `-ffile-prefix-map`, and stable build IDs. Shell has a single
+   build for both channels, so its normal release APK, published as a public
+   GitHub release asset, is the one F-Droid compares against.
 5. **Store-listing files** for Shell. It has no launcher icon, which F-Droid
    accepts, but the listing still needs one.
 
@@ -253,13 +258,118 @@ require Pro.
   paid Samosa account.
 - C2 removes Gotcha's runtime fetch in every build.
 
-### Order
+## Plan
 
-1. A, with every contributor's agreement.
-2. C1 and C2 in every build; they simplify the code even without F-Droid.
-3. Reproducible builds (C4) for both apps.
-4. If those work, the signed licence (B) is optional hardening. If not, build
-   it before submitting.
+The goal is to support F-Droid without breaking anything that works in the
+GitHub build today, with Gotcha Shell a Samosa Pro feature in both channels.
+
+### Rules that hold in every phase
+
+- **The GitHub build does not change for its users.** `Gotcha.apk`, its file
+  path, `update.json`, the self-updater and the signing key stay as they are.
+  Every phase ships through the normal release flow.
+- **Shell's Binder interface only grows.** No method in `IShellService.aidl` is
+  removed or reordered: released Gotcha versions call methods by position. A
+  method that is no longer needed stays and does nothing.
+- **Gotcha never raises its required interface version for this work.**
+  Gotcha refuses a Shell older than `CompanionShellBackend.INTERFACE_VERSION`
+  (6), so raising it would cut off every Pro user who has not updated Shell.
+  New features are used only when the Shell in front of Gotcha reports that it
+  has them.
+- **Code decides by `BuildConfig.CHANNEL`, never by parsing the version
+  name.**
+
+### One key, two channels
+
+- Both channels are signed with our release key. F-Droid builds from source,
+  checks that its APK matches ours apart from the signature, and then ships
+  ours (reproducible builds).
+- The F-Droid build has `versionName` `<version>+fd`, for example `2.1.0+fd`,
+  and `BuildConfig.CHANNEL = "fdroid"`. The suffix is for people, support,
+  backend logs and usage data, which already reports `VERSION_NAME`. `+` is
+  used, not `_`, because `compareSemver` in `NotificationDispatcher.kt` ignores
+  what follows a `+`; with `_fd` it would read `2.1.3_fd` as `2.1.0` and hide
+  server notifications meant for 2.1.3 and later.
+- Both channels share the **same `versionCode`**. F-Droid offers an update only
+  when the `versionCode` is higher than the installed one; GitHub users get
+  each release from the in-app updater first, and F-Droid publishes days
+  later with the same code, so it does not pull them onto the F-Droid build.
+- Gotcha Shell has one build for both channels and no suffix.
+
+### Phase 1: Gotcha's `-Pfdroid` switch
+
+- Behind the switch: drop ML Kit, `credentials-play-services-auth`, `googleid`,
+  `kotlinx-coroutines-play-services` and ONNX Runtime; QR scanning through
+  ZXing; Lens OCR off; no wake word; sign-in through the Samosa website only;
+  no updater, its notification and About row, or `REQUEST_INSTALL_PACKAGES`;
+  Gotcha Shell hidden as section 2 describes, with Termux as the shell.
+- `versionName` gets `+fd` and `BuildConfig.CHANNEL` is `"fdroid"`; without
+  the switch, `CHANNEL` is `"github"` and the version name is unchanged.
+- `ShellEntitlement` is in both builds.
+- Server notifications that ask for an update are worded or targeted by
+  channel, so an F-Droid user is never sent to GitHub.
+- Usage data stays on by default and carries the channel. Adding the channel
+  is a vocabulary change and follows the telemetry steps in
+  [RELEASING.md](RELEASING.md).
+- CI builds the F-Droid version on every PR and runs `fdroid scanner` on it.
+- Before release: the GitHub release APK's dependency list and manifest
+  permissions are identical to the previous release, and it is still written
+  to `app/build/outputs/apk/release/app-release.apk`.
+
+### Phase 2: Gotcha Shell builds PRoot in
+
+- C1 and C2, in every build. Shell uses the PRoot it carries and ignores or
+  removes an old downloaded copy; it never touches the Ubuntu system or the
+  user's files in it.
+- `offerRuntime` stays in the interface and does nothing.
+- Gotcha skips its runtime fetch for a Shell that carries PRoot and keeps it
+  for an older Shell, telling them apart by Shell's version.
+- Before release, test all four combinations: old Gotcha with new Shell, new
+  Gotcha with old Shell, both new, and an update over an existing Linux system
+  with files in it.
+- The new Shell reaches users through the existing Pro download in Gotcha.
+
+### Phase 3: Reproducible builds and the reference APKs
+
+- Prove it locally first: build each app twice in clean environments and
+  compare the bytes. Gotcha has no native code of its own once ONNX Runtime is
+  left out, so it should be straightforward; Shell needs the steps in C4.
+- `release.yml` gains a step that builds `-Pfdroid`, signs it with the same
+  key and uploads it as an extra release asset, `Gotcha-fdroid.apk`.
+  `Gotcha.apk` and `update.json` are untouched, and the in-app updater only
+  ever sees `Gotcha.apk`.
+- Shell's release publishes its APK as a public GitHub release asset. That
+  does not weaken Pro, which rests on Gotcha's tier check and the key pairing,
+  not on who can download the APK.
+- If Shell's build will not reproduce, do not fall back to F-Droid's signing:
+  distribute both apps from our own F-Droid repository, signed with our key,
+  until it does. Gotcha's f-droid.org listing does not depend on it.
+
+### Phase 4 (optional): signed licence in Shell
+
+Hardening only, since the key pairing stays (B). If done, it takes three
+releases: the backend issues tokens; Gotcha sends one only to a Shell that
+supports it; Shell checks it and only logs the result, and refuses without a
+valid token in a later release, once no Gotcha in use lacks token support.
+
+### Phase 5: Publish Gotcha Shell's source
+
+A, then make the repository public. No app change; Gotcha's next release
+updates the legal text that calls Shell proprietary.
+
+### Phase 6: F-Droid submissions
+
+- Gotcha first, after Phase 3, with Shell hidden in its F-Droid build. Gotcha
+  is the easy reproducible build, so the harder native build in Shell cannot
+  hold up its listing.
+- Gotcha's recipe passes `-Pfdroid`, the real `SAMOSA_API_URL` and
+  `SAMOSA_DASHBOARD_URL` (without them the release build keeps the Pro check
+  on and the shell stays off, so a mistake fails safe), `TELEMETRY_URL` and
+  `TELEMETRY_KEY`, and points at `Gotcha-fdroid.apk` for the comparison.
+  F-Droid's update checker reads `versionName` from the Gradle file, which has
+  no `+fd`; check whether the recipe must state the suffixed name.
+- Shell after Phases 2–5. Then the F-Droid Gotcha shows the Shell screens
+  again and sends the user to Shell's F-Droid listing to install it.
 
 ## Missing pieces
 
@@ -276,35 +386,28 @@ require Pro.
    ```
 
 2. **The `-Pfdroid` build switch** (see above) that leaves out sections 1–3
-   (and 4, unless ONNX Runtime is built from source).
+   (and 4: the wake word is left out).
 3. **A CI job** that builds the F-Droid version and scans it on every PR.
 4. **A build recipe**, submitted as a merge request to
    [`fdroiddata`](https://gitlab.com/fdroid/fdroiddata) on GitLab.
-5. **Optional: reproducible builds.** These let F-Droid ship the APK signed with
-   our key, so users could move between the GitHub and F-Droid builds. The
-   release build has no minification, which helps, but both builds would need
-   identical build settings.
+5. **Reproducible builds and the published reference APKs** (Phase 3).
 
 ## Decisions
 
-Made:
-
-- **Gotcha Shell** will be made public and stay Pro-only (see "Making Gotcha
-  Shell public"). Until then it is left out of the F-Droid build and Termux is
-  the shell there (section 2).
+- **Gotcha Shell** will be made public and stay Pro-only in both channels.
+  Until it is on F-Droid, the F-Droid build hides it and uses Termux.
 - **Hosting:** the code stays in this GitHub repository, and F-Droid builds
   from its tags. The GitHub release build stays as it is.
-
-Open:
-
-1. What replaces ML Kit: ZXing plus Tesseract, or no OCR in the F-Droid build?
-2. Is ONNX Runtime built from source, or is the wake word left out of the
-   F-Droid build?
-3. Build switch (`-Pfdroid`, recommended) or product flavors?
-4. Publish Gotcha Shell's full history, or a single fresh commit?
-5. Reproducible builds for both apps, or a signed licence in Shell with
-   looser key pairing?
-
-The smallest build likely to be accepted leaves out Gotcha Shell, the updater,
-ML Kit, Google sign-in and the wake word, sends no telemetry, and ships the
-store-listing files above.
+- **Build switch** `-Pfdroid`, not product flavors.
+- **One signing key** for both channels, through reproducible builds.
+- **Versions:** the F-Droid build is `<version>+fd` with the same
+  `versionCode`; code branches on `BuildConfig.CHANNEL`.
+- **ML Kit:** ZXing for QR codes; Lens OCR off in the F-Droid build for now.
+  Tesseract can be added later if users ask.
+- **Wake word:** left out of the F-Droid build for now, which also defers the
+  model-licence question (section 5).
+- **Usage data:** sent by the F-Droid build, on by default.
+- **Samosa AI sign-in** works in the F-Droid build, through the website.
+- **Gotcha Shell's history:** published in full unless the doc review finds
+  something that must stay private.
+- **Signed licence in Shell:** optional (Phase 4).
