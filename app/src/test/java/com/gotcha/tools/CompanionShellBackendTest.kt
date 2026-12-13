@@ -188,6 +188,53 @@ class CompanionShellBackendTest {
         assertTrue("no source is fetched when it is already installed", service.offered.isEmpty())
     }
 
+    @Test
+    fun `a Shell that carries PRoot is not fetched a runtime source`() = runTest {
+        // Shell 6 builds PRoot in; its offerRuntime does nothing, so fetching a source for it
+        // would only spend a request. The call goes through and the Shell reports its own state.
+        link.identity = link.identity.copy(versionCode = CompanionIdentity.FIRST_VERSION_CODE_WITH_PROOT)
+        service.shellInfo.runtimeReady = false
+        service.script(exited(0, stdout = "hi\n"))
+        var fetched = 0
+        val backend = CompanionShellBackend(
+            context,
+            link,
+            access = { access },
+            runtimeSource = {
+                fetched++
+                null
+            },
+        )
+
+        val result = backend.runCommand("echo hi")
+
+        assertTrue(result.message, result.success)
+        assertEquals("no source is fetched for a Shell that carries PRoot", 0, fetched)
+        assertTrue(service.offered.isEmpty())
+        assertTrue(service.started.isNotEmpty())
+    }
+
+    @Test
+    fun `a Shell older than the built-in PRoot is still offered a source`() = runTest {
+        link.identity = link.identity.copy(versionCode = CompanionIdentity.FIRST_VERSION_CODE_WITH_PROOT - 1)
+        service.shellInfo.runtimeReady = false
+        service.script(exited(0, stdout = "hi\n"))
+
+        val result = runtimeBackend().runCommand("echo hi")
+
+        assertTrue(result.message, result.success)
+        assertEquals(1, service.offered.size)
+    }
+
+    @Test
+    fun `only Shell 6 and later count as carrying PRoot`() {
+        fun identity(code: Long) = CompanionIdentity(true, true, "x", versionCode = code)
+        assertFalse(identity(0).carriesProot)
+        assertFalse(identity(5).carriesProot)
+        assertTrue(identity(6).carriesProot)
+        assertTrue(identity(7).carriesProot)
+    }
+
     private fun runtimeBackend(
         source: ShellRuntimeSource? = ShellRuntimeSource(
             version = "5.1.107.91-1",

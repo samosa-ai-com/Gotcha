@@ -449,6 +449,9 @@ internal suspend fun offerRuntimeSource(
     link: CompanionLink,
     runtimeSource: suspend () -> CompanionRuntimeSource.ResolvedSource?
 ): Boolean {
+    // A Shell that carries PRoot needs no source: let the call through and let it report its own
+    // state, rather than spend a request on an offer it ignores.
+    if (link.identity().carriesProot) return true
     // CancellationException is not a failure to swallow: stopping a turn must stay a stop,
     // which is why every caller rethrows it explicitly.
     val ticket = try {
