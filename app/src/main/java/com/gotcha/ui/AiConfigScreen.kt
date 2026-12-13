@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import com.gotcha.Channel
 import com.gotcha.R
 import com.gotcha.auth.ModelAccess
 import com.gotcha.data.DEFAULT_API_TIMEOUT_SECONDS
@@ -338,7 +339,9 @@ fun AiConfigScreen(
                 signInModifier = Modifier.tourAnchor(TourAnchor.AI_SAMOSA_SIGN_IN),
                 onSignIn = {
                     runSamosaSignIn(
-                        if (onSamosaSignInWithGoogle != null) {
+                        // In the F-Droid build the website is the sign-in but the
+                        // Google callback is null (see SettingsCommon): say so.
+                        if (onSamosaSignInWithGoogle != null || Channel.isFdroid) {
                             R.string.samosa_opening_sign_in
                         } else {
                             R.string.samosa_signing_in_google
