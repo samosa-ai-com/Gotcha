@@ -71,6 +71,7 @@
     <string name="settings_page_shell">शेल</string>
     <string name="settings_page_shell_summary">Linux कमांड के लिए Gotcha Shell या Termux</string>
     <string name="shell_hub_intro">असिस्टेंट के Linux कमांड चलाने के दो तरीके हैं। Gotcha Shell अपने अलग ऐप में एक पूरा Linux सिस्टम है; Termux आपके पहले से इंस्टॉल Termux ऐप का उपयोग करता है। इनमें से एक सेट करें, या दोनों।</string>
+    <string name="shell_hub_intro_termux">असिस्टेंट Termux ऐप के ज़रिए Linux कमांड चलाता है। इसे यहाँ सेट करें।</string>
     <string name="settings_page_termux">Termux</string>
     <string name="settings_page_termux_summary">अगर Termux ऐप पहले से है तो उसका इस्तेमाल करें</string>
     <string name="settings_page_skills">स्किल</string>
@@ -1809,15 +1810,18 @@
     <string name="upsell_samosa_feature_credits">शुरुआत के लिए मुफ़्त क्रेडिट</string>
     <string name="upsell_samosa_feature_tuned">Gotcha के लिए चुने और सेट किए गए मॉडल</string>
     <string name="upsell_samosa_feature_pro">ज़्यादा चाहिए तो Pro: Linux शेल, ज़्यादा सक्षम मॉडल और ज़्यादा सीमाएँ</string>
+    <string name="upsell_samosa_feature_pro_no_shell">ज़्यादा चाहिए तो Pro: ज़्यादा सक्षम मॉडल और ज़्यादा सीमाएँ</string>
     <string name="upsell_samosa_footnote">आप AI मॉडल में कभी भी अपना AI प्रदाता बदल सकते हैं।</string>
     <string name="upsell_samosa_action">Samosa AI आज़माएँ</string>
     <string name="upsell_samosa_see">Samosa AI जानें</string>
     <string name="upsell_not_now">अभी नहीं</string>
     <string name="upsell_settings_plan">आप %1$s प्लान पर हैं। Pro में Linux शेल, ज़्यादा सक्षम मॉडल और ज़्यादा सीमाएँ मिलती हैं।</string>
+    <string name="upsell_settings_plan_no_shell">आप %1$s प्लान पर हैं। Pro में ज़्यादा सक्षम मॉडल और ज़्यादा सीमाएँ मिलती हैं।</string>
     <string name="upsell_settings_switch">Samosa AI पर स्विच करें</string>
     <string name="upsell_drawer_pro">Samosa Pro पाएँ</string>
     <string name="upsell_welcome_title">Pro में आपका स्वागत है</string>
     <string name="upsell_welcome_text">आपका Samosa Pro प्लान सक्रिय है: Linux शेल, ज़्यादा सक्षम मॉडल और ज़्यादा सीमाएँ आपके लिए तैयार हैं।</string>
+    <string name="upsell_welcome_text_no_shell">आपका Samosa Pro प्लान सक्रिय है: ज़्यादा सक्षम मॉडल और ज़्यादा सीमाएँ आपके लिए तैयार हैं।</string>
     <string name="upsell_welcome_shell">Linux शेल सेट अप करें</string>
     <string name="upsell_welcome_later">बाद में</string>
     <string name="settings_page_chats">चैट और स्टोरेज</string>

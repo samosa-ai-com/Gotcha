@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.gotcha.Channel
 import com.gotcha.R
 
 /**
@@ -24,12 +25,20 @@ fun ShellHubScreen(
     val overlay = rememberSettingsOverlayState()
 
     SettingsScaffold(title = stringResource(SettingsPage.SHELL.title), onBack = onBack, overlay = overlay) {
+        // The F-Droid build leaves Gotcha Shell out: Termux is the only shell.
+        val pages = if (Channel.isFdroid) {
+            listOf(SettingsPage.TERMUX)
+        } else {
+            listOf(SettingsPage.LINUX_SHELL, SettingsPage.TERMUX)
+        }
         Text(
-            stringResource(R.string.shell_hub_intro),
+            stringResource(
+                if (Channel.isFdroid) R.string.shell_hub_intro_termux else R.string.shell_hub_intro
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        listOf(SettingsPage.LINUX_SHELL, SettingsPage.TERMUX).forEach { page ->
+        pages.forEach { page ->
             HorizontalDivider(thickness = 1.dp)
             SettingsNavRow(
                 page = page,

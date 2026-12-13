@@ -2,6 +2,8 @@ package com.gotcha.upsell
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.gotcha.BuildConfig
+import com.gotcha.Channel
 import com.gotcha.data.LlmProvider
 import com.gotcha.data.Settings
 import com.gotcha.tools.ShellEntitlement
@@ -72,11 +74,20 @@ object Upsell {
     /**
      * Whether the model is given [com.gotcha.tools.ShellTools.OFFER]: no Linux shell can run here,
      * and the account is one Pro would give a shell to. A Pro account whose shell is just not
-     * installed yet is told so by the shell's own status instead.
+     * installed yet is told so by the shell's own status instead. Never in the F-Droid build,
+     * where Termux is the only shell and there is nothing to offer.
      */
     fun offersLinuxShell(context: Context, settings: Settings): Boolean =
-        audience(context, settings) != UpsellAudience.NONE &&
-            !com.gotcha.tools.ShellBackends.active(context).status().usable
+        offersLinuxShell(
+            audience(context, settings),
+            com.gotcha.tools.ShellBackends.active(context).status().usable
+        )
+
+    internal fun offersLinuxShell(
+        audience: UpsellAudience,
+        shellUsable: Boolean,
+        channel: String = BuildConfig.CHANNEL
+    ): Boolean = channel != Channel.FDROID && audience != UpsellAudience.NONE && !shellUsable
 
     /**
      * The audience for a "you have hit a limit" nudge: only where the answer would lift the limit.

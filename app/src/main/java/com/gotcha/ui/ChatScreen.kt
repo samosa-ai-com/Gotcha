@@ -87,6 +87,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.gotcha.Channel
 import com.gotcha.R
 import com.gotcha.agent.ATTACHMENT_PLACEHOLDERS
 import com.gotcha.agent.ChatTitle
@@ -565,7 +566,12 @@ fun ChatScreen(
             }
 
             // What the last run ran into that Samosa AI or Pro would answer.
-            val upsell = state.upsell?.takeIf { it.sessionId == state.activeSessionId && !state.isBusy }
+            // The F-Droid build leaves Gotcha Shell out, so a nudge pointing
+            // at the Linux shell is never shown there.
+            val upsell = state.upsell?.takeIf {
+                it.sessionId == state.activeSessionId && !state.isBusy &&
+                    (it.reason != com.gotcha.upsell.UpsellReason.SHELL || !Channel.isFdroid)
+            }
             if (upsell != null) {
                 val openUpsell = LocalUpsell.current
                 UpsellCard(

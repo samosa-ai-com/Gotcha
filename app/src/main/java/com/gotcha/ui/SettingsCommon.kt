@@ -891,7 +891,14 @@ fun SamosaAuthSection(
                     modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
                 ) {
                     Text(
-                        stringResource(R.string.upsell_settings_plan, tier.displayName.ifBlank { tier.id }),
+                        stringResource(
+                            if (Channel.isFdroid) {
+                                R.string.upsell_settings_plan_no_shell
+                            } else {
+                                R.string.upsell_settings_plan
+                            },
+                            tier.displayName.ifBlank { tier.id }
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f)
                     )

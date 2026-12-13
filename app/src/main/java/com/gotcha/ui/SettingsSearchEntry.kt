@@ -387,6 +387,8 @@ fun filterSettings(query: String, text: StringLookup): List<SettingsSearchResult
     val tokens = query.lowercase().split(' ', '\t', '\n').filter { it.isNotBlank() }
     if (tokens.isEmpty()) return emptyList()
     return settingsSearchIndex
+        // The F-Droid build leaves Gotcha Shell out, so its pages are not searchable.
+        .filterNot { Channel.isFdroid && (it.page == SettingsPage.LINUX_SHELL || it.page == SettingsPage.LINUX_TERMINAL) }
         .filter { entry -> entry.matches(tokens, text) }
         .map { entry -> SettingsSearchResult(entry, entry.fieldFor(tokens, text)) }
 }

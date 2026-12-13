@@ -1,6 +1,7 @@
 package com.gotcha.tools
 
 import android.content.Context
+import com.gotcha.Channel
 import java.io.File
 
 /** What a [ShellBackend] reports about itself, for capability gating and the `<env>` block. */
@@ -59,10 +60,14 @@ interface ShellBackend {
  * Gotcha Shell, Gotcha's own companion app, is preferred: it needs no setup beyond installing
  * it, and a command that times out there is stopped rather than left running. Termux remains the
  * fallback, so a phone that has Termux set up keeps working until the companion is ready.
+ *
+ * The F-Droid build leaves Gotcha Shell out (docs/FDROID.md, section 2): there Termux is the only
+ * backend, and the companion is never probed or described to the model.
  */
 object ShellBackends {
 
     fun active(context: Context): ShellBackend {
+        if (Channel.isFdroid) return TermuxShellBackend(context)
         val companion = CompanionShellBackend(context)
         val termux = TermuxShellBackend(context)
         return if (prefersCompanion(companion.status(), termux.status())) companion else termux
@@ -89,7 +94,7 @@ object ShellBackends {
     fun envLines(context: Context): List<String> {
         val active = active(context)
         val lines = mutableListOf(active.status().envLine)
-        if (active.id != CompanionShellBackend.ID) {
+        if (!Channel.isFdroid && active.id != CompanionShellBackend.ID) {
             val companion = CompanionShellBackend(context).status()
             if (companion.identity.installed) lines += companion.envLine
         }
@@ -102,6 +107,7 @@ object ShellBackends {
      * passed over for Termux until the user happened to open its settings page.
      */
     suspend fun refreshIfUnknown(context: Context) {
+        if (Channel.isFdroid) return
         val status = CompanionShellBackend(context).status()
         if (status.usable && status.rootfsReady == null) CompanionShellManager(context).info()
     }

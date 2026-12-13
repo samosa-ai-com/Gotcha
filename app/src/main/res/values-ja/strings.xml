@@ -71,6 +71,7 @@
     <string name="settings_page_shell">シェル</string>
     <string name="settings_page_shell_summary">Linux コマンド用の Gotcha Shell または Termux</string>
     <string name="shell_hub_intro">アシスタントが Linux コマンドを実行する方法は 2 つあります。Gotcha Shell は専用アプリで動く完全な Linux システムです。Termux は、すでにお持ちの Termux アプリを使います。どちらか一方、または両方を設定できます。</string>
+    <string name="shell_hub_intro_termux">アシスタントは Termux アプリを使って Linux コマンドを実行します。ここで設定できます。</string>
     <string name="settings_page_termux">Termux</string>
     <string name="settings_page_termux_summary">Termux アプリをお持ちならそれを使います</string>
     <string name="settings_page_skills">スキル</string>
@@ -1786,15 +1787,18 @@
     <string name="upsell_samosa_feature_credits">はじめに使える無料クレジット</string>
     <string name="upsell_samosa_feature_tuned">Gotcha 向けに選んで設定したモデル</string>
     <string name="upsell_samosa_feature_pro">もっと必要なら Pro: Linux シェル、より高性能なモデル、より高い上限</string>
+    <string name="upsell_samosa_feature_pro_no_shell">もっと必要なら Pro: より高性能なモデル、より高い上限</string>
     <string name="upsell_samosa_footnote">AI プロバイダーは AI モデルからいつでも変更できます。</string>
     <string name="upsell_samosa_action">Samosa AI を試す</string>
     <string name="upsell_samosa_see">Samosa AI を見てみる</string>
     <string name="upsell_not_now">今はしない</string>
     <string name="upsell_settings_plan">現在のプランは %1$s です。Pro では Linux シェル、より高性能なモデル、より高い上限が使えます。</string>
+    <string name="upsell_settings_plan_no_shell">現在のプランは %1$s です。Pro ではより高性能なモデル、より高い上限が使えます。</string>
     <string name="upsell_settings_switch">Samosa AI に切り替える</string>
     <string name="upsell_drawer_pro">Samosa Pro を入手</string>
     <string name="upsell_welcome_title">Pro へようこそ</string>
     <string name="upsell_welcome_text">Samosa Pro プランが有効になりました。Linux シェル、より高性能なモデル、より高い上限をご利用いただけます。</string>
+    <string name="upsell_welcome_text_no_shell">Samosa Pro プランが有効になりました。より高性能なモデル、より高い上限をご利用いただけます。</string>
     <string name="upsell_welcome_shell">Linux シェルを設定</string>
     <string name="upsell_welcome_later">後で</string>
     <string name="settings_page_chats">チャットとストレージ</string>

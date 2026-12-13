@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.gotcha.Channel
 import com.gotcha.R
 import com.gotcha.ui.theme.SkinAlertDialog
 import com.gotcha.upsell.UpsellAudience
@@ -48,20 +49,30 @@ val LocalUpsell = staticCompositionLocalOf<(UpsellReason) -> Unit> { {} }
 private data class UpsellFeature(val icon: ImageVector, @StringRes val text: Int)
 
 /** Pro, as every nudge describes it. Deliberately general: no model names or numbers to go stale. */
-private val PRO_FEATURES = listOf(
-    UpsellFeature(Icons.Outlined.Terminal, R.string.upsell_pro_feature_shell),
-    UpsellFeature(Icons.Outlined.AutoAwesome, R.string.upsell_pro_feature_models),
-    UpsellFeature(Icons.Outlined.Speed, R.string.upsell_pro_feature_limits),
-    UpsellFeature(Icons.Outlined.NewReleases, R.string.upsell_pro_feature_early)
-)
+private val PRO_FEATURES: List<UpsellFeature>
+    get() = buildList {
+        // The F-Droid build leaves Gotcha Shell out, so Pro is the models and the limits.
+        if (!Channel.isFdroid) add(UpsellFeature(Icons.Outlined.Terminal, R.string.upsell_pro_feature_shell))
+        add(UpsellFeature(Icons.Outlined.AutoAwesome, R.string.upsell_pro_feature_models))
+        add(UpsellFeature(Icons.Outlined.Speed, R.string.upsell_pro_feature_limits))
+        add(UpsellFeature(Icons.Outlined.NewReleases, R.string.upsell_pro_feature_early))
+    }
 
 /** Samosa AI, as told to someone who uses their own API key. */
-private val SAMOSA_FEATURES = listOf(
-    UpsellFeature(Icons.Outlined.Key, R.string.upsell_samosa_feature_no_key),
-    UpsellFeature(Icons.Outlined.CardGiftcard, R.string.upsell_samosa_feature_credits),
-    UpsellFeature(Icons.Outlined.Tune, R.string.upsell_samosa_feature_tuned),
-    UpsellFeature(Icons.Outlined.WorkspacePremium, R.string.upsell_samosa_feature_pro)
-)
+private val SAMOSA_FEATURES: List<UpsellFeature>
+    get() = listOf(
+        UpsellFeature(Icons.Outlined.Key, R.string.upsell_samosa_feature_no_key),
+        UpsellFeature(Icons.Outlined.CardGiftcard, R.string.upsell_samosa_feature_credits),
+        UpsellFeature(Icons.Outlined.Tune, R.string.upsell_samosa_feature_tuned),
+        UpsellFeature(
+            Icons.Outlined.WorkspacePremium,
+            if (Channel.isFdroid) {
+                R.string.upsell_samosa_feature_pro_no_shell
+            } else {
+                R.string.upsell_samosa_feature_pro
+            }
+        )
+    )
 
 @StringRes
 internal fun upsellTitle(audience: UpsellAudience): Int =
@@ -219,9 +230,23 @@ fun ProWelcomeDialog(onSetUpShell: () -> Unit, onDismiss: () -> Unit) {
                 fontWeight = FontWeight.Bold
             )
         },
-        text = { Text(stringResource(R.string.upsell_welcome_text), style = MaterialTheme.typography.bodyLarge) },
+        // The F-Droid build leaves Gotcha Shell out, so there is no shell to set up.
+        text = {
+            Text(
+                stringResource(
+                    if (Channel.isFdroid) {
+                        R.string.upsell_welcome_text_no_shell
+                    } else {
+                        R.string.upsell_welcome_text
+                    }
+                ),
+                style = MaterialTheme.typography.bodyLarge
+            )
+        },
         confirmButton = {
-            Button(onClick = onSetUpShell) { Text(stringResource(R.string.upsell_welcome_shell)) }
+            if (!Channel.isFdroid) {
+                Button(onClick = onSetUpShell) { Text(stringResource(R.string.upsell_welcome_shell)) }
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.upsell_welcome_later)) }

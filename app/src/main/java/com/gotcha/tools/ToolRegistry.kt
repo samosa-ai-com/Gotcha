@@ -1,5 +1,6 @@
 package com.gotcha.tools
 
+import com.gotcha.Channel
 import com.gotcha.connectors.ConnectorCatalog
 import com.gotcha.llm.FunctionDefinition
 import com.gotcha.llm.ToolDefinition
@@ -15,6 +16,15 @@ object ToolRegistry {
 
     private val definitions: Map<String, ToolDefinition> =
         ToolDefinitions.all.associateBy { it.function.name }
+
+    /**
+     * Never advertised in the F-Droid build, where there is no Gotcha Shell to
+     * offer. Empty in the GitHub build, so its catalog is untouched. (The offer
+     * tool itself is already missing from [ToolDefinitions.all] there; this
+     * covers the names listed separately below.)
+     */
+    private val fdroidHiddenTools: Set<String> =
+        if (Channel.isFdroid) setOf(ShellTools.OFFER) else emptySet()
 
     // ---- dynamic tools (server-defined: Home Assistant, user-added MCP servers) ----
 
@@ -132,7 +142,7 @@ object ToolRegistry {
         "get_now_playing",
         "about_samosa_ai", "about_gotcha",
         ShellTools.OFFER
-    )
+    ) - fdroidHiddenTools
 
     /**
      * Read-only tools offered to Monitor: the base set, the connector read tools

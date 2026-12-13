@@ -71,6 +71,7 @@
     <string name="settings_page_shell">Shell</string>
     <string name="settings_page_shell_summary">Gotcha Shell ou Termux pour les commandes Linux</string>
     <string name="shell_hub_intro">Deux façons de laisser l\'assistant exécuter des commandes Linux. Gotcha Shell est un système Linux complet dans sa propre app ; Termux utilise l\'app Termux si vous l\'avez déjà. Configurez l\'une ou l\'autre, ou les deux.</string>
+    <string name="shell_hub_intro_termux">L\'assistant exécute les commandes Linux via l\'app Termux. Configurez-la ici.</string>
     <string name="settings_page_termux">Termux</string>
     <string name="settings_page_termux_summary">Utiliser l\'app Termux si vous l\'avez déjà</string>
     <string name="settings_page_skills">Compétences</string>
@@ -1831,15 +1832,18 @@
     <string name="upsell_samosa_feature_credits">Des crédits gratuits pour commencer</string>
     <string name="upsell_samosa_feature_tuned">Des modèles choisis et configurés pour Gotcha</string>
     <string name="upsell_samosa_feature_pro">Pro quand vous voulez plus : le shell Linux, des modèles plus performants et des limites plus élevées</string>
+    <string name="upsell_samosa_feature_pro_no_shell">Pro quand vous voulez plus : des modèles plus performants et des limites plus élevées</string>
     <string name="upsell_samosa_footnote">Vous pouvez changer de fournisseur d\'IA à tout moment dans Modèle d\'IA.</string>
     <string name="upsell_samosa_action">Essayer Samosa AI</string>
     <string name="upsell_samosa_see">Découvrir Samosa AI</string>
     <string name="upsell_not_now">Pas maintenant</string>
     <string name="upsell_settings_plan">Vous avez le forfait %1$s. Pro ajoute le shell Linux, des modèles plus performants et des limites plus élevées.</string>
+    <string name="upsell_settings_plan_no_shell">Vous avez le forfait %1$s. Pro ajoute des modèles plus performants et des limites plus élevées.</string>
     <string name="upsell_settings_switch">Passer à Samosa AI</string>
     <string name="upsell_drawer_pro">Passer à Samosa Pro</string>
     <string name="upsell_welcome_title">Bienvenue dans Pro</string>
     <string name="upsell_welcome_text">Votre forfait Samosa Pro est actif : le shell Linux, des modèles plus performants et des limites plus élevées sont à vous.</string>
+    <string name="upsell_welcome_text_no_shell">Votre forfait Samosa Pro est actif : des modèles plus performants et des limites plus élevées sont à vous.</string>
     <string name="upsell_welcome_shell">Configurer le shell Linux</string>
     <string name="upsell_welcome_later">Plus tard</string>
     <string name="settings_page_chats">Discussions et stockage</string>
