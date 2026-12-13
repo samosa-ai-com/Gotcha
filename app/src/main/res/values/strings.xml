@@ -205,7 +205,7 @@
     <string name="privacy_never_sent">Never sent: your messages or the assistant\'s replies, what is on your screen, your files, contacts, texts, calendar or location, shell commands, the names of your apps, your API key or your Samosa account.</string>
     <string name="telemetry_event_app_open">That Gotcha was opened, and for a cold start roughly how long it took</string>
     <string name="telemetry_event_consent">Your terms and usage data choice</string>
-    <string name="telemetry_event_session_profile">A bucketed summary of session activity, reliability and performance</string>
+    <string name="telemetry_event_session_profile">A bucketed summary of session activity, reliability and performance, and which store the app came from (GitHub or F-Droid)</string>
     <string name="telemetry_event_session_end">Roughly how long Gotcha stayed open</string>
     <string name="telemetry_event_agent_run">For each request: where it came from (chat, call or scheduled task), Monitor or Operator, Samosa AI or your own server, whether it finished, roughly how long it took and how many actions it took</string>
     <string name="telemetry_event_ai_request">For each call to the AI model: what it was for, Samosa AI or your own server (named only as a kind, such as \"local\" or \"other\"), the Samosa AI model if you use one, whether it worked and the kind of error, roughly how long it took and how many tokens it used</string>

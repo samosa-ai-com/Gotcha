@@ -1709,7 +1709,7 @@
     <string name="privacy_what_we_send">हम क्या भेजते हैं</string>
     <string name="privacy_never_sent">कभी नहीं भेजा जाता: आपके मैसेज या असिस्टेंट के जवाब, आपकी स्क्रीन पर क्या है, आपकी फ़ाइलें, संपर्क, SMS, कैलेंडर या लोकेशन, शेल कमांड, आपके ऐप्स के नाम, आपकी API कुंजी या आपका Samosa खाता।</string>
     <string name="telemetry_event_consent">शर्तों और उपयोग डेटा पर आपका चुनाव</string>
-    <string name="telemetry_event_session_profile">सेशन की गतिविधि, विश्वसनीयता और प्रदर्शन का श्रेणीबद्ध सारांश</string>
+    <string name="telemetry_event_session_profile">सेशन की गतिविधि, विश्वसनीयता और प्रदर्शन का श्रेणीबद्ध सारांश, और ऐप किस स्टोर से आया (GitHub या F-Droid)</string>
     <string name="telemetry_event_app_open">कि Gotcha खोला गया, और कोल्ड स्टार्ट पर लगभग कितना समय लगा</string>
     <string name="telemetry_event_session_end">Gotcha लगभग कितनी देर खुला रहा</string>
     <string name="telemetry_event_agent_run">हर अनुरोध के लिए: वह कहाँ से आया (चैट, कॉल या शेड्यूल किया गया काम), मॉनिटर या ऑपरेटर, Samosa AI या आपका अपना सर्वर, क्या वह पूरा हुआ, लगभग कितना समय लगा और कितने काम किए गए</string>

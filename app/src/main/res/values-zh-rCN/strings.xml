@@ -1686,7 +1686,7 @@
     <string name="privacy_what_we_send">我们发送的内容</string>
     <string name="privacy_never_sent">绝不发送：你的消息或助手的回复、屏幕上的内容、你的文件、联系人、短信、日历或位置、Shell 命令、应用名称、API 密钥或 Samosa 账号。</string>
     <string name="telemetry_event_consent">你对条款和使用数据的选择</string>
-    <string name="telemetry_event_session_profile">按区间汇总的会话活动、可靠性和性能</string>
+    <string name="telemetry_event_session_profile">按区间汇总的会话活动、可靠性和性能，以及应用的来源商店（GitHub 或 F-Droid）</string>
     <string name="telemetry_event_app_open">Gotcha 被打开，以及冷启动时大约用了多久</string>
     <string name="telemetry_event_session_end">Gotcha 大约打开了多久</string>
     <string name="telemetry_event_agent_run">每个请求：来自哪里（聊天、通话或定时任务）、观察还是操作模式、Samosa AI 还是你自己的服务器、是否完成、大约用时以及执行了多少操作</string>

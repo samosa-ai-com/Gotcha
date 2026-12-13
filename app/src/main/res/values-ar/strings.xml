@@ -2104,7 +2104,7 @@
     <string name="privacy_what_we_send">ما نرسله</string>
     <string name="privacy_never_sent">لا يُرسَل أبدًا: رسائلك أو ردود المساعد، وما على شاشتك، وملفاتك وجهات اتصالك ورسائلك النصية وتقويمك وموقعك، وأوامر الطرفية، وأسماء تطبيقاتك، ومفتاح API، وحسابك في Samosa.</string>
     <string name="telemetry_event_consent">اختيارك للشروط وبيانات الاستخدام</string>
-    <string name="telemetry_event_session_profile">ملخص مُجمَّع على شكل فئات لنشاط الجلسة وموثوقيتها وأدائها</string>
+    <string name="telemetry_event_session_profile">ملخص مُجمَّع على شكل فئات لنشاط الجلسة وموثوقيتها وأدائها، والمتجر الذي جاء منه التطبيق (GitHub أو F-Droid)</string>
     <string name="telemetry_event_app_open">أن Gotcha فُتح، ومدة التشغيل التقريبية عند البدء من الصفر</string>
     <string name="telemetry_event_session_end">المدة التقريبية التي بقي فيها Gotcha مفتوحًا</string>
     <string name="telemetry_event_agent_run">لكل طلب: من أين جاء (محادثة أو مكالمة أو مهمة مجدولة)، وضع المراقبة أو التشغيل، Samosa AI أو خادمك الخاص، هل اكتمل، والمدة التقريبية وعدد الإجراءات المنفَّذة</string>

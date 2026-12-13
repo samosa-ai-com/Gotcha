@@ -1731,7 +1731,7 @@
     <string name="privacy_what_we_send">Cosa inviamo</string>
     <string name="privacy_never_sent">Mai inviati: i tuoi messaggi o le risposte dell\'assistente, ciò che è sullo schermo, i tuoi file, contatti, SMS, calendario o posizione, i comandi della shell, i nomi delle tue app, la tua chiave API o il tuo account Samosa.</string>
     <string name="telemetry_event_consent">La tua scelta su termini e dati di utilizzo</string>
-    <string name="telemetry_event_session_profile">Un riepilogo a fasce di attività, affidabilità e prestazioni della sessione</string>
+    <string name="telemetry_event_session_profile">Un riepilogo a fasce di attività, affidabilità e prestazioni della sessione, e lo store da cui proviene l\'app (GitHub o F-Droid)</string>
     <string name="telemetry_event_app_open">Che Gotcha è stato aperto e, per un avvio a freddo, quanto tempo ha richiesto all\'incirca</string>
     <string name="telemetry_event_session_end">Per quanto tempo Gotcha è rimasto aperto, all\'incirca</string>
     <string name="telemetry_event_agent_run">Per ogni richiesta: da dove arrivava (chat, chiamata o attività pianificata), Osservatore o Operatore, Samosa AI o il tuo server, se è stata completata, quanto è durata all\'incirca e quante azioni ha eseguito</string>
