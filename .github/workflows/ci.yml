@@ -96,8 +96,11 @@ jobs:
       - name: Point at BeyondMax Android SDK
         if: runner.environment != 'github-hosted'
         run: |
-          echo "ANDROID_HOME=/home/rishabh/Android/Sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=/home/rishabh/Android/Sdk" >> "$GITHUB_ENV"
+          # Runners that already export ANDROID_HOME (pioneer's .env) keep their own SDK;
+          # BeyondMax has none set and falls back to its path.
+          SDK="${ANDROID_HOME:-/home/rishabh/Android/Sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v5
         with:
@@ -198,8 +201,11 @@ jobs:
       - name: Point at BeyondMax Android SDK
         if: runner.environment != 'github-hosted'
         run: |
-          echo "ANDROID_HOME=/home/rishabh/Android/Sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=/home/rishabh/Android/Sdk" >> "$GITHUB_ENV"
+          # Runners that already export ANDROID_HOME (pioneer's .env) keep their own SDK;
+          # BeyondMax has none set and falls back to its path.
+          SDK="${ANDROID_HOME:-/home/rishabh/Android/Sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
       # GitHub-hosted only: BeyondMax already has KVM + free SDK images.
       # Running the sudo rm -rf cleanup on self-hosted would damage the host.
@@ -338,8 +344,11 @@ jobs:
       - name: Point at BeyondMax Android SDK
         if: runner.environment != 'github-hosted'
         run: |
-          echo "ANDROID_HOME=/home/rishabh/Android/Sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=/home/rishabh/Android/Sdk" >> "$GITHUB_ENV"
+          # Runners that already export ANDROID_HOME (pioneer's .env) keep their own SDK;
+          # BeyondMax has none set and falls back to its path.
+          SDK="${ANDROID_HOME:-/home/rishabh/Android/Sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
       # See the note on the same step in instrumented-smoke.
       # GitHub-hosted only — never run the sudo rm -rf cleanup on self-hosted.
