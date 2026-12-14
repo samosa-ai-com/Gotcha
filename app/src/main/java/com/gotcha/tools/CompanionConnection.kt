@@ -30,8 +30,22 @@ data class CompanionIdentity(
      * holding that package name is an impostor and must never be sent a command or a file.
      */
     val trusted: Boolean,
-    val versionName: String?
-)
+    val versionName: String?,
+    /** The companion's versionCode, 0 when it is not installed. */
+    val versionCode: Long = 0
+) {
+    /**
+     * This Shell carries PRoot in its APK, so it has no runtime to download and Gotcha has no
+     * source to fetch for it. Told apart by version rather than by interface version, which stays
+     * at 6: [IShellService.offerRuntime] is still there, it just does nothing in such a Shell.
+     */
+    val carriesProot: Boolean get() = versionCode >= FIRST_VERSION_CODE_WITH_PROOT
+
+    companion object {
+        /** The first Gotcha Shell build with PRoot built in. */
+        const val FIRST_VERSION_CODE_WITH_PROOT = 6L
+    }
+}
 
 /** Why the companion could not be reached. */
 class CompanionUnavailable(val reason: Reason) : Exception(reason.name) {
@@ -190,7 +204,12 @@ class CompanionConnection private constructor(private val appContext: Context) :
             val trusted = runCatching {
                 pm.checkSignatures(context.packageName, PACKAGE) == PackageManager.SIGNATURE_MATCH
             }.getOrDefault(false)
-            return CompanionIdentity(installed = true, trusted = trusted, versionName = info.versionName)
+            return CompanionIdentity(
+                installed = true,
+                trusted = trusted,
+                versionName = info.versionName,
+                versionCode = info.longVersionCode
+            )
         }
     }
 }

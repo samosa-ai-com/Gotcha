@@ -4,12 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import androidx.credentials.CredentialManager
-import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.gotcha.BuildConfig
 import com.gotcha.R
 import com.gotcha.connectors.oauth.Pkce
@@ -95,7 +92,7 @@ class SamosaAuthManager(
     private val settingsRepository: SettingsRepository,
     private val api: SamosaAuthApi = SamosaAuthApi.create(),
     /** True: the account website is the main sign-in, with Google as the fallback. */
-    val websiteSignIn: Boolean = BuildConfig.SAMOSA_DASHBOARD_SIGN_IN,
+    val websiteSignIn: Boolean = BuildConfig.SAMOSA_DASHBOARD_SIGN_IN || !GoogleSignIn.isAvailable,
     private val browser: SamosaBrowser = CustomTabBrowser,
     private val nowMillis: () -> Long = System::currentTimeMillis
 ) {
@@ -300,27 +297,8 @@ class SamosaAuthManager(
         synchronized(lock) { if (waiter === current) waiter = null }
     }
 
-    private suspend fun requestGoogleIdToken(activityContext: Context): String {
-        val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(WEB_CLIENT_ID)
-            .build()
-
-        val request = GetCredentialRequest.Builder()
-            .addCredentialOption(signInWithGoogleOption)
-            .build()
-
-        val result = credentialManager.getCredential(
-            request = request,
-            context = activityContext
-        )
-
-        val credential = result.credential
-        if (credential is androidx.credentials.CustomCredential &&
-            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-        ) {
-            return GoogleIdTokenCredential.createFrom(credential.data).idToken
-        }
-        error("Unexpected credential type from Google Sign-In.")
-    }
+    private suspend fun requestGoogleIdToken(activityContext: Context): String =
+        GoogleSignIn.requestIdToken(credentialManager, activityContext, WEB_CLIENT_ID)
 
     internal suspend fun register(idToken: String): SamosaSignInResult = try {
         val resp = api.register(

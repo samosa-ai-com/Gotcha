@@ -1,5 +1,6 @@
 package com.gotcha.tools
 
+import com.gotcha.Channel
 import com.gotcha.llm.FunctionDefinition
 import com.gotcha.llm.ToolDefinition
 import kotlinx.serialization.json.JsonObject
@@ -3265,5 +3266,9 @@ object ToolDefinitions {
 
         // Clock enhancements
         showAlarms, snoozeAlarm, dismissTimer
-    )
+    ).filterNot {
+        // The F-Droid build leaves Gotcha Shell out, so the shell offer is never
+        // registered there. The GitHub catalog is untouched.
+        Channel.isFdroid && it.function.name == ShellTools.OFFER
+    }
 }

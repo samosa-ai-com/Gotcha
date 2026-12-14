@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gotcha.Channel
 import com.gotcha.R
 import com.gotcha.auth.SamosaUser
 import com.gotcha.data.Settings
@@ -177,7 +178,13 @@ fun AccountScreen(
             },
             onSignIn = {
                 runSignIn(
-                    if (onSignInWithGoogle != null) R.string.samosa_opening_sign_in else R.string.samosa_signing_in_google,
+                    // In the F-Droid build the website is the sign-in but the
+                    // Google callback is null (see SettingsCommon): say so.
+                    if (onSignInWithGoogle != null || Channel.isFdroid) {
+                        R.string.samosa_opening_sign_in
+                    } else {
+                        R.string.samosa_signing_in_google
+                    },
                     onSignIn
                 )
             },

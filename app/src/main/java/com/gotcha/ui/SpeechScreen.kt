@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.gotcha.BuildConfig
+import com.gotcha.Channel
 import com.gotcha.R
 import com.gotcha.audio.AndroidSpeechQuery
 import com.gotcha.audio.AndroidSpeechStatus
@@ -332,7 +333,9 @@ fun SpeechScreen(
                 modelsOnly = true,
                 onSignIn = {
                     runSamosaSignIn(
-                        if (onSamosaSignInWithGoogle != null) {
+                        // In the F-Droid build the website is the sign-in but the
+                        // Google callback is null (see SettingsCommon): say so.
+                        if (onSamosaSignInWithGoogle != null || Channel.isFdroid) {
                             R.string.samosa_opening_sign_in
                         } else {
                             R.string.samosa_signing_in_google

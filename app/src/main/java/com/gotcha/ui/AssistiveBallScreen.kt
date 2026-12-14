@@ -40,6 +40,7 @@ import com.gotcha.R
 import com.gotcha.data.Settings
 import com.gotcha.data.WakeWordListeningMode
 import com.gotcha.service.DisplayTintGuard
+import com.gotcha.service.WakeWordDetector
 import android.provider.Settings as AndroidSettings
 
 /**
@@ -108,111 +109,115 @@ fun AssistiveBallScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        SettingsToggleRow(
-            label = stringResource(R.string.assistive_ball_wake_word_hey_gotcha),
-            checked = wakeWordEnabled,
-            // The listener runs inside the Assistive Ball service, so the wake
-            // word cannot be turned on while the ball is off. Turning the ball
-            // off also switches the wake word off (see LaunchedEffect above),
-            // so this toggle is simply locked to the ball state.
-            enabled = ballEnabled,
-            onCheckedChange = {
-                wakeWordEnabled = it
-                onSave { settings -> settings.copy(wakeWordEnabled = it) }
-            },
-            switchTestTag = "settings_wake_word",
-            switchContentDescription = stringResource(
-                if (wakeWordEnabled) {
-                    R.string.assistive_ball_turn_off_hey_gotcha_wake
-                } else {
-                    R.string.assistive_ball_turn_on_hey_gotcha_wake
-                }
-            )
-        )
-        // Stated whether or not the ball is on: with the ball on, the toggle
-        // works and nothing else would explain why it stops later.
-        Text(
-            stringResource(R.string.assistive_ball_says_hey_gotcha_the_bundled),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        if (!ballEnabled) {
-            Text(
-                stringResource(R.string.assistive_ball_turn_on_show_assistive_ball),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        if (wakeWordEnabled) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                stringResource(R.string.assistive_ball_when_to_listen),
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .selectableGroup()
-                    .testTag("settings_wake_word_mode")
-            ) {
-                WakeWordListeningMode.entries.forEach { mode ->
-                    WakeWordModeRow(
-                        mode = mode,
-                        selected = wakeWordListeningMode == mode,
-                        onSelect = {
-                            wakeWordListeningMode = mode
-                            onSave { settings -> settings.copy(wakeWordListeningMode = mode) }
-                        }
-                    )
-                }
-            }
-            Text(
-                stringResource(R.string.assistive_ball_the_listener_is_only_active),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    stringResource(R.string.assistive_ball_detection_sensitivity),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f)
+        // The wake word needs ONNX Runtime, which the F-Droid build leaves out:
+        // no toggle, no explanations, no listening-mode section there.
+        if (WakeWordDetector.isAvailable) {
+            SettingsToggleRow(
+                label = stringResource(R.string.assistive_ball_wake_word_hey_gotcha),
+                checked = wakeWordEnabled,
+                // The listener runs inside the Assistive Ball service, so the wake
+                // word cannot be turned on while the ball is off. Turning the ball
+                // off also switches the wake word off (see LaunchedEffect above),
+                // so this toggle is simply locked to the ball state.
+                enabled = ballEnabled,
+                onCheckedChange = {
+                    wakeWordEnabled = it
+                    onSave { settings -> settings.copy(wakeWordEnabled = it) }
+                },
+                switchTestTag = "settings_wake_word",
+                switchContentDescription = stringResource(
+                    if (wakeWordEnabled) {
+                        R.string.assistive_ball_turn_off_hey_gotcha_wake
+                    } else {
+                        R.string.assistive_ball_turn_on_hey_gotcha_wake
+                    }
                 )
+            )
+            // Stated whether or not the ball is on: with the ball on, the toggle
+            // works and nothing else would explain why it stops later.
+            Text(
+                stringResource(R.string.assistive_ball_says_hey_gotcha_the_bundled),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (!ballEnabled) {
                 Text(
-                    stringResource(sensitivityLabel(wakeWordSensitivity)),
+                    stringResource(R.string.assistive_ball_turn_on_show_assistive_ball),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            val sensitivityDescription = stringResource(
-                R.string.assistive_ball_sensitivity_description,
-                (wakeWordSensitivity * 100).toInt()
-            )
-            Slider(
-                value = wakeWordSensitivity,
-                // Update the local state on every drag tick but only persist once the
-                // user lifts their finger — avoids a SharedPreferences write per tick.
-                onValueChange = { wakeWordSensitivity = it },
-                onValueChangeFinished = {
-                    onSave { settings -> settings.copy(wakeWordSensitivity = wakeWordSensitivity) }
-                },
-                valueRange = 0f..1f,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .settingsField("settings_wake_word_sensitivity")
-                    .semantics {
-                        contentDescription = sensitivityDescription
+            if (wakeWordEnabled) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    stringResource(R.string.assistive_ball_when_to_listen),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectableGroup()
+                        .testTag("settings_wake_word_mode")
+                ) {
+                    WakeWordListeningMode.entries.forEach { mode ->
+                        WakeWordModeRow(
+                            mode = mode,
+                            selected = wakeWordListeningMode == mode,
+                            onSelect = {
+                                wakeWordListeningMode = mode
+                                onSave { settings -> settings.copy(wakeWordListeningMode = mode) }
+                            }
+                        )
                     }
-            )
-            Text(
-                stringResource(R.string.assistive_ball_lower_values_are_stricter_fewer),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            val context = LocalContext.current
-            BatteryOptimizationRow(context)
+                }
+                Text(
+                    stringResource(R.string.assistive_ball_the_listener_is_only_active),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        stringResource(R.string.assistive_ball_detection_sensitivity),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        stringResource(sensitivityLabel(wakeWordSensitivity)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                val sensitivityDescription = stringResource(
+                    R.string.assistive_ball_sensitivity_description,
+                    (wakeWordSensitivity * 100).toInt()
+                )
+                Slider(
+                    value = wakeWordSensitivity,
+                    // Update the local state on every drag tick but only persist once the
+                    // user lifts their finger — avoids a SharedPreferences write per tick.
+                    onValueChange = { wakeWordSensitivity = it },
+                    onValueChangeFinished = {
+                        onSave { settings -> settings.copy(wakeWordSensitivity = wakeWordSensitivity) }
+                    },
+                    valueRange = 0f..1f,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .settingsField("settings_wake_word_sensitivity")
+                        .semantics {
+                            contentDescription = sensitivityDescription
+                        }
+                )
+                Text(
+                    stringResource(R.string.assistive_ball_lower_values_are_stricter_fewer),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val context = LocalContext.current
+                BatteryOptimizationRow(context)
+            }
         }
         // Rarely needed, and its grant is an adb command: folded out of the way.
         SettingsAdvancedSection(testTag = BALL_ADVANCED_SECTION) {

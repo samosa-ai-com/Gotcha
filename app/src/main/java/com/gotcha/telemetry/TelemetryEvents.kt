@@ -29,6 +29,16 @@ enum class ConsentSurface(override val wire: String) : WireWord {
     FIRST_RUN("first_run"), SETTINGS("settings")
 }
 
+/** Which store this build came from. */
+enum class ChannelKind(override val wire: String) : WireWord {
+    GITHUB("github"), FDROID("fdroid");
+
+    companion object {
+        fun of(channel: String): ChannelKind =
+            entries.firstOrNull { it.wire == channel } ?: GITHUB
+    }
+}
+
 /** Which thread a crash happened on. */
 enum class CrashThread(override val wire: String) : WireWord {
     MAIN("main"),
@@ -189,6 +199,7 @@ object TelemetryEvents {
         schema.define(
             SESSION_PROFILE,
             "archetype" to Prop(Vocab.Words(setOf("glance", "chat", "voice", "automation", "lens", "setup", "idle"))),
+            "channel" to Prop(words<ChannelKind>()),
             "struggle" to Prop(Vocab.Words(setOf("none", "mild", "high"))),
             "length_s" to Prop(Vocab.Words(Buckets.SECONDS)),
             "runs" to Prop(Vocab.Words(Buckets.COUNT)),

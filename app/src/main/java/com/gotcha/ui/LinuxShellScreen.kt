@@ -193,21 +193,25 @@ fun LinuxShellScreen(onBack: () -> Unit, onOpenTerminal: () -> Unit) {
 
         val current = info
         if (identity.installed && identity.trusted) {
-            // The runtime is part of the companion but is downloaded on first use rather than
-            // shipped, so it has its own row: a user can have the Linux system and not the
-            // runtime, and the fix for each is different. There is no button: Gotcha pushes the
-            // source when a command needs it, and the download runs in the companion.
-            SetupCheck(
-                title = stringResource(R.string.linux_shell_runtime_title),
-                done = current?.runtimeReady == true,
-                // A companion older than the runtime fields cannot say, and its row above already
-                // says to update it; claiming "not checked yet" here would be misleading.
-                detail = if (current != null && current.interfaceVersion < CompanionShellBackend.INTERFACE_VERSION) {
-                    stringResource(R.string.linux_shell_runtime_unavailable)
-                } else {
-                    runtimeDetail(current)
-                }
-            )
+            // A Shell that carries PRoot has no runtime of its own to download, so the row
+            // would only ever say "installed".
+            if (!identity.carriesProot) {
+                // The runtime is part of the companion but is downloaded on first use rather than
+                // shipped, so it has its own row: a user can have the Linux system and not the
+                // runtime, and the fix for each is different. There is no button: Gotcha pushes the
+                // source when a command needs it, and the download runs in the companion.
+                SetupCheck(
+                    title = stringResource(R.string.linux_shell_runtime_title),
+                    done = current?.runtimeReady == true,
+                    // A companion older than the runtime fields cannot say, and its row above already
+                    // says to update it; claiming "not checked yet" here would be misleading.
+                    detail = if (current != null && current.interfaceVersion < CompanionShellBackend.INTERFACE_VERSION) {
+                        stringResource(R.string.linux_shell_runtime_unavailable)
+                    } else {
+                        runtimeDetail(current)
+                    }
+                )
+            }
             SetupCheck(
                 title = stringResource(R.string.linux_shell_system_title),
                 done = current?.rootfsReady == true,

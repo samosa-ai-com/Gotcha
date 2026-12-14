@@ -71,6 +71,7 @@
     <string name="settings_page_shell">Shell</string>
     <string name="settings_page_shell_summary">Gotcha Shell ou Termux para comandos Linux</string>
     <string name="shell_hub_intro">Duas formas de deixar o assistente executar comandos Linux. O Gotcha Shell é um sistema Linux completo no próprio app; o Termux usa o app Termux, se você já o tiver. Configure um deles, ou os dois.</string>
+    <string name="shell_hub_intro_termux">O assistente executa comandos Linux pelo app Termux. Configure-o aqui.</string>
     <string name="settings_page_termux">Termux</string>
     <string name="settings_page_termux_summary">Use o app Termux se você já o tiver</string>
     <string name="settings_page_skills">Habilidades</string>
@@ -1731,7 +1732,7 @@
     <string name="privacy_what_we_send">O que enviamos</string>
     <string name="privacy_never_sent">Nunca enviado: suas mensagens ou as respostas do assistente, o que está na tela, seus arquivos, contatos, SMS, agenda ou localização, comandos do shell, os nomes dos seus apps, sua chave de API ou sua conta Samosa.</string>
     <string name="telemetry_event_consent">Sua escolha sobre os termos e os dados de uso</string>
-    <string name="telemetry_event_session_profile">Um resumo em faixas da atividade, confiabilidade e desempenho da sessão</string>
+    <string name="telemetry_event_session_profile">Um resumo em faixas da atividade, confiabilidade e desempenho da sessão, e de qual loja o app veio (GitHub ou F-Droid)</string>
     <string name="telemetry_event_app_open">Que o Gotcha foi aberto e, em uma inicialização a frio, quanto tempo levou, aproximadamente</string>
     <string name="telemetry_event_session_end">Quanto tempo o Gotcha ficou aberto, aproximadamente</string>
     <string name="telemetry_event_agent_run">Para cada pedido: de onde veio (conversa, chamada ou tarefa agendada), Observador ou Operador, Samosa AI ou seu próprio servidor, se terminou, quanto tempo levou aproximadamente e quantas ações realizou</string>
@@ -1831,15 +1832,18 @@
     <string name="upsell_samosa_feature_credits">Créditos grátis para começar</string>
     <string name="upsell_samosa_feature_tuned">Modelos escolhidos e configurados para o Gotcha</string>
     <string name="upsell_samosa_feature_pro">Pro quando quiser mais: o shell Linux, modelos mais capazes e limites maiores</string>
+    <string name="upsell_samosa_feature_pro_no_shell">Pro quando quiser mais: modelos mais capazes e limites maiores</string>
     <string name="upsell_samosa_footnote">Você pode trocar de provedor de IA a qualquer momento em Modelo de IA.</string>
     <string name="upsell_samosa_action">Experimentar o Samosa AI</string>
     <string name="upsell_samosa_see">Conheça o Samosa AI</string>
     <string name="upsell_not_now">Agora não</string>
     <string name="upsell_settings_plan">Você está no plano %1$s. O Pro adiciona o shell Linux, modelos mais capazes e limites maiores.</string>
+    <string name="upsell_settings_plan_no_shell">Você está no plano %1$s. O Pro adiciona modelos mais capazes e limites maiores.</string>
     <string name="upsell_settings_switch">Mudar para o Samosa AI</string>
     <string name="upsell_drawer_pro">Assinar o Samosa Pro</string>
     <string name="upsell_welcome_title">Boas-vindas ao Pro</string>
     <string name="upsell_welcome_text">Seu plano Samosa Pro está ativo: o shell Linux, modelos mais capazes e limites maiores estão prontos para você.</string>
+    <string name="upsell_welcome_text_no_shell">Seu plano Samosa Pro está ativo: modelos mais capazes e limites maiores estão prontos para você.</string>
     <string name="upsell_welcome_shell">Configurar o shell Linux</string>
     <string name="upsell_welcome_later">Depois</string>
     <string name="settings_page_chats">Conversas e armazenamento</string>

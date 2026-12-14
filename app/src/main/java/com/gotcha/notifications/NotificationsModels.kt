@@ -24,6 +24,12 @@ data class NotificationMessage(
     val body: String,
     val url: String? = null,
     val category: String? = null,
+    /**
+     * The build channels this message is for (`github`, `fdroid`). Null or
+     * empty means every channel, which is also what old clients assume when
+     * they do not know this key.
+     */
+    val channels: List<String>? = null,
     @SerialName("max_deliveries")
     val maxDeliveries: Int = 1,
     @SerialName("ttl_seconds")

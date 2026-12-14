@@ -96,8 +96,11 @@ jobs:
       - name: Point at BeyondMax Android SDK
         if: runner.environment != 'github-hosted'
         run: |
-          echo "ANDROID_HOME=/home/rishabh/Android/Sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=/home/rishabh/Android/Sdk" >> "$GITHUB_ENV"
+          # Runners that already export ANDROID_HOME (pioneer's .env) keep their own SDK;
+          # BeyondMax has none set and falls back to its path.
+          SDK="${ANDROID_HOME:-/home/rishabh/Android/Sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v5
         with:
@@ -147,6 +150,27 @@ jobs:
       - name: Assemble debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
+
+      # The F-Droid build (docs/FDROID.md): -Pfdroid leaves out ML Kit, Google
+      # sign-in, ONNX Runtime, the self-updater and Gotcha Shell. Built and
+      # scanned on every run, so a change that breaks it (a new Google
+      # dependency, say) fails here instead of in F-Droid's next build.
+      - name: Assemble F-Droid debug APK
+        run: ./gradlew :app:assembleDebug -Pfdroid --stacktrace
+
+      # fdroidserver's own scanner, the check F-Droid runs on its build server.
+      # Installed into a throwaway venv so the runner's Python stays untouched.
+      - name: Scan the F-Droid APK
+        run: |
+          VENV="$RUNNER_TEMP/fdroidserver"
+          python3 -m venv "$VENV"
+          "$VENV/bin/pip" install --quiet "fdroidserver==2.4.6"
+          SCAN_DIR="$RUNNER_TEMP/fdroid-scan"
+          mkdir -p "$SCAN_DIR"
+          cp app/build/outputs/apk/debug/app-debug.apk "$SCAN_DIR/gotcha-fdroid.apk"
+          cd "$SCAN_DIR"
+          "$VENV/bin/fdroid" scanner --exit-code gotcha-fdroid.apk
+
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v5
@@ -177,8 +201,11 @@ jobs:
       - name: Point at BeyondMax Android SDK
         if: runner.environment != 'github-hosted'
         run: |
-          echo "ANDROID_HOME=/home/rishabh/Android/Sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=/home/rishabh/Android/Sdk" >> "$GITHUB_ENV"
+          # Runners that already export ANDROID_HOME (pioneer's .env) keep their own SDK;
+          # BeyondMax has none set and falls back to its path.
+          SDK="${ANDROID_HOME:-/home/rishabh/Android/Sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
       # GitHub-hosted only: BeyondMax already has KVM + free SDK images.
       # Running the sudo rm -rf cleanup on self-hosted would damage the host.
@@ -317,8 +344,11 @@ jobs:
       - name: Point at BeyondMax Android SDK
         if: runner.environment != 'github-hosted'
         run: |
-          echo "ANDROID_HOME=/home/rishabh/Android/Sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=/home/rishabh/Android/Sdk" >> "$GITHUB_ENV"
+          # Runners that already export ANDROID_HOME (pioneer's .env) keep their own SDK;
+          # BeyondMax has none set and falls back to its path.
+          SDK="${ANDROID_HOME:-/home/rishabh/Android/Sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
       # See the note on the same step in instrumented-smoke.
       # GitHub-hosted only — never run the sudo rm -rf cleanup on self-hosted.

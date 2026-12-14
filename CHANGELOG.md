@@ -3,6 +3,14 @@
 All notable changes to Gotcha are documented here.
 
 ## [Unreleased]
+### Added
+- **An F-Droid build.** `./gradlew assembleRelease -Pfdroid` builds Gotcha with
+  only free software: QR codes are read with ZXing instead of ML Kit, sign-in
+  goes through the Samosa website, and the wake word, Lens text copying, the
+  self-updater and Gotcha Shell are left out. Its version name ends in `+fd`.
+  A server notification can now say which build it is for, and usage data
+  says which build sent it. The GitHub build is unchanged.
+
 ### Fixed
 - **Usage data is actually sent.** 2.0.0 turned usage data on by default, but the
   release build compiled without the telemetry endpoint, so nothing ever left the

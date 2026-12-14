@@ -58,4 +58,25 @@ class LinuxShellOfferTest {
         rememberTier("pro")
         assertFalse(Upsell.offersLinuxShell(context, signedIn))
     }
+
+    @Test
+    fun `never offered in the F-Droid build`() {
+        // Channel-injectable pure overload: the F-Droid build leaves Gotcha
+        // Shell out, so there is nothing to offer on any audience.
+        assertFalse(Upsell.offersLinuxShell(UpsellAudience.DISCOVER_SAMOSA, false, channel = "fdroid"))
+        assertFalse(Upsell.offersLinuxShell(UpsellAudience.PRO, false, channel = "fdroid"))
+        assertFalse(Upsell.offersLinuxShell(UpsellAudience.NONE, false, channel = "fdroid"))
+        assertFalse(Upsell.offersLinuxShell(UpsellAudience.PRO, true, channel = "fdroid"))
+    }
+
+    @Test
+    fun `channel overload matches the context overload on github`() {
+        // No shell usable: offered to both offering audiences, never to NONE.
+        assertTrue(Upsell.offersLinuxShell(UpsellAudience.DISCOVER_SAMOSA, false, channel = "github"))
+        assertTrue(Upsell.offersLinuxShell(UpsellAudience.PRO, false, channel = "github"))
+        assertFalse(Upsell.offersLinuxShell(UpsellAudience.NONE, false, channel = "github"))
+        // A usable shell answers the need, so there is nothing to offer.
+        assertFalse(Upsell.offersLinuxShell(UpsellAudience.PRO, true, channel = "github"))
+        assertFalse(Upsell.offersLinuxShell(UpsellAudience.DISCOVER_SAMOSA, true, channel = "github"))
+    }
 }

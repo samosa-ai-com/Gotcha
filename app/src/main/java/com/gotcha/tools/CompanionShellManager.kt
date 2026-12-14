@@ -72,6 +72,8 @@ class CompanionShellManager(
      * call it preceded still runs and reports its own error.
      */
     private suspend fun offerRuntime() {
+        // A Shell that carries PRoot has nothing to download: no request, no offer.
+        if (link.identity().carriesProot) return
         val ticket = try {
             CompanionRuntimeSource.fetchResolved(context)
         } catch (e: CancellationException) {

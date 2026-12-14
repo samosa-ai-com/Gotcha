@@ -26,6 +26,7 @@ import com.gotcha.R
  *  4. BuildConfig.VERSION_NAME < min_app_version
  *  5. title or body blank
  *  6. url present but not https
+ *  7. channels non-empty and not containing this build's channel
  *
  * The dispatcher is intentionally small; persistence is owned by the store,
  * and posting is split into a single suspend entry point so callers (the
@@ -44,7 +45,9 @@ class NotificationDispatcher(
         Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         )
-    }
+    },
+    /** The channel of this build (`github` or `fdroid`), so tests can send either. */
+    private val channel: String = com.gotcha.BuildConfig.CHANNEL
 ) {
 
     suspend fun fetchAndDeliver(
@@ -111,6 +114,11 @@ class NotificationDispatcher(
         if (count >= msg.maxDeliveries) return "max_deliveries"
         if (msg.title.isBlank() || msg.body.isBlank()) return "blank"
         if (msg.url != null && !msg.url.startsWith("https://")) return "non_https_url"
+
+        // A message for another channel is never posted: an F-Droid user is
+        // never sent to GitHub for an update, and vice versa. Null or empty
+        // keeps today's behaviour and delivers everywhere.
+        if (!msg.channels.isNullOrEmpty() && channel !in msg.channels) return "other_channel"
 
         if (msg.expiresAt != null) {
             val expiry = parseIsoToMillis(msg.expiresAt)
