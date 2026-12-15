@@ -21,13 +21,11 @@ All notable changes to Gotcha are documented here.
   and later carry the Linux runtime in their own app. Gotcha recognises them,
   no longer fetches the runtime for them, and hides the "Linux runtime" row in
   Settings. Older Gotcha Shell versions work as before.
-
-### Fixed
-- **Special-access requests no longer leave the chat busy.** Coming back from
-  Settings without granting access ended the wait only after five minutes, and
-  access that was granted (modify system settings, display over other apps,
-  Do Not Disturb and others) was not noticed until then either. Gotcha now
-  answers as soon as you return.
+- **A task that needs special access carries on once you grant it.** When a
+  tool needs access such as All files access, display over other apps or
+  Do Not Disturb, Gotcha opens the setting and waits instead of failing at
+  once. It continues as soon as you grant it, and stops if you come back
+  without granting it.
 
 ## [2.0.1]
 ### Fixed
