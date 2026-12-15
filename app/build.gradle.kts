@@ -51,8 +51,8 @@ android {
         applicationId = "com.gotcha"
         minSdk = 30
         targetSdk = 34
-        versionCode = 11
-        versionName = "2.0.1"
+        versionCode = 12
+        versionName = "2.1.0"
         // Kept apart from versionName, which release.yml and F-Droid's update checker read as
         // a plain literal. A `+`, not `_`: the notification filter ignores what follows a `+`.
         if (fdroid) versionNameSuffix = "+fd"
