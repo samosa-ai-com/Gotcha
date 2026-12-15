@@ -4,6 +4,11 @@ All notable changes to Gotcha are documented here.
 
 ## [Unreleased]
 ### Added
+- **Image generation in chat.** In Operator mode the assistant can draw what
+  you ask for. The picture appears in the conversation and is saved in the
+  chat's folder, and Save and Share hand over the original file at full
+  quality. It uses credits, so it is not available in Monitor mode, and the
+  image model shown in Settings is the one that is actually used.
 - **An F-Droid build.** `./gradlew assembleRelease -Pfdroid` builds Gotcha with
   only free software: QR codes are read with ZXing instead of ML Kit, sign-in
   goes through the Samosa website, and the wake word, Lens text copying, the
@@ -11,6 +16,18 @@ All notable changes to Gotcha are documented here.
   A server notification can now say which build it is for, and usage data
   says which build sent it. The GitHub build is unchanged.
 
+### Changed
+- **Gotcha Shell 0.3.0 needs no separate runtime download.** Gotcha Shell 0.3.0
+  and later carry the Linux runtime in their own app. Gotcha recognises them,
+  no longer fetches the runtime for them, and hides the "Linux runtime" row in
+  Settings. Older Gotcha Shell versions work as before.
+- **A task that needs special access carries on once you grant it.** When a
+  tool needs access such as All files access, display over other apps or
+  Do Not Disturb, Gotcha opens the setting and waits instead of failing at
+  once. It continues as soon as you grant it, and stops if you come back
+  without granting it.
+
+## [2.0.1]
 ### Fixed
 - **Usage data is actually sent.** 2.0.0 turned usage data on by default, but the
   release build compiled without the telemetry endpoint, so nothing ever left the
