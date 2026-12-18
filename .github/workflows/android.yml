@@ -37,3 +37,4 @@ jobs:
         with:
           name: DOULATH-APK
           path: app/build/outputs/apk/debug/*.apk
+
