@@ -13,6 +13,8 @@ name: CI
 #   them only when the run_build input is set.
 # - Coverage (Kover report + PR comment) runs only on PRs into main;
 #   PRs into development and pushes skip it.
+# - PRs from forks don't run `build`: it would run their code on the
+#   self-hosted runner.
 
 on:
   pull_request:
@@ -78,7 +80,10 @@ jobs:
     needs: dedupe
     # !cancelled() instead of the implicit success(): if dedupe itself fails,
     # its output is empty and build runs rather than silently skipping.
-    if: ${{ !cancelled() && needs.dedupe.outputs.skip != 'true' }}
+    # PRs from forks never run here: this job uses the self-hosted runner, and
+    # a fork's code must not run on that machine. The instrumented jobs need
+    # workflow_dispatch, which only people with write access can start.
+    if: ${{ !cancelled() && needs.dedupe.outputs.skip != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: [self-hosted, chanakya] # BeyondMax self-hosted — 0 minutes. TerminalToolTest shells out to POSIX `sh` — do not move to windows/macos
     timeout-minutes: 30
     # The coverage comment needs pull-requests: write. Without it the jacoco-report
