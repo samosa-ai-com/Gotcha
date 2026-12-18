@@ -1,6 +1,7 @@
 package com.gotcha.tools
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import com.gotcha.BuildConfig
 import com.gotcha.auth.SamosaAuthApi
 import com.gotcha.data.SettingsRepository
@@ -92,7 +93,18 @@ object ShellEntitlement {
     private const val HTTP_UNAUTHORIZED = 401
     private const val HTTP_FORBIDDEN = 403
 
-    private val refreshLock = Mutex()
+    /**
+     * One ask at a time. Replaced only by [resetRefreshLockForTest]: the unit tests run in one
+     * JVM, and a GotchaApp startup refresh left over from an earlier test would otherwise hold
+     * this lock while a later test waits on it.
+     */
+    @Volatile
+    private var refreshLock = Mutex()
+
+    @VisibleForTesting
+    internal fun resetRefreshLockForTest() {
+        refreshLock = Mutex()
+    }
 
     /**
      * The remembered answer, read from disk only: safe on any thread and on every tool call.
