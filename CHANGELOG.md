@@ -3,6 +3,8 @@
 All notable changes to Gotcha are documented here.
 
 ## [Unreleased]
+
+## [2.1.0]
 ### Added
 - **Image generation in chat.** In Operator mode the assistant can draw what
   you ask for. The picture appears in the conversation and is saved in the
