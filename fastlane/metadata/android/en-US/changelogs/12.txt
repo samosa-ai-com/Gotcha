@@ -1,0 +1,5 @@
+First release on F-Droid. This build has only free software: QR codes are read with ZXing, sign-in goes through the Samosa AI website, and the wake word, Lens text copying, the self-updater and Gotcha Shell are left out.
+
+New in 2.1.0:
+- Image generation in chat (Operator mode, uses credits)
+- When a task needs special access, such as All files access or Do Not Disturb, Gotcha opens the setting and carries on once you grant it
