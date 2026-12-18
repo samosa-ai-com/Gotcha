@@ -1,6 +1,12 @@
+import com.android.build.api.artifact.SingleArtifact
 import java.util.Properties
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.transform.TransformerFactory
+import javax.xml.transform.dom.DOMSource
+import javax.xml.transform.stream.StreamResult
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.testing.Test
+import org.w3c.dom.Element
 
 plugins {
     id("com.android.application")
@@ -28,6 +34,15 @@ fun samosaConfig(name: String, placeholder: String): String =
         ?: keystoreProps.getProperty(name)
         ?: placeholder
 
+/**
+ * `-Pfdroid` builds the F-Droid version (docs/FDROID.md): the sources under src/fdroid replace
+ * those under src/github, the non-free and self-updating parts are left out, and the version
+ * name gets `+fd`. Without the switch the build is the GitHub one, unchanged, at the same path.
+ * Code tells the two apart by BuildConfig.CHANNEL, never by the version name.
+ */
+val fdroid = providers.gradleProperty("fdroid").map { it.trim().lowercase() != "false" }.getOrElse(false)
+val channel = if (fdroid) "fdroid" else "github"
+
 android {
     namespace = "com.gotcha"
     compileSdk = 34
@@ -36,8 +51,14 @@ android {
         applicationId = "com.gotcha"
         minSdk = 30
         targetSdk = 34
-        versionCode = 11
-        versionName = "2.0.1"
+        versionCode = 12
+        versionName = "2.1.0"
+        // Kept apart from versionName, which release.yml and F-Droid's update checker read as
+        // a plain literal. A `+`, not `_`: the notification filter ignores what follows a `+`.
+        if (fdroid) versionNameSuffix = "+fd"
+
+        // "github" or "fdroid": what code branches on (see `fdroid` above).
+        buildConfigField("String", "CHANNEL", "\"$channel\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -212,6 +233,15 @@ android {
         }
     }
 
+    // The parts that differ by channel: src/github in the default build, src/fdroid with -Pfdroid.
+    // Each holds the same classes with the same API, so main never needs to know which it got.
+    sourceSets {
+        getByName("main") {
+            java.srcDir("src/$channel/java")
+            assets.srcDir("src/$channel/assets")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -355,9 +385,64 @@ android {
     }
 }
 
+/**
+ * Takes out of the F-Droid build's merged manifest what only the GitHub build needs: installing
+ * APKs (the self-updater and the Gotcha Shell download), the receiver for the installer's
+ * answer, and the ML Kit logging override. The main manifest keeps them, so the GitHub build is untouched. Fails when one of them
+ * is no longer there, so a rename cannot quietly leave the permission in the F-Droid build.
+ */
+abstract class StripFdroidManifest : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val mergedManifest: RegularFileProperty
+
+    @get:OutputFile
+    abstract val updatedManifest: RegularFileProperty
+
+    @TaskAction
+    fun strip() {
+        val androidNs = "http://schemas.android.com/apk/res/android"
+        val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder().parse(mergedManifest.get().asFile)
+        val removals = listOf(
+            "uses-permission" to "android.permission.REQUEST_INSTALL_PACKAGES",
+            "receiver" to "com.gotcha.tools.InstallReceiver",
+            // Main declares it only to mute ML Kit's logging, and ML Kit is not in this build:
+            // left in, it would be a service for a class the APK does not have.
+            "service" to "com.google.android.datatransport.runtime.backends.TransportBackendDiscovery",
+        )
+        for ((tag, name) in removals) {
+            val nodes = doc.getElementsByTagName(tag)
+            val matches = (0 until nodes.length).map { nodes.item(it) as Element }
+                .filter { it.getAttributeNS(androidNs, "name") == name }
+            check(matches.isNotEmpty()) { "F-Droid manifest: no <$tag> named $name to remove" }
+            matches.forEach { it.parentNode.removeChild(it) }
+        }
+        TransformerFactory.newInstance().newTransformer()
+            .transform(DOMSource(doc), StreamResult(updatedManifest.get().asFile))
+    }
+}
+
+if (fdroid) {
+    androidComponents {
+        onVariants { variant ->
+            val strip = tasks.register<StripFdroidManifest>(
+                "strip${variant.name.replaceFirstChar { it.uppercase() }}ManifestForFdroid"
+            )
+            variant.artifacts.use(strip)
+                .wiredWithFiles(StripFdroidManifest::mergedManifest, StripFdroidManifest::updatedManifest)
+                .toTransform(SingleArtifact.MERGED_MANIFEST)
+        }
+    }
+}
+
 val telemetryVocabularyFile = layout.projectDirectory.file(
     "src/main/telemetry/schema-1/vocab.v${android.defaultConfig.versionCode}.json"
 )
+
+// Named after versionCode, so a version bump renames this file. Re-export it with
+// `./gradlew :app:exportTelemetryVocabulary`; if its content changed, it must also
+// be vendored to the ingest repository before the APK ships. See docs/RELEASING.md.
 
 fun Test.configureTelemetryVocabulary(output: String, expected: String? = null) {
     val unitTest = tasks.named<Test>("testDebugUnitTest").get()
@@ -457,10 +542,14 @@ dependencies {
     // Secure storage
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
 
-    // Samosa AI: Google Sign-In via Credential Manager + Google Identity Services
+    // Samosa AI: Google Sign-In via Credential Manager + Google Identity Services.
+    // The F-Droid build keeps only the base library and signs in through the
+    // account website (see GoogleSignIn): no Play services, no Google Identity.
     implementation("androidx.credentials:credentials:1.3.0")
-    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
-    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    if (!fdroid) {
+        implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+        implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    }
 
     // HTML parsing for webfetch tool
     implementation("org.jsoup:jsoup:1.17.2")
@@ -519,9 +608,16 @@ dependencies {
     }
 
     // ML Kit on-device text recognition (for Lens mode OCR) and barcode scanning
-    implementation("com.google.mlkit:text-recognition:16.0.1")
-    implementation("com.google.mlkit:barcode-scanning:17.3.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.7.3")
+    // (GitHub build; the F-Droid build uses ZXing / leaves OCR out instead).
+    if (!fdroid) {
+        implementation("com.google.mlkit:text-recognition:16.0.1")
+        implementation("com.google.mlkit:barcode-scanning:17.3.0")
+        implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.7.3")
+    }
+    // F-Droid barcode scanning: pure-Java ZXing, no Play services.
+    if (fdroid) {
+        implementation("com.google.zxing:core:3.5.3")
+    }
 
     // CameraX for automated photo capture
     val cameraxVersion = "1.4.0"
@@ -532,8 +628,11 @@ dependencies {
 
     // On-device wake word ("Hey Gotcha") via OpenWakeWord ONNX models run with
     // Microsoft's official ONNX Runtime. The three models live in
-    // app/src/main/assets/openwakeword (see docs/MODEL_CARD.md).
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.26.0")
+    // app/src/github/assets/openwakeword (see docs/MODEL_CARD.md). Left out of
+    // the F-Droid build, where the wake word is stubbed out.
+    if (!fdroid) {
+        implementation("com.microsoft.onnxruntime:onnxruntime-android:1.26.0")
+    }
 
     // Static analysis
     detektPlugins("io.gitlab.arturbosch.detekt:detekt-formatting:1.23.6")

@@ -95,6 +95,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.gotcha.BuildConfig
+import com.gotcha.Channel
 import com.gotcha.R
 import com.gotcha.auth.ReferralClipboardHelper
 import com.gotcha.auth.SamosaDashboard
@@ -806,7 +807,9 @@ fun SamosaAuthSection(
     /** False when the caller already shows [email]; it still pre-fills the influencer form. */
     showEmail: Boolean = true
 ) {
-    val websiteSignIn = onSignInWithGoogle != null
+    // The Google callback is null both when Google is the only sign-in and in
+    // the F-Droid build, where the website is the only sign-in: tell them apart.
+    val websiteSignIn = onSignInWithGoogle != null || Channel.isFdroid
     val context = LocalContext.current
     val openDashboard: (SamosaDashboard.Section) -> Unit = { section ->
         if (!SamosaDashboard.open(context, section)) {
@@ -888,7 +891,14 @@ fun SamosaAuthSection(
                     modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
                 ) {
                     Text(
-                        stringResource(R.string.upsell_settings_plan, tier.displayName.ifBlank { tier.id }),
+                        stringResource(
+                            if (Channel.isFdroid) {
+                                R.string.upsell_settings_plan_no_shell
+                            } else {
+                                R.string.upsell_settings_plan
+                            },
+                            tier.displayName.ifBlank { tier.id }
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f)
                     )

@@ -593,6 +593,8 @@ class WakeWordDetector(
         const val WAKE_PHRASE = "hey gotcha"
         const val MODEL_ASSET_DIR = "openwakeword"
         const val CLASSIFIER_MODEL = "hey_gotcha.onnx"
+        /** False in the F-Droid build, which leaves the wake word out. */
+        const val isAvailable = true
         private const val TAG = "WakeWordDetector"
 
         /**

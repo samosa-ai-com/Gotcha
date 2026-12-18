@@ -232,19 +232,37 @@ class LLMClient(
         )
     }
 
+    /**
+     * The image models this endpoint advertises, by id.
+     *
+     * Separate from [listModels] because the chat picker must never offer one:
+     * the same fetch is split by category, and the server's `provider_type` is
+     * what decides. Read from the same response so the two lists cannot
+     * disagree.
+     */
+    suspend fun listImageModels(): Result<List<String>> = runCatching {
+        apiService.listModels().data
+            .filter { info ->
+                AudioModel.categorize(info.id, info.task, info.providerType) == ModelCategory.IMAGE
+            }
+            .map { it.id }
+            .sorted()
+    }
+
     suspend fun listModels(): Result<List<String>> = runCatching {
         val response = apiService.listModels()
         response.data
             .mapNotNull { info ->
                 val category = AudioModel.categorize(info.id, info.task, info.providerType)
-                // Keep anything the server did not flag as audio. UNKNOWN covers
-                // servers that omit the hint field entirely (e.g. OpenAI's
-                // /v1/models); LLM is the explicit declaration; TTS/STT are
-                // dropped so they never reach the chat-model dropdown.
-                if (category == ModelCategory.TTS || category == ModelCategory.STT) {
-                    null
-                } else {
-                    info.id
+                // Keep anything the server did not flag as audio or image.
+                // UNKNOWN covers servers that omit the hint field entirely
+                // (e.g. OpenAI's /v1/models); LLM is the explicit declaration.
+                // TTS/STT/IMAGE are dropped so they never reach the chat-model
+                // dropdown — an image model there would be picked as a chat
+                // model and every request to it would then fail at runtime.
+                when (category) {
+                    ModelCategory.TTS, ModelCategory.STT, ModelCategory.IMAGE -> null
+                    else -> info.id
                 }
             }
             .sorted()

@@ -429,3 +429,61 @@ jobs:
             echo "The APK is live, but the update is **not yet visible to devices**."
             echo "Squash-merge $(gh pr view "$BRANCH" --json url --jq .url) to land update.json."
           } >> "$GITHUB_STEP_SUMMARY"
+
+
+      # The F-Droid reference APK (docs/FDROID.md, Phase 3). F-Droid builds the
+      # tag with -Pfdroid, checks its APK matches this one apart from the
+      # signature, and then ships this one, signed with our key. Nothing above
+      # changes: Gotcha.apk and update.json stay the GitHub build's, so the
+      # in-app updater never sees this file.
+      #
+      # Built in a separate worktree at the tag, so it cannot overwrite the
+      # GitHub APK and records the tag's commit, as F-Droid's build does. It
+      # gets only the values F-Droid's public recipe passes (metadata/com.gotcha.yml
+      # in fdroiddata); any other value would make the two builds differ.
+      - name: Build and publish the F-Droid reference APK
+        if: steps.check.outputs.should_release == 'true' && steps.check.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          SAMOSA_API_URL: ${{ secrets.SAMOSA_API_URL }}
+          SAMOSA_SKILL_HOST: ${{ secrets.SAMOSA_SKILL_HOST }}
+          TELEMETRY_URL: ${{ secrets.TELEMETRY_URL }}
+          TELEMETRY_KEY: ${{ secrets.TELEMETRY_KEY }}
+          EXPECTED_CERT_SHA256: ${{ vars.RELEASE_CERT_SHA256 }}
+        run: |
+          WT="$RUNNER_TEMP/fdroid-build"
+          git worktree add --detach "$WT" "$TAG"
+          # Signing only: the keystore entries "Configure release signing" wrote.
+          grep -E '^(sdk\.dir|RELEASE_STORE_FILE|RELEASE_STORE_PASSWORD|RELEASE_KEY_ALIAS|RELEASE_KEY_PASSWORD)=' \
+            local.properties > "$WT/local.properties"
+          (cd "$WT" && ./gradlew :app:assembleRelease -Pfdroid --stacktrace)
+          APK="$WT/app/build/outputs/apk/release/app-release.apk"
+
+          SDK_ROOT="${ANDROID_HOME:-$HOME/Android/Sdk}"
+          APKSIGNER=$(ls "$SDK_ROOT"/build-tools/*/apksigner | sort -V | tail -n1)
+          AAPT2=$(ls "$SDK_ROOT"/build-tools/*/aapt2 | sort -V | tail -n1)
+          CERTS=$("$APKSIGNER" verify --print-certs "$APK")
+          ACTUAL=$(printf '%s\n' "$CERTS" \
+            | sed -n 's/.*certificate SHA-256 digest: *\([0-9a-fA-F]\{64\}\).*/\1/p' | sed -n 1p | tr 'A-Z' 'a-z')
+          EXPECTED=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ': ' | tr 'A-Z' 'a-z')
+          if [ -z "$ACTUAL" ] || [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::F-Droid APK signed with the wrong key. Expected $EXPECTED, got ${ACTUAL:-nothing}"
+            exit 1
+          fi
+          BADGING=$("$AAPT2" dump badging "$APK")
+          VERSION="${TAG#v}"
+          if ! printf '%s\n' "$BADGING" | grep -cF "versionName='$VERSION+fd'" >/dev/null; then
+            echo "::error::F-Droid APK's versionName is not $VERSION+fd"
+            exit 1
+          fi
+          PERMISSIONS=$("$AAPT2" dump permissions "$APK")
+          if printf '%s\n' "$PERMISSIONS" | grep -c REQUEST_INSTALL_PACKAGES >/dev/null; then
+            echo "::error::F-Droid APK asks for REQUEST_INSTALL_PACKAGES"
+            exit 1
+          fi
+
+          cp "$APK" Gotcha-fdroid.apk
+          gh release upload "$TAG" Gotcha-fdroid.apk
+          rm -f Gotcha-fdroid.apk
+          git worktree remove --force "$WT"

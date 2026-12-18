@@ -1,0 +1,31 @@
+<p>Most AI assistants talk. <b>Gotcha acts.</b></p>
+
+<p>Say "text mom I'm running late", "free up some space" or "what's on my screen?". A language model reads your request and what is on your phone right now, picks from more than 100 Android tools, carries out real actions and reports back, by text or by voice.</p>
+
+<p>Everything runs in one app on your phone: no computer, no server of your own, no ADB connection.</p>
+
+<p><b>Bring your own model</b></p>
+<ul>
+<li>Any OpenAI-compatible endpoint with tool calling: OpenAI, OpenRouter, Groq, or a model on your own network (llama.cpp, LM Studio, Ollama).</li>
+<li>Your API key is encrypted on the device and never synced.</li>
+<li>Or sign in to Samosa AI through its website and skip the key.</li>
+</ul>
+
+<p><b>What it can do</b></p>
+<ul>
+<li>More than 100 device tools: calls, SMS, contacts, calendar, alarms, files, location, apps, clipboard, camera, notifications, screen automation, device admin and root.</li>
+<li>Two modes: read-only Monitor to inspect and plan, and Operator to act. Switch at any time.</li>
+<li>Assistive Ball: a floating button over every app for push-to-talk voice calls with the assistant.</li>
+<li>Screen Lens: circle anything on screen to translate it, ask about it, or act on an address, date, price or QR code.</li>
+<li>Linux commands through Termux.</li>
+<li>Skills: built-in guidance for specific apps, used automatically when that app is in front.</li>
+</ul>
+
+<p><b>Safety</b></p>
+<p>Capability tiers, permissions asked up front, a confirmation step before sensitive actions, a command deny-list and an append-only audit log.</p>
+
+<p><b>Usage data</b></p>
+<p>Gotcha sends usage data by default: counts and outcomes only, never your messages, screen, files, contacts, commands or app names. Turn it off at any time under Settings ▸ Privacy ▸ Share usage data.</p>
+
+<p><b>Differences from the GitHub build</b></p>
+<p>This build has no wake word, no text copying from Screen Lens, and no in-app updates: F-Droid delivers updates. QR codes are read with ZXing. Samosa AI sign-in goes through the Samosa AI website.</p>

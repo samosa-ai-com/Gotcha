@@ -1,8 +1,10 @@
 package com.gotcha.ui
 
 import androidx.annotation.StringRes
+import com.gotcha.Channel
 import com.gotcha.R
 import com.gotcha.i18n.StringLookup
+import com.gotcha.service.WakeWordDetector
 
 /**
  * The search index behind the field at the top of the settings home list.
@@ -276,17 +278,28 @@ private fun entryFor(page: SettingsPage): SettingsSearchEntry = when (page) {
     SettingsPage.ASSISTIVE_BALL -> SettingsSearchEntry(
         page,
         words("overlay, hands free, hands-free"),
-        listOf(
-            field("settings_assistive_ball", R.string.settings_field_assistive_ball, "floating ball, bubble"),
-            field(
-                "settings_pause_night_light",
-                R.string.settings_field_pause_night_light,
-                "night mode, blue light, yellow tint, eye comfort, screenshot colours, screenshot colors",
-                section = BALL_ADVANCED_SECTION
-            ),
-            field("settings_wake_word", R.string.settings_field_wake_word, "always listening"),
-            field("settings_wake_word_sensitivity", R.string.settings_field_wake_word_sensitivity, "sensitivity")
-        )
+        // The F-Droid build leaves the wake word out: no fields pointing at it.
+        buildList {
+            add(field("settings_assistive_ball", R.string.settings_field_assistive_ball, "floating ball, bubble"))
+            add(
+                field(
+                    "settings_pause_night_light",
+                    R.string.settings_field_pause_night_light,
+                    "night mode, blue light, yellow tint, eye comfort, screenshot colours, screenshot colors",
+                    section = BALL_ADVANCED_SECTION
+                )
+            )
+            if (WakeWordDetector.isAvailable) {
+                add(field("settings_wake_word", R.string.settings_field_wake_word, "always listening"))
+                add(
+                    field(
+                        "settings_wake_word_sensitivity",
+                        R.string.settings_field_wake_word_sensitivity,
+                        "sensitivity"
+                    )
+                )
+            }
+        }
     )
     SettingsPage.APPEARANCE -> SettingsSearchEntry(
         page,
@@ -314,14 +327,26 @@ private fun entryFor(page: SettingsPage): SettingsSearchEntry = when (page) {
     )
     SettingsPage.ABOUT -> SettingsSearchEntry(
         page,
-        words("version, update, check for updates, contact, support, company, samosa"),
-        listOf(
-            field(
-                "settings_update_notifications_enabled",
-                R.string.settings_field_update_notifications_enabled,
-                "update, updates, new version, release"
-            )
-        )
+        // The F-Droid build leaves the self-updater out, so "update" finds nothing here.
+        words(
+            if (Channel.isFdroid) {
+                "version, contact, support, company, samosa"
+            } else {
+                "version, update, check for updates, contact, support, company, samosa"
+            }
+        ),
+        // The F-Droid build leaves the self-updater out: no field pointing at it.
+        buildList {
+            if (!Channel.isFdroid) {
+                add(
+                    field(
+                        "settings_update_notifications_enabled",
+                        R.string.settings_field_update_notifications_enabled,
+                        "update, updates, new version, release"
+                    )
+                )
+            }
+        }
     )
     SettingsPage.ABOUT_SAMOSA -> SettingsSearchEntry(
         page,
@@ -362,6 +387,8 @@ fun filterSettings(query: String, text: StringLookup): List<SettingsSearchResult
     val tokens = query.lowercase().split(' ', '\t', '\n').filter { it.isNotBlank() }
     if (tokens.isEmpty()) return emptyList()
     return settingsSearchIndex
+        // The F-Droid build leaves Gotcha Shell out, so its pages are not searchable.
+        .filterNot { Channel.isFdroid && (it.page == SettingsPage.LINUX_SHELL || it.page == SettingsPage.LINUX_TERMINAL) }
         .filter { entry -> entry.matches(tokens, text) }
         .map { entry -> SettingsSearchResult(entry, entry.fieldFor(tokens, text)) }
 }

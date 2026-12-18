@@ -8,4 +8,7 @@
     <cache-path name="poster" path="poster/" />
     <!-- APK updates downloaded by in-app updater. -->
     <cache-path name="updates" path="updates/" />
+    <!-- Chat images written out so they can be shared (the message only holds
+         base64, and the share sheet needs a real file). -->
+    <cache-path name="shared" path="shared/" />
 </paths>

@@ -703,20 +703,13 @@ class AssistiveBallService : Service() {
         }
     }
 
-    /** OCR a Lens crop via ML Kit on-device text recognition and copy to clipboard. */
+    /** OCR a Lens crop via the build's on-device text recognition and copy to clipboard. */
     private fun ocrCropToClipboard(bitmap: android.graphics.Bitmap) {
         scope.launch {
             try {
-                val recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
-                    com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS
-                )
-                val image = com.google.mlkit.vision.common.InputImage.fromBitmap(bitmap, 0)
-                val result = showingActivity(com.gotcha.ui.BallActivity.ACTING) {
-                    withContext(Dispatchers.Default) {
-                        com.google.android.gms.tasks.Tasks.await(recognizer.process(image))
-                    }
-                }
-                val text = result.text.trim()
+                val text = showingActivity(com.gotcha.ui.BallActivity.ACTING) {
+                    ScreenTextRecognizer.recognize(bitmap)
+                }.trim()
                 if (text.isBlank()) {
                     showToast(getString(R.string.ball_no_text_found_in_selection))
                 } else {

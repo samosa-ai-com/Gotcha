@@ -14,12 +14,16 @@ class NotificationDispatcherTest {
     private val ctx get() = ApplicationProvider.getApplicationContext<android.content.Context>()
     private val store by lazy { NotificationStore(ctx) }
 
-    private fun dispatcher(versionName: String = "2.0.0"): NotificationDispatcher =
+    private fun dispatcher(
+        versionName: String = "2.0.0",
+        channel: String = "github"
+    ): NotificationDispatcher =
         NotificationDispatcher(
             context = ctx,
             api = FakeApi(),
             store = store,
-            versionName = versionName
+            versionName = versionName,
+            channel = channel
         )
 
     @Test
@@ -94,6 +98,44 @@ class NotificationDispatcherTest {
         assertFalse(d.shouldDeliver(msg("m1", url = "http://example.com"), 1L))
         assertFalse(d.shouldDeliver(msg("m1", url = "javascript:alert(1)"), 1L))
         assertTrue(d.shouldDeliver(msg("m1", url = "https://example.com"), 1L))
+    }
+
+    @Test
+    fun `delivers channel-targeted messages to their own channel only`() {
+        val githubOnly = msg("m1", channels = listOf("github"))
+        val fdroidOnly = msg("m2", channels = listOf("fdroid"))
+        assertTrue(dispatcher(channel = "github").shouldDeliver(githubOnly, now = 1_000L))
+        assertFalse(dispatcher(channel = "fdroid").shouldDeliver(githubOnly, now = 1_000L))
+        assertFalse(dispatcher(channel = "github").shouldDeliver(fdroidOnly, now = 1_000L))
+        assertTrue(dispatcher(channel = "fdroid").shouldDeliver(fdroidOnly, now = 1_000L))
+    }
+
+    @Test
+    fun `untargeted messages deliver on both channels`() {
+        val untargeted = msg("m1")
+        val emptyChannels = msg("m2", channels = emptyList())
+        assertTrue(dispatcher(channel = "github").shouldDeliver(untargeted, now = 1_000L))
+        assertTrue(dispatcher(channel = "fdroid").shouldDeliver(untargeted, now = 1_000L))
+        assertTrue(dispatcher(channel = "github").shouldDeliver(emptyChannels, now = 1_000L))
+        assertTrue(dispatcher(channel = "fdroid").shouldDeliver(emptyChannels, now = 1_000L))
+    }
+
+    @Test
+    fun `an F-Droid version name still passes its own min_app_version`() {
+        // The F-Droid version name carries a +fd suffix; compareSemver ignores
+        // everything after +, so 2.1.0+fd counts as 2.1.0.
+        assertTrue(
+            dispatcher(versionName = "2.1.0+fd").shouldDeliver(
+                msg("m1", minAppVersion = "2.1.0"),
+                now = 1_000L
+            )
+        )
+        assertFalse(
+            dispatcher(versionName = "2.1.0+fd").shouldDeliver(
+                msg("m1", minAppVersion = "2.1.1"),
+                now = 1_000L
+            )
+        )
     }
 
     @Test
@@ -187,12 +229,14 @@ class NotificationDispatcherTest {
         maxDeliveries: Int = 1,
         ttlSeconds: Long? = null,
         minAppVersion: String? = null,
-        expiresAt: String? = null
+        expiresAt: String? = null,
+        channels: List<String>? = null
     ): NotificationMessage = NotificationMessage(
         id = id,
         title = title,
         body = body,
         url = url,
+        channels = channels,
         maxDeliveries = maxDeliveries,
         ttlSeconds = ttlSeconds,
         minAppVersion = minAppVersion,

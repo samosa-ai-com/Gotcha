@@ -44,6 +44,7 @@ import com.gotcha.audio.AudioApi
 import com.gotcha.audio.AudioModel
 import com.gotcha.audio.AudioProvider
 import com.gotcha.audio.ModelCategory
+import com.gotcha.auth.GoogleSignIn
 import com.gotcha.auth.ReferralClipboardHelper
 import com.gotcha.auth.SamosaAuthManager
 import com.gotcha.auth.SamosaDashboard
@@ -1399,6 +1400,18 @@ class MainActivity : ComponentActivity() {
                                 Pair(ttsModels, sttModels)
                             }
                         },
+                        onRefreshImageModels = { s ->
+                            withContext(Dispatchers.IO) {
+                                val client = LLMClient(
+                                    apiKey = s.effectiveApiKey,
+                                    baseUrl = s.effectiveBaseUrl,
+                                    model = s.model,
+                                    context = this@MainActivity,
+                                    apiTimeoutSeconds = s.apiTimeoutSeconds
+                                )
+                                client.listImageModels()
+                            }
+                        },
                         onRefreshChatModels = { s ->
                             withContext(Dispatchers.IO) {
                                 val client = LLMClient(
@@ -1415,7 +1428,7 @@ class MainActivity : ComponentActivity() {
                         onSamosaSignIn = {
                             toSamosaSignInResult(samosaAuthManager.signIn(this@MainActivity))
                         },
-                        onSamosaSignInWithGoogle = if (samosaAuthManager.websiteSignIn) {
+                        onSamosaSignInWithGoogle = if (samosaAuthManager.websiteSignIn && GoogleSignIn.isAvailable) {
                             { toSamosaSignInResult(samosaAuthManager.signInWithGoogle(this@MainActivity)) }
                         } else {
                             null
@@ -1502,7 +1515,7 @@ class MainActivity : ComponentActivity() {
                         load = { settingsRepository.load() },
                         onBack = leaveAccount,
                         onSignIn = { toSamosaSignInResult(samosaAuthManager.signIn(this@MainActivity)) },
-                        onSignInWithGoogle = if (samosaAuthManager.websiteSignIn) {
+                        onSignInWithGoogle = if (samosaAuthManager.websiteSignIn && GoogleSignIn.isAvailable) {
                             { toSamosaSignInResult(samosaAuthManager.signInWithGoogle(this@MainActivity)) }
                         } else {
                             null

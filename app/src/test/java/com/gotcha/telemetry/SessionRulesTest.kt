@@ -139,4 +139,12 @@ class SessionRulesTest {
         assertTrue(TelemetrySchema.accepts(profile))
         assertEquals(SessionRules.RULES_VERSION.toString(), profile.props["rules_version"]!!.content)
     }
+
+    @Test fun profileCarriesTheBuildChannel() {
+        val snapshot = SessionSnapshot(runs = 1)
+        assertEquals("github", SessionRules.profileOf(snapshot, 11_000).props["channel"]!!.content)
+        val fdroid = SessionRules.profileOf(snapshot, 11_000, ChannelKind.FDROID)
+        assertEquals("fdroid", fdroid.props["channel"]!!.content)
+        assertTrue(TelemetrySchema.accepts(fdroid))
+    }
 }

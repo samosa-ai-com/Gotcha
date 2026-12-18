@@ -33,6 +33,13 @@ class ToolExecutor(
     val onNavigateApp: (suspend (task: String) -> ToolResult)? = null,
     val onUpdateUserProfile: (suspend (update: ProfileUpdate) -> ToolResult)? = null,
     /**
+     * Called with the saved file after `generate_image` writes an image, so the
+     * engine can show it in the transcript. The tool cannot post to the
+     * transcript itself (the chat owns that state), and a tool result is text
+     * only. Null simply means the file is saved but not previewed.
+     */
+    val onImageGenerated: (suspend (file: java.io.File) -> Unit)? = null,
+    /**
      * Consulted before every tool runs, from the engine and its sub-agents alike:
      * null lets the tool run, anything else is returned in its place. The engine
      * uses it to ask once per request before Gotcha controls another app (#98).
@@ -96,6 +103,10 @@ class ToolExecutor(
         onUnauthorized = { runCatching { com.gotcha.data.SettingsRepository(appContext).clearSamosaSession() } }
     )
     private val transcribeTool = TranscribeTool(
+        appContext,
+        onUnauthorized = { runCatching { com.gotcha.data.SettingsRepository(appContext).clearSamosaSession() } }
+    )
+    private val generateImageTool = GenerateImageTool(
         appContext,
         onUnauthorized = { runCatching { com.gotcha.data.SettingsRepository(appContext).clearSamosaSession() } }
     )
@@ -342,6 +353,18 @@ class ToolExecutor(
                 model = args.requireString("model"),
                 language = args.requireString("language")
             )
+            "generate_image" -> {
+                val outcome = generateImageTool.generate(
+                    prompt = args.requireString("prompt") ?: return missing("prompt"),
+                    size = args.requireString("size"),
+                    filename = args.requireString("filename")
+                )
+                // Show the image before returning the text: the bubble is the
+                // point of the tool, and a sub-agent (no callback) still gets the
+                // path in its result.
+                outcome.file?.let { file -> onImageGenerated?.invoke(file) }
+                outcome.result
+            }
             "synthesize_podcast" -> podcastTool.synthesize(
                 script = args.requireString("script") ?: return missing("script"),
                 outputName = args.requireString("output_name") ?: return missing("output_name"),

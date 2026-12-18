@@ -116,6 +116,10 @@ class GotchaSettingsCoverageTest {
             "samosaDisplayName" to CREDENTIAL,
             "subAgentModel" to BACKEND,
             "navigatorModel" to BACKEND,
+            // Which image model generation uses. Deliberately not assistant-settable:
+            // the assistant choosing a pricier model on the user's behalf would
+            // change what they are charged without them asking.
+            "imageModel" to BACKEND,
             "maxToolRounds" to LIMIT,
             "maxRepeatedToolCalls" to LIMIT,
             "maxNavigationToolCalls" to LIMIT,

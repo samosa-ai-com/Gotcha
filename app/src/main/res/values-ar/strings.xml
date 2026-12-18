@@ -144,6 +144,7 @@
     <string name="settings_page_shell">الصدفة</string>
     <string name="settings_page_shell_summary">Gotcha Shell أو Termux لأوامر Linux</string>
     <string name="shell_hub_intro">طريقتان ليشغّل المساعد أوامر Linux. ‏Gotcha Shell نظام Linux كامل في تطبيقه الخاص؛ وTermux يستخدم تطبيق Termux إن كان مثبّتًا لديك. اضبط أحدهما، أو كليهما.</string>
+    <string name="shell_hub_intro_termux">يشغّل المساعد أوامر Linux عبر تطبيق Termux. اضبطه هنا.</string>
     <string name="settings_page_termux">Termux</string>
     <string name="settings_page_termux_summary">استخدم تطبيق Termux إن كان لديك</string>
     <string name="settings_page_skills">المهارات</string>
@@ -2104,7 +2105,7 @@
     <string name="privacy_what_we_send">ما نرسله</string>
     <string name="privacy_never_sent">لا يُرسَل أبدًا: رسائلك أو ردود المساعد، وما على شاشتك، وملفاتك وجهات اتصالك ورسائلك النصية وتقويمك وموقعك، وأوامر الطرفية، وأسماء تطبيقاتك، ومفتاح API، وحسابك في Samosa.</string>
     <string name="telemetry_event_consent">اختيارك للشروط وبيانات الاستخدام</string>
-    <string name="telemetry_event_session_profile">ملخص مُجمَّع على شكل فئات لنشاط الجلسة وموثوقيتها وأدائها</string>
+    <string name="telemetry_event_session_profile">ملخص مُجمَّع على شكل فئات لنشاط الجلسة وموثوقيتها وأدائها، والمتجر الذي جاء منه التطبيق (GitHub أو F-Droid)</string>
     <string name="telemetry_event_app_open">أن Gotcha فُتح، ومدة التشغيل التقريبية عند البدء من الصفر</string>
     <string name="telemetry_event_session_end">المدة التقريبية التي بقي فيها Gotcha مفتوحًا</string>
     <string name="telemetry_event_agent_run">لكل طلب: من أين جاء (محادثة أو مكالمة أو مهمة مجدولة)، وضع المراقبة أو التشغيل، Samosa AI أو خادمك الخاص، هل اكتمل، والمدة التقريبية وعدد الإجراءات المنفَّذة</string>
@@ -2204,15 +2205,18 @@
     <string name="upsell_samosa_feature_credits">رصيد مجاني للبدء</string>
     <string name="upsell_samosa_feature_tuned">نماذج مختارة ومُعدّة لـ Gotcha</string>
     <string name="upsell_samosa_feature_pro">Pro عندما تريد المزيد: صدفة Linux ونماذج أكثر قدرة وحدود أعلى</string>
+    <string name="upsell_samosa_feature_pro_no_shell">Pro عندما تريد المزيد: نماذج أكثر قدرة وحدود أعلى</string>
     <string name="upsell_samosa_footnote">يمكنك تغيير مزوّد الذكاء الاصطناعي في أي وقت من نموذج الذكاء الاصطناعي.</string>
     <string name="upsell_samosa_action">جرّب Samosa AI</string>
     <string name="upsell_samosa_see">اكتشف Samosa AI</string>
     <string name="upsell_not_now">ليس الآن</string>
     <string name="upsell_settings_plan">أنت على خطة %1$s. يضيف Pro صدفة Linux ونماذج أكثر قدرة وحدودًا أعلى.</string>
+    <string name="upsell_settings_plan_no_shell">أنت على خطة %1$s. يضيف Pro نماذج أكثر قدرة وحدودًا أعلى.</string>
     <string name="upsell_settings_switch">التبديل إلى Samosa AI</string>
     <string name="upsell_drawer_pro">احصل على Samosa Pro</string>
     <string name="upsell_welcome_title">مرحبًا بك في Pro</string>
     <string name="upsell_welcome_text">خطة Samosa Pro مفعّلة: صدفة Linux والنماذج الأكثر قدرة والحدود الأعلى جاهزة لك.</string>
+    <string name="upsell_welcome_text_no_shell">خطة Samosa Pro مفعّلة: النماذج الأكثر قدرة والحدود الأعلى جاهزة لك.</string>
     <string name="upsell_welcome_shell">إعداد صدفة Linux</string>
     <string name="upsell_welcome_later">لاحقًا</string>
     <plurals name="local_notifications_days">

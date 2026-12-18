@@ -143,10 +143,15 @@ object SessionRules {
         }
     }
 
-    fun profileOf(s: SessionSnapshot, lengthMs: Long): TelemetryEvent = TelemetryEvent(
+    fun profileOf(
+        s: SessionSnapshot,
+        lengthMs: Long,
+        channel: ChannelKind = ChannelKind.of(com.gotcha.BuildConfig.CHANNEL)
+    ): TelemetryEvent = TelemetryEvent(
         TelemetryEvents.SESSION_PROFILE,
         mapOf(
             "archetype" to JsonPrimitive(archetype(s, lengthMs)),
+            "channel" to JsonPrimitive(channel.wire),
             "struggle" to JsonPrimitive(struggle(s)),
             "length_s" to JsonPrimitive(Buckets.seconds(lengthMs / 1000)),
             "runs" to JsonPrimitive(Buckets.count(s.runs)),

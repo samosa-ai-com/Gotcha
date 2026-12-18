@@ -46,4 +46,24 @@ class NotificationMessageTest {
         assertTrue(m.url == null)
         assertEquals("abc123", envelope.etag)
     }
+
+    @Test
+    fun `channels is optional and defaults to every channel`() {
+        val json = """
+            {
+              "messages": [
+                { "id": "a", "title": "t", "body": "b" },
+                { "id": "g", "title": "t", "body": "b", "channels": ["github"] }
+              ],
+              "etag": "e"
+            }
+        """.trimIndent()
+        val envelope = kotlinx.serialization.json.Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+        }.decodeFromString(NotificationsEnvelope.serializer(), json)
+        assertEquals(2, envelope.messages.size)
+        assertTrue(envelope.messages[0].channels == null)
+        assertEquals(listOf("github"), envelope.messages[1].channels)
+    }
 }

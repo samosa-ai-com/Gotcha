@@ -87,6 +87,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.gotcha.Channel
 import com.gotcha.R
 import com.gotcha.agent.ATTACHMENT_PLACEHOLDERS
 import com.gotcha.agent.ChatTitle
@@ -165,6 +166,8 @@ fun ChatScreen(
     var editingMessageId by rememberSaveable { mutableStateOf<Long?>(null) }
     // Id of the user message pending a revert confirmation.
     var pendingRevertId by remember { mutableStateOf<Long?>(null) }
+    // Image opened in the full-screen viewer: base64 plus its label.
+    var pendingImage by remember { mutableStateOf<ViewedImage?>(null) }
     // "New for you" means new to this user, not merely shipped: a feature they
     // already use never offers its chip, even if they never tapped it. Re-run
     // per empty chat, so using it during this session retires the chip too.
@@ -534,7 +537,10 @@ fun ChatScreen(
                                     inputWasVoice = false
                                     onSetAttachments(target.attachments)
                                 },
-                                onRevert = { target -> pendingRevertId = target.id }
+                                onRevert = { target -> pendingRevertId = target.id },
+                                onOpenImage = { b64, label, path ->
+                                    pendingImage = ViewedImage(b64, label, path)
+                                }
                             )
                         }
                     }
@@ -560,7 +566,12 @@ fun ChatScreen(
             }
 
             // What the last run ran into that Samosa AI or Pro would answer.
-            val upsell = state.upsell?.takeIf { it.sessionId == state.activeSessionId && !state.isBusy }
+            // The F-Droid build leaves Gotcha Shell out, so a nudge pointing
+            // at the Linux shell is never shown there.
+            val upsell = state.upsell?.takeIf {
+                it.sessionId == state.activeSessionId && !state.isBusy &&
+                    (it.reason != com.gotcha.upsell.UpsellReason.SHELL || !Channel.isFdroid)
+            }
             if (upsell != null) {
                 val openUpsell = LocalUpsell.current
                 UpsellCard(
@@ -984,6 +995,18 @@ fun ChatScreen(
 
     state.pendingQuestion?.let { pending ->
         QuestionDialog(pending = pending, onAnswer = onAnswer)
+    }
+
+    // Full-screen image viewer, shown above the chat rather than as a separate
+    // navigation destination: closing it must land back on the same scroll
+    // position and run.
+    pendingImage?.let { image ->
+        ImageViewerScreen(
+            imageBase64 = image.base64,
+            name = image.name.ifBlank { "image.png" },
+            sourcePath = image.path,
+            onClose = { pendingImage = null }
+        )
     }
 
     val pendingRevert = pendingRevertId?.let { id -> state.messages.firstOrNull { it.id == id } }

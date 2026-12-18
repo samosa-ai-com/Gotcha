@@ -45,6 +45,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.gotcha.Channel
 import com.gotcha.R
 import com.gotcha.audio.AndroidSpeechQuery
 import com.gotcha.audio.AndroidSpeechStatus
@@ -86,6 +87,9 @@ fun SettingsScreen(
     onAppearanceChange: (Settings) -> Unit = {},
     onRefreshAudioModels: suspend (Settings) -> Pair<List<AudioModel>, List<AudioModel>> = {
         Pair(emptyList(), emptyList())
+    },
+    onRefreshImageModels: suspend (Settings) -> Result<List<String>> = {
+        Result.failure(Exception("Not available"))
     },
     onRefreshChatModels: suspend (Settings) -> Result<List<String>> = {
         Result.failure(Exception("Not available"))
@@ -241,6 +245,7 @@ fun SettingsScreen(
                     onBack = backToHome,
                     onTestConnection = onTestConnection,
                     onRefreshChatModels = onRefreshChatModels,
+                    onRefreshImageModels = onRefreshImageModels,
                     onFetchAllowedModels = onFetchAllowedModels,
                     onSamosaSignIn = onSamosaSignIn,
                     onSamosaSignInWithGoogle = onSamosaSignInWithGoogle,
@@ -271,11 +276,21 @@ fun SettingsScreen(
                     onBack = backToHome,
                     onOpenPage = onPageChange
                 )
-                SettingsPage.LINUX_SHELL -> LinuxShellScreen(
-                    onBack = backToHome,
-                    onOpenTerminal = { onPageChange(SettingsPage.LINUX_TERMINAL) }
-                )
-                SettingsPage.LINUX_TERMINAL -> TerminalScreen(onBack = backToHome)
+                // The F-Droid build leaves Gotcha Shell out: anything still
+                // navigating to its pages lands on Termux instead.
+                SettingsPage.LINUX_SHELL -> if (Channel.isFdroid) {
+                    TermuxSetupScreen(onBack = backToHome)
+                } else {
+                    LinuxShellScreen(
+                        onBack = backToHome,
+                        onOpenTerminal = { onPageChange(SettingsPage.LINUX_TERMINAL) }
+                    )
+                }
+                SettingsPage.LINUX_TERMINAL -> if (Channel.isFdroid) {
+                    TermuxSetupScreen(onBack = backToHome)
+                } else {
+                    TerminalScreen(onBack = backToHome)
+                }
                 SettingsPage.TERMUX -> TermuxSetupScreen(onBack = backToHome)
                 SettingsPage.SKILLS_AND_CONNECTORS -> SkillsHubScreen(
                     onBack = backToHome,

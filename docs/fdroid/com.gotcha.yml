@@ -1,0 +1,67 @@
+# DRAFT for fdroiddata (metadata/com.gotcha.yml). Not submitted.
+# Fill in the <...> values before opening the merge request; see the notes at the end.
+AntiFeatures:
+  NonFreeNet:
+    en-US: Samosa AI sign-in and hosted model providers (such as OpenAI) are network services that are not free software.
+  Tracking:
+    en-US: Sends usage data (counts and outcomes, no message content) by default; it can be turned off under Settings ▸ Privacy.
+Categories:
+  - System
+  - Voice & Audio
+License: AGPL-3.0-or-later
+AuthorName: Samosa AI
+AuthorEmail: contact@samosa-ai.com
+WebSite: https://samosa-ai.com/gotcha
+SourceCode: https://github.com/samosa-ai-com/Gotcha
+IssueTracker: https://github.com/samosa-ai-com/Gotcha/issues
+Changelog: https://github.com/samosa-ai-com/Gotcha/blob/HEAD/CHANGELOG.md
+
+AutoName: Gotcha
+
+RepoType: git
+Repo: https://github.com/samosa-ai-com/Gotcha.git
+# Reproducible build: F-Droid builds from source, checks the result against our
+# signed reference APK (published by release.yml as Gotcha-fdroid.apk) and ships ours.
+Binaries: https://github.com/samosa-ai-com/Gotcha/releases/download/v%v/Gotcha-fdroid.apk
+
+Builds:
+  - versionName: <VERSION>+fd
+    versionCode: <VERSIONCODE>
+    commit: v<VERSION>
+    subdir: app
+    gradle:
+      - yes
+    gradleprops:
+      - fdroid
+    # The build reads these like CI does (app/build.gradle.kts, samosaConfig()).
+    # They must be byte-for-byte the values release.yml used for the reference
+    # APK, or BuildConfig differs and the build does not reproduce. None of them
+    # is a secret: all five can already be read from the released APK.
+    prebuild:
+      - echo "SAMOSA_API_URL=<SAMOSA_API_URL>" >> ../local.properties
+      - echo "SAMOSA_SKILL_HOST=<SAMOSA_SKILL_HOST>" >> ../local.properties
+      - echo "SAMOSA_DASHBOARD_URL=<SAMOSA_DASHBOARD_URL>" >> ../local.properties
+      - echo "TELEMETRY_URL=<TELEMETRY_URL>" >> ../local.properties
+      - echo "TELEMETRY_KEY=<TELEMETRY_KEY>" >> ../local.properties
+
+AllowedAPKSigningKeys: 995ce4ebded0512b93bb558aa89ad0ee37e2220adbc82c8d1a1b26762482063b
+
+# Tags are v<versionName>; the F-Droid build's versionName is that plus "+fd"
+# (versionNameSuffix under -Pfdroid). "++fd" appends "+fd" to the version
+# checkupdates reads from app/build.gradle.kts, so the auto-generated build
+# entry matches the APK's versionName (fdroid build refuses a mismatch).
+AutoUpdateMode: Version ++fd v%v
+UpdateCheckMode: Tags ^v[0-9.]+$
+CurrentVersion: <VERSION>+fd
+CurrentVersionCode: <VERSIONCODE>
+
+# Notes for whoever submits this:
+# - <VERSION>/<VERSIONCODE>: the first release whose tag contains the -Pfdroid switch
+#   and whose GitHub release has Gotcha-fdroid.apk (Phase 3).
+# - The five prebuild values must match what release.yml's "Build and publish the
+#   F-Droid reference APK" step used: SAMOSA_API_URL, SAMOSA_SKILL_HOST, TELEMETRY_URL
+#   and TELEMETRY_KEY come from its secrets. It does not set SAMOSA_DASHBOARD_URL, so
+#   that one must equal the default in app/build.gradle.kts (https://dashboard.samosa-ai.com),
+#   or be dropped here. Feedback and influencer forms stay blank (docs/FDROID.md).
+# - Expect review questions on: usage data on by default (Tracking), Samosa AI (NonFreeNet).
+# - Remove this comment block before submitting.

@@ -14,12 +14,12 @@ Every tool the assistant can call is listed below, together with how it is verif
 | Tier | Tools | What it means |
 |---|---:|---|
 | `UNIT` | 24 | Plain JVM unit test — no Android framework needed. |
-| `ROBOLECTRIC` | 37 | JVM test against Robolectric's Android framework, often across several API levels. |
+| `ROBOLECTRIC` | 38 | JVM test against Robolectric's Android framework, often across several API levels. |
 | `INSTRUMENTED` | 0 | Runs on a real device or emulator (`app/src/androidTest`). |
 | `MANUAL_ONLY` | 64 | No automated test — verified by hand, see the checklist below. |
-| **Total** | **125** | |
+| **Total** | **126** | |
 
-**61 of 125** tools are covered by an automated test; the remaining 64 are manual-QA-only with a recorded reason.
+**62 of 126** tools are covered by an automated test; the remaining 64 are manual-QA-only with a recorded reason.
 
 ## Foreground tools (act on the screen)
 
@@ -64,6 +64,7 @@ Every tool the assistant can call is listed below, together with how it is verif
 | `edit_alarm` | `MANUAL_ONLY` | Needs an Android Context and a system service with real device state; no JVM-tier coverage yet — scheduled for the Robolectric tier. |
 | `edit_calendar_event` | `UNIT` | `CalendarToolsTest` — connector path only; the on-device CalendarProvider path is manual |
 | `edit_scheduled_task` | `ROBOLECTRIC` | `ScheduledTaskToolTest` — only the named fields change, a new schedule is re-armed, pausing clears the next run, unknown ids and empty edits are refused |
+| `generate_image` | `ROBOLECTRIC` | `GenerateImageToolTest` — sends the virtual model name (never the upstream provider), forwards the prompt verbatim, saves into the chat folder, refuses an unsupported size, an empty prompt, a non-Samosa provider, a signed-out session and an oversized reply without writing a file, and cannot be steered outside the chat folder by a file name |
 | `hide_overlay` | `MANUAL_ONLY` | Draws a real SYSTEM_ALERT_WINDOW; needs the 'Display over other apps' grant and a visible screen to verify. |
 | `lock_screen` | `MANUAL_ONLY` | Needs an active Device Admin registration, which cannot be granted non-interactively. |
 | `mark_email_read` | `UNIT` | `EmailToolsTest` — read/unread toggle routed to the right backend |

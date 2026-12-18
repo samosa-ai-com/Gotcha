@@ -1,6 +1,7 @@
 package com.gotcha.notifications
 
 import androidx.annotation.StringRes
+import com.gotcha.Channel
 import com.gotcha.R
 import com.gotcha.agent.ChatTitle
 import com.gotcha.data.RunSummary
@@ -156,7 +157,7 @@ private fun categoryEnabled(category: NotificationCategory, settings: Settings):
     NotificationCategory.DAILY_TIP -> settings.dailyTipsEnabled
     NotificationCategory.TASK_FINISHED -> settings.chatCompletionNotificationsEnabled
     NotificationCategory.SERVER -> settings.serverMessagesEnabled
-    NotificationCategory.APP_UPDATE -> settings.updateNotificationsEnabled
+    NotificationCategory.APP_UPDATE -> !Channel.isFdroid && settings.updateNotificationsEnabled
 }
 
 /**

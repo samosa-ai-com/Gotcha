@@ -1,48 +1,54 @@
 package com.gotcha.service
 
 import android.graphics.Bitmap
-import com.google.mlkit.vision.barcode.BarcodeScannerOptions
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.common.InputImage
 import com.gotcha.R
 import com.gotcha.i18n.StringLookup
-import kotlinx.coroutines.tasks.await
 
 /**
- * On-device ML Kit visual QR code and barcode detector for screen snapshots.
+ * One decoded barcode or QR code, free of any scanning library's types.
+ *
+ * The per-channel [QrDecoder] (ML Kit in the GitHub build, ZXing in the
+ * F-Droid one) produces these from a bitmap; this file turns them into
+ * [DetectedEntity]/[SmartAction]s, so the mapping is shared by both builds.
+ */
+data class ScannedCode(
+    val rawValue: String,
+    val isQr: Boolean,
+    val kind: Kind
+) {
+    /** What the decoder recognized the code's content as. Anything else is [Other]. */
+    sealed interface Kind {
+        data class Url(val url: String) : Kind
+        data class Wifi(val ssid: String?, val password: String?) : Kind
+        data class Phone(val number: String?) : Kind
+        data object Other : Kind
+    }
+}
+
+/**
+ * On-device visual QR code and barcode detector for screen snapshots.
  */
 object QrCodeScanner {
 
-    private val scanner by lazy {
-        val options = BarcodeScannerOptions.Builder()
-            .setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS)
-            .build()
-        BarcodeScanning.getClient(options)
-    }
-
     /**
-     * Scans [bitmap] for QR codes and 1D/2D barcodes using ML Kit on-device recognition.
+     * Scans [bitmap] for QR codes and 1D/2D barcodes with the build's decoder.
      */
     suspend fun scanBitmap(bitmap: Bitmap, strings: StringLookup): List<DetectedEntity> {
         return try {
-            val image = InputImage.fromBitmap(bitmap, 0)
-            val barcodes = scanner.process(image).await()
-            barcodes.mapNotNull { barcodeToEntity(it, strings) }
+            QrDecoder.decode(bitmap).mapNotNull { scannedCodeToEntity(it, strings) }
         } catch (_: Throwable) {
             emptyList()
         }
     }
 
-    fun barcodeToEntity(barcode: Barcode, strings: StringLookup): DetectedEntity? {
-        val rawValue = barcode.rawValue ?: barcode.displayValue ?: return null
+    fun scannedCodeToEntity(code: ScannedCode, strings: StringLookup): DetectedEntity? {
+        val rawValue = code.rawValue
         if (rawValue.isBlank()) return null
 
-        val isQr = barcode.format == Barcode.FORMAT_QR_CODE
-        val type = if (isQr) EntityType.QR_CODE else EntityType.BARCODE
+        val type = if (code.isQr) EntityType.QR_CODE else EntityType.BARCODE
         val actions = mutableListOf<SmartAction>()
 
-        val displayTitle = buildQrActions(barcode, rawValue, isQr, actions, strings)
+        val displayTitle = buildQrActions(code, rawValue, actions, strings)
 
         return DetectedEntity(
             type = type,
@@ -56,17 +62,17 @@ object QrCodeScanner {
 
     @Suppress("LongMethod", "CyclomaticComplexMethod")
     private fun buildQrActions(
-        barcode: Barcode,
+        code: ScannedCode,
         rawValue: String,
-        isQr: Boolean,
         actions: MutableList<SmartAction>,
         strings: StringLookup
     ): String {
         val clean = rawValue.trim()
 
-        // 1. ML Kit recognized URL
-        if (barcode.valueType == Barcode.TYPE_URL) {
-            val url = barcode.url?.url ?: clean
+        // 1. Recognized URL
+        val urlKind = code.kind as? ScannedCode.Kind.Url
+        if (urlKind != null) {
+            val url = urlKind.url
             val domain = runCatching { android.net.Uri.parse(url).host }.getOrNull()
                 ?.ifBlank { null } ?: SmartActionDetector.snippet(url, 24)
             actions.add(
@@ -94,10 +100,11 @@ object QrCodeScanner {
             return strings(R.string.qr_qr_link, domain)
         }
 
-        // 2. ML Kit recognized Wi-Fi
-        if (barcode.valueType == Barcode.TYPE_WIFI) {
-            val ssid = barcode.wifi?.ssid ?: "Wi-Fi"
-            val pwd = barcode.wifi?.password ?: ""
+        // 2. Recognized Wi-Fi
+        val wifiKind = code.kind as? ScannedCode.Kind.Wifi
+        if (wifiKind != null) {
+            val ssid = wifiKind.ssid ?: "Wi-Fi"
+            val pwd = wifiKind.password ?: ""
             val info = "SSID: $ssid, Password: $pwd"
             actions.add(
                 SmartAction(
@@ -110,9 +117,10 @@ object QrCodeScanner {
             return strings(R.string.qr_wi_fi_qr, ssid)
         }
 
-        // 3. ML Kit recognized Phone
-        if (barcode.valueType == Barcode.TYPE_PHONE) {
-            val phone = barcode.phone?.number ?: clean
+        // 3. Recognized Phone
+        val phoneKind = code.kind as? ScannedCode.Kind.Phone
+        if (phoneKind != null) {
+            val phone = phoneKind.number ?: clean
             actions.add(
                 SmartAction(
                     label = strings(R.string.qr_call, SmartActionDetector.snippet(phone, 16)),
@@ -214,7 +222,7 @@ object QrCodeScanner {
         }
 
         // 7. If 1D Barcode
-        if (!isQr) {
+        if (!code.isQr) {
             val searchUrl = "https://www.google.com/search?q=${android.net.Uri.encode(clean)}"
             actions.add(
                 SmartAction(

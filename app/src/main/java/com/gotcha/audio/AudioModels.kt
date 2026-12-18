@@ -43,7 +43,7 @@ data class ModelInfo(
 )
 
 /** Categorization of a model from the API. */
-enum class ModelCategory { TTS, STT, LLM, UNKNOWN }
+enum class ModelCategory { TTS, STT, LLM, IMAGE, UNKNOWN }
 
 /** Detailed voice metadata for TTS models. */
 data class VoiceInfo(
@@ -111,6 +111,11 @@ data class AudioModel(
             "speech-to-text",
             "transcription"
         )
+        private val IMAGE_HINTS = setOf(
+            "image",
+            "image-generation",
+            "text-to-image"
+        )
         private val LLM_HINTS = setOf(
             "llm",
             "chat",
@@ -140,6 +145,7 @@ data class AudioModel(
             return when (normalized) {
                 in TTS_HINTS -> ModelCategory.TTS
                 in STT_HINTS -> ModelCategory.STT
+                in IMAGE_HINTS -> ModelCategory.IMAGE
                 in LLM_HINTS -> ModelCategory.LLM
                 else -> null
             }
@@ -148,6 +154,10 @@ data class AudioModel(
         private fun classifyByName(id: String): ModelCategory {
             val lower = id.lowercase()
             return when {
+                // Checked before the audio hints: "samosa-image-small" must never
+                // be mistaken for a chat model, and an image id rarely contains
+                // an audio word.
+                lower.contains("image") -> ModelCategory.IMAGE
                 lower.contains("whisper") -> ModelCategory.STT
                 lower.contains("stt") -> ModelCategory.STT
                 lower.contains("transcription") -> ModelCategory.STT

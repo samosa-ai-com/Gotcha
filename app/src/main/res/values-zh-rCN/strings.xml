@@ -71,6 +71,7 @@
     <string name="settings_page_shell">Shell</string>
     <string name="settings_page_shell_summary">用于 Linux 命令的 Gotcha Shell 或 Termux</string>
     <string name="shell_hub_intro">助手运行 Linux 命令有两种方式。Gotcha Shell 是独立应用中的完整 Linux 系统；Termux 使用你已安装的 Termux 应用。可以设置其中一个，或两个都设置。</string>
+    <string name="shell_hub_intro_termux">助手通过 Termux 应用运行 Linux 命令。在此处进行设置。</string>
     <string name="settings_page_termux">Termux</string>
     <string name="settings_page_termux_summary">如果已安装 Termux 应用，就用它</string>
     <string name="settings_page_skills">技能</string>
@@ -1686,7 +1687,7 @@
     <string name="privacy_what_we_send">我们发送的内容</string>
     <string name="privacy_never_sent">绝不发送：你的消息或助手的回复、屏幕上的内容、你的文件、联系人、短信、日历或位置、Shell 命令、应用名称、API 密钥或 Samosa 账号。</string>
     <string name="telemetry_event_consent">你对条款和使用数据的选择</string>
-    <string name="telemetry_event_session_profile">按区间汇总的会话活动、可靠性和性能</string>
+    <string name="telemetry_event_session_profile">按区间汇总的会话活动、可靠性和性能，以及应用的来源商店（GitHub 或 F-Droid）</string>
     <string name="telemetry_event_app_open">Gotcha 被打开，以及冷启动时大约用了多久</string>
     <string name="telemetry_event_session_end">Gotcha 大约打开了多久</string>
     <string name="telemetry_event_agent_run">每个请求：来自哪里（聊天、通话或定时任务）、观察还是操作模式、Samosa AI 还是你自己的服务器、是否完成、大约用时以及执行了多少操作</string>
@@ -1786,15 +1787,18 @@
     <string name="upsell_samosa_feature_credits">免费额度助你起步</string>
     <string name="upsell_samosa_feature_tuned">为 Gotcha 精选并配置的模型</string>
     <string name="upsell_samosa_feature_pro">需要更多时选择 Pro：Linux shell、更强大的模型和更高的上限</string>
+    <string name="upsell_samosa_feature_pro_no_shell">需要更多时选择 Pro：更强大的模型和更高的上限</string>
     <string name="upsell_samosa_footnote">你可以随时在 AI 模型中更换 AI 服务商。</string>
     <string name="upsell_samosa_action">试用 Samosa AI</string>
     <string name="upsell_samosa_see">了解 Samosa AI</string>
     <string name="upsell_not_now">以后再说</string>
     <string name="upsell_settings_plan">你当前使用的是 %1$s 套餐。Pro 增加了 Linux shell、更强大的模型和更高的上限。</string>
+    <string name="upsell_settings_plan_no_shell">你当前使用的是 %1$s 套餐。Pro 增加了更强大的模型和更高的上限。</string>
     <string name="upsell_settings_switch">切换到 Samosa AI</string>
     <string name="upsell_drawer_pro">获取 Samosa Pro</string>
     <string name="upsell_welcome_title">欢迎使用 Pro</string>
     <string name="upsell_welcome_text">你的 Samosa Pro 套餐已生效：Linux shell、更强大的模型和更高的上限已为你准备就绪。</string>
+    <string name="upsell_welcome_text_no_shell">你的 Samosa Pro 套餐已生效：更强大的模型和更高的上限已为你准备就绪。</string>
     <string name="upsell_welcome_shell">设置 Linux shell</string>
     <string name="upsell_welcome_later">稍后</string>
     <string name="settings_page_chats">聊天与存储</string>

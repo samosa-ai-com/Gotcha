@@ -1,5 +1,5 @@
 {
-  "app_version_code": 11,
+  "app_version_code": 12,
   "events": {
     "agent_run": {
       "props": {
@@ -566,6 +566,16 @@
             ]
           }
         },
+        "channel": {
+          "optional": false,
+          "vocab": {
+            "kind": "words",
+            "words": [
+              "fdroid",
+              "github"
+            ]
+          }
+        },
         "features_used": {
           "optional": false,
           "vocab": {
@@ -877,6 +887,7 @@
               "edit_scheduled_task",
               "find_contact",
               "finish_task",
+              "generate_image",
               "get_app_usage",
               "get_audio_recording_status",
               "get_battery_info",

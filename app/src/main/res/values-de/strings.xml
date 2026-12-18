@@ -71,6 +71,7 @@
     <string name="settings_page_shell">Shell</string>
     <string name="settings_page_shell_summary">Gotcha Shell oder Termux für Linux-Befehle</string>
     <string name="shell_hub_intro">Zwei Wege, wie der Assistent Linux-Befehle ausführen kann. Gotcha Shell ist ein vollständiges Linux-System in einer eigenen App; Termux nutzt die Termux-App, falls du sie schon hast. Richte eine davon ein, oder beide.</string>
+    <string name="shell_hub_intro_termux">Der Assistent führt Linux-Befehle über die Termux-App aus. Richte sie hier ein.</string>
     <string name="settings_page_termux">Termux</string>
     <string name="settings_page_termux_summary">Die Termux-App nutzen, falls du sie schon hast</string>
     <string name="settings_page_skills">Skills</string>
@@ -1709,7 +1710,7 @@
     <string name="privacy_what_we_send">Was wir senden</string>
     <string name="privacy_never_sent">Nie gesendet: deine Nachrichten oder die Antworten des Assistenten, was auf deinem Bildschirm ist, deine Dateien, Kontakte, SMS, dein Kalender oder Standort, Shell-Befehle, die Namen deiner Apps, dein API-Schlüssel oder dein Samosa-Konto.</string>
     <string name="telemetry_event_consent">Deine Wahl zu Bedingungen und Nutzungsdaten</string>
-    <string name="telemetry_event_session_profile">Eine gebündelte Zusammenfassung von Aktivität, Zuverlässigkeit und Leistung der Sitzung</string>
+    <string name="telemetry_event_session_profile">Eine gebündelte Zusammenfassung von Aktivität, Zuverlässigkeit und Leistung der Sitzung und aus welchem Store die App stammt (GitHub oder F-Droid)</string>
     <string name="telemetry_event_app_open">Dass Gotcha geöffnet wurde, und bei einem Kaltstart ungefähr, wie lange er gedauert hat</string>
     <string name="telemetry_event_session_end">Ungefähr, wie lange Gotcha geöffnet war</string>
     <string name="telemetry_event_agent_run">Für jede Anfrage: woher sie kam (Chat, Anruf oder geplante Aufgabe), Beobachter oder Operator, Samosa AI oder dein eigener Server, ob sie abgeschlossen wurde, ungefähr wie lange sie gedauert und wie viele Aktionen sie ausgeführt hat</string>
@@ -1809,15 +1810,18 @@
     <string name="upsell_samosa_feature_credits">Gratis-Guthaben zum Start</string>
     <string name="upsell_samosa_feature_tuned">Modelle, die für Gotcha ausgewählt und eingerichtet sind</string>
     <string name="upsell_samosa_feature_pro">Pro, wenn du mehr willst: die Linux-Shell, leistungsfähigere Modelle und höhere Limits</string>
+    <string name="upsell_samosa_feature_pro_no_shell">Pro, wenn du mehr willst: leistungsfähigere Modelle und höhere Limits</string>
     <string name="upsell_samosa_footnote">Du kannst deinen KI-Anbieter jederzeit unter KI-Modell ändern.</string>
     <string name="upsell_samosa_action">Samosa AI testen</string>
     <string name="upsell_samosa_see">Samosa AI entdecken</string>
     <string name="upsell_not_now">Nicht jetzt</string>
     <string name="upsell_settings_plan">Du nutzt den Tarif %1$s. Pro bietet die Linux-Shell, leistungsfähigere Modelle und höhere Limits.</string>
+    <string name="upsell_settings_plan_no_shell">Du nutzt den Tarif %1$s. Pro bietet leistungsfähigere Modelle und höhere Limits.</string>
     <string name="upsell_settings_switch">Zu Samosa AI wechseln</string>
     <string name="upsell_drawer_pro">Samosa Pro holen</string>
     <string name="upsell_welcome_title">Willkommen bei Pro</string>
     <string name="upsell_welcome_text">Dein Samosa-Pro-Tarif ist aktiv: Die Linux-Shell, leistungsfähigere Modelle und höhere Limits stehen dir zur Verfügung.</string>
+    <string name="upsell_welcome_text_no_shell">Dein Samosa-Pro-Tarif ist aktiv: Leistungsfähigere Modelle und höhere Limits stehen dir zur Verfügung.</string>
     <string name="upsell_welcome_shell">Linux-Shell einrichten</string>
     <string name="upsell_welcome_later">Später</string>
     <string name="settings_page_chats">Chats und Speicher</string>

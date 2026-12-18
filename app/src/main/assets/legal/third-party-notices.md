@@ -11,8 +11,10 @@ License, Version 1.1. The full licence text accompanies the font in
 
 ## openWakeWord
 
-See `assets/licenses/openwakeword-notice.txt` for the model and notice this
-app uses for wake-word detection.
+The GitHub build of Gotcha uses openWakeWord models for wake-word detection.
+See `assets/licenses/openwakeword-notice.txt` in that build for the models
+and their notice. The F-Droid build has no wake word and does not include
+them.
 
 ## Termux terminal emulator and view
 
@@ -30,12 +32,13 @@ used; the rest of Termux (GPLv3) is not part of Gotcha.
 
 ## Not in Gotcha: Gotcha Shell's components
 
-Gotcha Shell is a separate app. It does **not** ship its Linux runtime in its
-APK: PRoot (GPL-2.0-only), talloc (LGPL-3.0-or-later) and libandroid-shmem
-(BSD-3-Clause) are downloaded once, on first use, and run as a separate
-process. Their licence texts are installed next to the binaries with a pointer
-to their complete corresponding source, so they appear in Gotcha Shell rather
-than here.
+Gotcha Shell is a separate app, and its Linux runtime is not part of Gotcha:
+PRoot (GPL-2.0-only), talloc (LGPL-3.0-or-later) and libandroid-shmem
+(BSD-3-Clause) run in Gotcha Shell as a separate process. Older versions of
+Gotcha Shell download them on first use; from versionCode 6 they are built
+into its APK. Either way their licence texts travel with the binaries, with a
+pointer to their complete corresponding source, so they appear in Gotcha
+Shell rather than here.
 
 Gotcha Shell also bundles Apache Commons Compress (Apache-2.0) for unpacking
 the Ubuntu base archive, and carries its licence and NOTICE. It is not part of

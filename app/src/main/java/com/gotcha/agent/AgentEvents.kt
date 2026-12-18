@@ -36,6 +36,14 @@ interface AgentEvents {
         reasoningContent: String? = null
     )
 
+    /**
+     * `generate_image` saved [file]; [previewBase64] is a bounded JPEG of it for
+     * the bubble. Hosts that can open the original override this to keep its path.
+     */
+    fun onImageGenerated(file: java.io.File, previewBase64: String) {
+        onUi(MessageKind.TOOL, file.name, imageBase64 = previewBase64)
+    }
+
     /** Current activity line ("Thinking…", "Running: x…"); null clears it. */
     fun onActivity(activity: String?)
 
@@ -50,6 +58,25 @@ interface AgentEvents {
 
     /** Special-access marker ("special:*") the host should surface/request. */
     fun onPermissionRequest(marker: String)
+
+    /**
+     * Blocks until the special-access [marker] is actually granted, or a timeout
+     * expires; returns whether it is granted.
+     *
+     * This must not resolve on "the user came back to the app": the agent
+     * reaches a permission request while the app is still in front, and the
+     * user's return says nothing about what they toggled. Only the grant itself
+     * answers the question.
+     */
+    suspend fun awaitSpecialAccessGrant(marker: String): Boolean = false
+
+    /**
+     * Whether the special-access [marker] is actually granted right now.
+     *
+     * Checked rather than inferred, so a refused or abandoned request retries
+     * nothing. Null when the host can't tell, which callers must not wait on.
+     */
+    fun isSpecialAccessGranted(marker: String): Boolean? = false
 
     /**
      * A tool just reported that it needs the runtime [permission] it names.

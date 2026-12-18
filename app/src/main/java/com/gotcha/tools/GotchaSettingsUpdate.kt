@@ -1,5 +1,6 @@
 package com.gotcha.tools
 
+import com.gotcha.Channel
 import com.gotcha.data.CONNECTOR_AUTO_REFRESH_STEPS
 import com.gotcha.data.CompletionPreview
 import com.gotcha.data.SUPPORTED_CURRENCIES
@@ -303,7 +304,7 @@ object GotchaSettingsUpdate {
             { it.updateNotificationsEnabled },
             { s, v -> s.copy(updateNotificationsEnabled = v) }
         )
-    )
+    ).filterNot { Channel.isFdroid && it.key == "update_notifications" }
 
     /** Gotcha's own proactive notifications (issue #100). */
     private fun localNotificationSpecs(): List<Spec> = listOf(

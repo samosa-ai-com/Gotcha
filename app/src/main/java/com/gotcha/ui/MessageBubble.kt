@@ -75,7 +75,9 @@ fun MessageBubble(
     isSpeaking: Boolean = false,
     onStopSpeaking: () -> Unit = {},
     onEdit: (UiMessage) -> Unit = {},
-    onRevert: (UiMessage) -> Unit = {}
+    onRevert: (UiMessage) -> Unit = {},
+    /** Opens the full-screen viewer for an image this message carries. */
+    onOpenImage: (base64: String, name: String, path: String?) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val isUser = message.kind == MessageKind.USER
@@ -166,7 +168,11 @@ fun MessageBubble(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(160.dp)
-                                .clip(RoundedCornerShape(8.dp)),
+                                .clip(RoundedCornerShape(8.dp))
+                                // Tap opens the full-screen viewer (zoom, save,
+                                // share); the bubble itself stays a readable
+                                // thumbnail so it does not dominate the chat.
+                                .clickable { onOpenImage(base64, imageFileName(message), message.imagePath) },
                             contentScale = ContentScale.Fit
                         )
                     }
@@ -566,3 +572,12 @@ private fun stripMarkdown(md: String): String {
         .replace(Regex("^>\\s+", RegexOption.MULTILINE), "")
         .trim()
 }
+
+/**
+ * The file name Save and Share use for [message]'s image. Never the message
+ * text: on a user-sent image that is the prompt, which can be long, span lines
+ * or hold a `/`, and breaks both the share file and the Downloads entry.
+ */
+internal fun imageFileName(message: UiMessage): String =
+    message.imagePath?.let { java.io.File(it).name }?.takeIf { it.isNotBlank() }
+        ?: "image-${message.id}.jpg"

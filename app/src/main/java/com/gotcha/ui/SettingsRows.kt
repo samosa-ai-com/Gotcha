@@ -23,6 +23,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.gotcha.Channel
+import com.gotcha.R
 
 /**
  * A row that opens a settings page: the page's icon, its title and a summary, and
@@ -43,7 +45,14 @@ fun SettingsNavRow(
     SettingsLinkRow(
         icon = page.icon,
         title = title,
-        summary = stringResource(page.summary),
+        // The F-Droid build leaves Gotcha Shell out, so the Shell row names Termux only.
+        summary = stringResource(
+            if (Channel.isFdroid && page == SettingsPage.SHELL) {
+                R.string.settings_page_termux_summary
+            } else {
+                page.summary
+            }
+        ),
         onClick = onClick,
         modifier = modifier,
         summaryMaxLines = summaryMaxLines,

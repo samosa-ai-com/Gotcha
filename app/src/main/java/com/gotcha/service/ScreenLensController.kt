@@ -286,19 +286,23 @@ class ScreenLensController(
             )
         }
 
-        chipsLayout.addView(
-            chipButton(appContext.getString(R.string.lens_copy), colors, R.drawable.ic_lens_copy) {
-                trackChip(LensAction.COPY)
-                val crop = pendingCrop
-                if (crop != null && !crop.isRecycled) {
-                    val cropCopy = runCatching { crop.copy(crop.config, false) }.getOrNull()
-                    if (cropCopy != null) {
-                        onOcrToClipboard(cropCopy)
+        // OCR needs ML Kit's text recognition, which the F-Droid build leaves
+        // out: no Copy chip there (see ScreenTextRecognizer.isAvailable).
+        if (ScreenTextRecognizer.isAvailable) {
+            chipsLayout.addView(
+                chipButton(appContext.getString(R.string.lens_copy), colors, R.drawable.ic_lens_copy) {
+                    trackChip(LensAction.COPY)
+                    val crop = pendingCrop
+                    if (crop != null && !crop.isRecycled) {
+                        val cropCopy = runCatching { crop.copy(crop.config, false) }.getOrNull()
+                        if (cropCopy != null) {
+                            onOcrToClipboard(cropCopy)
+                        }
                     }
+                    cancel()
                 }
-                cancel()
-            }
-        )
+            )
+        }
 
         val settings = runCatching { com.gotcha.data.SettingsRepository(appContext).load() }.getOrNull()
         val preferredLang = settings?.preferredLanguage ?: "English"
