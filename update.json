@@ -1,7 +1,7 @@
 {
-  "versionCode": 13,
-  "versionName": "2.1.1",
-  "downloadUrl": "https://github.com/samosa-ai-com/Gotcha/releases/download/v2.1.1/Gotcha.apk",
-  "releaseNotes": "### Changed\n- **The F-Droid build has the same version name as the GitHub build.** It no\n  longer ends in `+fd`, so F-Droid can fetch the matching signed APK from the\n  GitHub release and ship that. Settings shows the same version for both builds.",
-  "sha256": "37fe7ddd02d145ed9ac1e54ac0df4e95385f339f8e84754ff60c57a2b6bc8eb8"
+  "versionCode": 14,
+  "versionName": "2.1.2",
+  "downloadUrl": "https://github.com/samosa-ai-com/Gotcha/releases/download/v2.1.2/Gotcha.apk",
+  "releaseNotes": "### Changed\n- **Settings › About shows \"F-Droid\" in the F-Droid build**, next to the\n  version and build number, so the two builds can be told apart at a glance.\n  Usage data from the F-Droid build also reports its version with `+fd`.\n\n### Fixed\n- **Image generation works when no image model is chosen.** The default was a\n  model the server does not offer, so drawing an image failed with an access\n  error (HTTP 403). It now uses `samosa-image`.",
+  "sha256": "061d7a069e7247e7016bcde4e94456cb2ad750a29ac7789dbd01fa730708a605"
 }
