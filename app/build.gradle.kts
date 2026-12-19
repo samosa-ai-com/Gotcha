@@ -194,6 +194,13 @@ android {
         )
     }
 
+    // No "Dependency metadata" block in the APK signature: it is Google's encrypted
+    // dependency list, readable only by Google Play, and F-Droid rejects APKs that carry it.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
     signingConfigs {
         // Only wired up when release signing keys are provided in local.properties.
         if (keystoreProps.containsKey("RELEASE_STORE_FILE")) {
