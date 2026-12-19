@@ -53,8 +53,8 @@ android {
         applicationId = "com.gotcha"
         minSdk = 30
         targetSdk = 34
-        versionCode = 13
-        versionName = "2.1.1"
+        versionCode = 14
+        versionName = "2.1.2"
 
         // "github" or "fdroid": what code branches on (see `fdroid` above).
         buildConfigField("String", "CHANNEL", "\"$channel\"")
@@ -213,6 +213,10 @@ android {
             // SKIP_TIER_CHECK defaults true — which would hand the shell to every free account.
             buildConfigField("boolean", "SKIP_TIER_CHECK", "false")
             isMinifyEnabled = false
+            // Leave META-INF/version-control-info.textproto out. AGP writes the git commit
+            // there only when it finds a usable checkout, so the file differed between our
+            // release CI and F-Droid's clean clone and broke the reproducible-build check.
+            vcsInfo.include = false
             // Use the release signing config when one was configured above. A keyless
             // checkout may only fall back to the debug key when explicitly opted in via
             // ALLOW_DEBUG_SIGNED_RELEASE=true (env or local.properties) — never silently,

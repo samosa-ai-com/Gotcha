@@ -10,4 +10,14 @@ object Channel {
 
     /** True in the F-Droid build: no self-updater, no Gotcha Shell, no Google libraries. */
     val isFdroid: Boolean get() = BuildConfig.CHANNEL == FDROID
+
+    /**
+     * The version Gotcha reports about itself in usage data: the version name, plus `+fd` in the
+     * F-Droid build. Both builds have the same Android version name (F-Droid finds our signed APK
+     * by it), so this suffix is what tells them apart on every usage-data row.
+     */
+    fun reportedVersion(
+        versionName: String = BuildConfig.VERSION_NAME,
+        channel: String = BuildConfig.CHANNEL
+    ): String = if (channel == FDROID) "$versionName+fd" else versionName
 }

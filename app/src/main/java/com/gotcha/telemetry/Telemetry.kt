@@ -604,7 +604,7 @@ object Telemetry {
     private const val TABLET_MIN_WIDTH_DP = 600
 
     private fun appInfo(context: Context) = AppInfo(
-        version = BuildConfig.VERSION_NAME,
+        version = com.gotcha.Channel.reportedVersion(),
         code = BuildConfig.VERSION_CODE,
         build = BuildConfig.BUILD_TYPE,
         sdk = Build.VERSION.SDK_INT,

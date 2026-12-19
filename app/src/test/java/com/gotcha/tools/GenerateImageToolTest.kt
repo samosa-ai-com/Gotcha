@@ -98,7 +98,7 @@ class GenerateImageToolTest {
         // The upstream provider model must never be named by the app: users see
         // the virtual model only.
         assertEquals(Settings.DEFAULT_IMAGE_MODEL, model)
-        assertEquals("samosa-image-small", model)
+        assertEquals("samosa-image", model)
         // Interior spacing is the user's, not ours to tidy.
         assertEquals("a red bicycle  at dusk", prompt)
         assertEquals("1536x1024", size)
