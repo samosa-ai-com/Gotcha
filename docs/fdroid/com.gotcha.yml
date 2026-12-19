@@ -38,7 +38,12 @@ Builds:
     # APK, or BuildConfig differs and the build does not reproduce. None of them
     # is a secret: all four can already be read from the released APK, and the
     # telemetry key only registers an install (samosa-telemetry docs/decisions.md).
+    # The two sed lines drop dependency lines that -Pfdroid already leaves out, so
+    # F-Droid's source scanner (which reads the text, not the build) passes.
     prebuild:
+      - sed -i -e '/foojay-resolver/d' ../settings.gradle.kts
+      - sed -i -e '/play-services/d' -e '/com.google.android.libraries/d' -e '/com.google.mlkit/d'
+        build.gradle.kts
       - echo "SAMOSA_API_URL=<SAMOSA_API_URL>" >> ../local.properties
       - echo "SAMOSA_SKILL_HOST=<SAMOSA_SKILL_HOST>" >> ../local.properties
       - echo "TELEMETRY_URL=<TELEMETRY_URL>" >> ../local.properties
@@ -46,21 +51,23 @@ Builds:
 
 AllowedAPKSigningKeys: 995ce4ebded0512b93bb558aa89ad0ee37e2220adbc82c8d1a1b26762482063b
 
-# Tags are v<versionName>, and the F-Droid build has the same versionName as the
-# GitHub one, so %v gives both the tag and the Binaries URL above.
-AutoUpdateMode: Version v%v
+# Tags are v<versionName>: UpdateCheckMode finds them, and the F-Droid build has the
+# same versionName as the GitHub one, so %v in Binaries gives the right release URL.
+AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9.]+$
 CurrentVersion: <VERSION>
 CurrentVersionCode: <VERSIONCODE>
 
 # Notes for whoever submits this:
-# - <VERSION>/<VERSIONCODE>: the first release built without the "+fd" suffix
-#   (2.1.0 still has it, so its Binaries URL would point at a tag that does not exist).
+# - <VERSION>/<VERSIONCODE>: the first release built with vcsInfo.include = false (see
+#   below). 2.1.0 also had a "+fd" versionName, so its Binaries URL points nowhere.
 # - The four prebuild values must match the secrets release.yml's "Build and publish
 #   the F-Droid reference APK" step used. They can be read back from that APK's BuildConfig.
 #   SAMOSA_DASHBOARD_URL is not set there, so the build default applies on both sides.
 #   Feedback and influencer forms stay blank.
-# - Reproducibility was checked for 2.1.0 on a second machine: our signature copied onto
-#   a clean unsigned -Pfdroid build verifies (apksigcopier).
+# - Build from a fresh clone (as F-Droid does), not a git worktree: the release build
+#   leaves out META-INF/version-control-info.textproto (vcsInfo.include = false), which
+#   2.1.1 and earlier still had, and which differs by checkout. Our signature copied onto a
+#   clean unsigned -Pfdroid build must verify (apksigcopier + apksigner).
 # - Expect review questions on: usage data on by default (Tracking), Samosa AI (NonFreeNet).
 # - Remove this comment block before submitting.
