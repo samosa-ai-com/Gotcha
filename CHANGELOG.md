@@ -3,6 +3,10 @@
 All notable changes to Gotcha are documented here.
 
 ## [Unreleased]
+### Changed
+- **Settings › About shows "F-Droid" in the F-Droid build**, next to the
+  version and build number, so the two builds can be told apart at a glance.
+  Usage data from the F-Droid build also reports its version with `+fd`.
 
 ## [2.1.1]
 ### Changed
