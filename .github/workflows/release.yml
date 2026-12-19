@@ -473,8 +473,8 @@ jobs:
           fi
           BADGING=$("$AAPT2" dump badging "$APK")
           VERSION="${TAG#v}"
-          if ! printf '%s\n' "$BADGING" | grep -cF "versionName='$VERSION+fd'" >/dev/null; then
-            echo "::error::F-Droid APK's versionName is not $VERSION+fd"
+          if ! printf '%s\n' "$BADGING" | grep -cF "versionName='$VERSION'" >/dev/null; then
+            echo "::error::F-Droid APK's versionName is not $VERSION"
             exit 1
           fi
           PERMISSIONS=$("$AAPT2" dump permissions "$APK")
