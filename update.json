@@ -1,7 +1,7 @@
 {
-  "versionCode": 12,
-  "versionName": "2.1.0",
-  "downloadUrl": "https://github.com/samosa-ai-com/Gotcha/releases/download/v2.1.0/Gotcha.apk",
-  "releaseNotes": "### Added\n- **Image generation in chat.** In Operator mode the assistant can draw what\n  you ask for. The picture appears in the conversation and is saved in the\n  chat's folder, and Save and Share hand over the original file at full\n  quality. It uses credits, so it is not available in Monitor mode, and the\n  image model shown in Settings is the one that is actually used.\n- **An F-Droid build.** `./gradlew assembleRelease -Pfdroid` builds Gotcha with\n  only free software: QR codes are read with ZXing instead of ML Kit, sign-in\n  goes through the Samosa website, and the wake word, Lens text copying, the\n  self-updater and Gotcha Shell are left out. Its version name ends in `+fd`.\n  A server notification can now say which build it is for, and usage data\n  says which build sent it. The GitHub build is unchanged.\n\n### Changed\n- **Gotcha Shell 0.3.0 needs no separate runtime download.** Gotcha Shell 0.3.0\n  and later carry the Linux runtime in their own app. Gotcha recognises them,\n  no longer fetches the runtime for them, and hides the \"Linux runtime\" row in\n  Settings. Older Gotcha Shell versions work as before.\n- **A task that needs special access carries on once you grant it.** When a\n  tool needs access such as All files access, display over other apps or\n  Do Not Disturb, Gotcha opens the setting and waits instead of failing at\n  once. It continues as soon as you grant it, and stops if you come back\n  without granting it.",
-  "sha256": "d9225a19eff63d90aac604df7c1aa0216ede08d80145dfd1bfb563b3a41da1fa"
+  "versionCode": 13,
+  "versionName": "2.1.1",
+  "downloadUrl": "https://github.com/samosa-ai-com/Gotcha/releases/download/v2.1.1/Gotcha.apk",
+  "releaseNotes": "### Changed\n- **The F-Droid build has the same version name as the GitHub build.** It no\n  longer ends in `+fd`, so F-Droid can fetch the matching signed APK from the\n  GitHub release and ship that. Settings shows the same version for both builds.",
+  "sha256": "37fe7ddd02d145ed9ac1e54ac0df4e95385f339f8e84754ff60c57a2b6bc8eb8"
 }
