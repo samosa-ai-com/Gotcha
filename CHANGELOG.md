@@ -3,6 +3,8 @@
 All notable changes to Gotcha are documented here.
 
 ## [Unreleased]
+
+## [2.1.1]
 ### Changed
 - **The F-Droid build has the same version name as the GitHub build.** It no
   longer ends in `+fd`, so F-Droid can fetch the matching signed APK from the
