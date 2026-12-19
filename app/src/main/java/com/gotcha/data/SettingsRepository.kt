@@ -150,7 +150,7 @@ data class Settings(
     /**
      * Gateway model the `generate_image` tool calls, chosen in AI config.
      * Empty means [DEFAULT_IMAGE_MODEL]. Stored as the real model id (e.g.
-     * `samosa-image-small`) so the label cannot drift from what is callable.
+     * `samosa-image`) so the label cannot drift from what is callable.
      */
     val imageModel: String = "",
     val navigatorModel: String = "", // empty = same as main model
@@ -498,10 +498,10 @@ data class Settings(
          * `/v1/models` (categorised `image`), so the label cannot drift from
          * what is callable.
          *
-         * "Small" is the fast, everyday tier. A larger paid tier
+         * This is the fast, everyday tier. A larger paid tier
          * (`samosa-image-medium`) is planned for Pro and is not wired yet.
          */
-        const val DEFAULT_IMAGE_MODEL = "samosa-image-small"
+        const val DEFAULT_IMAGE_MODEL = "samosa-image"
 
         /** [model], or [DEFAULT_IMAGE_MODEL] when none is chosen; see [effectiveImageModel]. */
         fun imageModelOrDefault(model: String): String = model.ifBlank { DEFAULT_IMAGE_MODEL }

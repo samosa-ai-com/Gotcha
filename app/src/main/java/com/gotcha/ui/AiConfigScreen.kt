@@ -448,7 +448,7 @@ fun AiConfigScreen(
         }
         // Image model, directly under the main model: it is the same kind of
         // choice and belongs beside it, not folded into Advanced. The value is
-        // the real gateway model id (e.g. samosa-image-small) taken from the
+        // the real gateway model id (e.g. samosa-image) taken from the
         // server's own list, so the label never drifts from what is callable.
         ImageModelField(
             options = availableImageModels,
@@ -702,7 +702,7 @@ fun AiConfigScreen(
  * The image model, shown under the main model.
  *
  * Options come from the server's own list filtered to image models, so the
- * label is the real callable id (`samosa-image-small`) rather than a display
+ * label is the real callable id (`samosa-image`) rather than a display
  * name the app invents. A model the plan does not allow stays in the list,
  * dimmed, and opens the upsell instead of being chosen — the same rule the chat
  * models follow.
