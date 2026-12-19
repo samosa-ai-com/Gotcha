@@ -3,6 +3,11 @@
 All notable changes to Gotcha are documented here.
 
 ## [Unreleased]
+### Changed
+- **Release APKs no longer carry Google's dependency metadata.** Android's
+  build tools added an encrypted list of the app's libraries to the APK
+  signature, readable only by Google Play. F-Droid does not accept APKs with
+  it, so it is now left out of both builds. Nothing else changes.
 
 ## [2.1.2]
 ### Changed

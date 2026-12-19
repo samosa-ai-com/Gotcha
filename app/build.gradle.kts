@@ -53,8 +53,8 @@ android {
         applicationId = "com.gotcha"
         minSdk = 30
         targetSdk = 34
-        versionCode = 14
-        versionName = "2.1.2"
+        versionCode = 15
+        versionName = "2.1.3"
 
         // "github" or "fdroid": what code branches on (see `fdroid` above).
         buildConfigField("String", "CHANNEL", "\"$channel\"")
@@ -192,6 +192,13 @@ android {
             "INFLUENCER_ENTRY_EMAIL",
             "\"${samosaConfig("INFLUENCER_ENTRY_EMAIL", "")}\""
         )
+    }
+
+    // No "Dependency metadata" block in the APK signature: it is Google's encrypted
+    // dependency list, readable only by Google Play, and F-Droid rejects APKs that carry it.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
 
     signingConfigs {
