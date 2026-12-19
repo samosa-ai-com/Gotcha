@@ -8,6 +8,9 @@ All notable changes to Gotcha are documented here.
   build tools added an encrypted list of the app's libraries to the APK
   signature, readable only by Google Play. F-Droid does not accept APKs with
   it, so it is now left out of both builds. Nothing else changes.
+- **Smaller release APKs.** Release builds now run R8, which removes unused
+  library code: the F-Droid APK drops from 77 MB to 21 MB. Class and method
+  names are kept, so crash reports stay readable.
 
 ## [2.1.2]
 ### Changed
