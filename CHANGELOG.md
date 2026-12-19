@@ -8,6 +8,11 @@ All notable changes to Gotcha are documented here.
   version and build number, so the two builds can be told apart at a glance.
   Usage data from the F-Droid build also reports its version with `+fd`.
 
+### Fixed
+- **Image generation works when no image model is chosen.** The default was a
+  model the server does not offer, so drawing an image failed with an access
+  error (HTTP 403). It now uses `samosa-image`.
+
 ## [2.1.1]
 ### Changed
 - **The F-Droid build has the same version name as the GitHub build.** It no
