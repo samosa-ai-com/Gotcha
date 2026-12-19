@@ -32,6 +32,7 @@ class LinuxShellOfferTest {
     @Before
     fun setUp() {
         FakeAndroidKeyStore.setUp()
+        ShellEntitlement.resetRefreshLockForTest()
     }
 
     private suspend fun rememberTier(id: String) {

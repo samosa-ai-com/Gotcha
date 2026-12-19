@@ -46,6 +46,7 @@ class ShellEntitlementTest {
     @Before
     fun setUp() {
         ShellEntitlement.onSignedIn(context)
+        ShellEntitlement.resetRefreshLockForTest()
     }
 
     @Test

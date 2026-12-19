@@ -36,9 +36,11 @@ fun samosaConfig(name: String, placeholder: String): String =
 
 /**
  * `-Pfdroid` builds the F-Droid version (docs/FDROID.md): the sources under src/fdroid replace
- * those under src/github, the non-free and self-updating parts are left out, and the version
- * name gets `+fd`. Without the switch the build is the GitHub one, unchanged, at the same path.
- * Code tells the two apart by BuildConfig.CHANNEL, never by the version name.
+ * those under src/github, and the non-free and self-updating parts are left out. Without the
+ * switch the build is the GitHub one, unchanged, at the same path. Both builds have the same
+ * version name and code: F-Droid fetches our signed reference APK from the release tagged
+ * v<versionName>, so the name must match the tag. Code tells the two apart by
+ * BuildConfig.CHANNEL.
  */
 val fdroid = providers.gradleProperty("fdroid").map { it.trim().lowercase() != "false" }.getOrElse(false)
 val channel = if (fdroid) "fdroid" else "github"
@@ -51,11 +53,8 @@ android {
         applicationId = "com.gotcha"
         minSdk = 30
         targetSdk = 34
-        versionCode = 12
-        versionName = "2.1.0"
-        // Kept apart from versionName, which release.yml and F-Droid's update checker read as
-        // a plain literal. A `+`, not `_`: the notification filter ignores what follows a `+`.
-        if (fdroid) versionNameSuffix = "+fd"
+        versionCode = 13
+        versionName = "2.1.1"
 
         // "github" or "fdroid": what code branches on (see `fdroid` above).
         buildConfigField("String", "CHANNEL", "\"$channel\"")

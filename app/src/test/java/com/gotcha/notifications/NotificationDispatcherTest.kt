@@ -121,9 +121,9 @@ class NotificationDispatcherTest {
     }
 
     @Test
-    fun `an F-Droid version name still passes its own min_app_version`() {
-        // The F-Droid version name carries a +fd suffix; compareSemver ignores
-        // everything after +, so 2.1.0+fd counts as 2.1.0.
+    fun `a version name with build metadata still passes its own min_app_version`() {
+        // F-Droid builds of 2.1.0 were named 2.1.0+fd; compareSemver ignores
+        // everything after +, so such a name counts as 2.1.0.
         assertTrue(
             dispatcher(versionName = "2.1.0+fd").shouldDeliver(
                 msg("m1", minAppVersion = "2.1.0"),
