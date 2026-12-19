@@ -453,6 +453,7 @@
     <string name="about_link_pricing">Tarifs</string>
     <string name="about_link_blog">Blog</string>
     <string name="about_version">Gotcha v%1$s (build %2$d)</string>
+    <string name="about_version_fdroid">Gotcha v%1$s (F-Droid, build %2$d)</string>
     <string name="about_up_to_date">Gotcha est à jour (v%1$s).</string>
     <string name="about_update_available">Nouvelle mise à jour disponible : v%1$s</string>
     <string name="about_download_failed">Échec du téléchargement</string>

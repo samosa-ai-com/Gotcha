@@ -453,6 +453,7 @@
     <string name="about_link_pricing">कीमतें</string>
     <string name="about_link_blog">ब्लॉग</string>
     <string name="about_version">Gotcha v%1$s (बिल्ड %2$d)</string>
+    <string name="about_version_fdroid">Gotcha v%1$s (F-Droid, बिल्ड %2$d)</string>
     <string name="about_up_to_date">Gotcha अप-टू-डेट है (v%1$s)।</string>
     <string name="about_update_available">नया अपडेट उपलब्ध: v%1$s</string>
     <string name="about_download_failed">डाउनलोड विफल</string>

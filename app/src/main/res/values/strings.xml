@@ -658,6 +658,7 @@
     <string name="about_link_github" translatable="false">GitHub</string>
     <string name="about_link_email" translatable="false">Email contact@samosa-ai.com</string>
     <string name="about_version">Gotcha v%1$s (build %2$d)</string>
+    <string name="about_version_fdroid">Gotcha v%1$s (F-Droid, build %2$d)</string>
     <string name="about_up_to_date">Gotcha is up to date (v%1$s).</string>
     <string name="about_update_available">New update available: v%1$s</string>
     <string name="about_download_failed">Download failed</string>
