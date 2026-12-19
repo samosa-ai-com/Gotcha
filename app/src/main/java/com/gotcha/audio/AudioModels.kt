@@ -154,7 +154,7 @@ data class AudioModel(
         private fun classifyByName(id: String): ModelCategory {
             val lower = id.lowercase()
             return when {
-                // Checked before the audio hints: "samosa-image-small" must never
+                // Checked before the audio hints: "samosa-image" must never
                 // be mistaken for a chat model, and an image id rarely contains
                 // an audio word.
                 lower.contains("image") -> ModelCategory.IMAGE

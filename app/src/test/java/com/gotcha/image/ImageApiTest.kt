@@ -34,7 +34,7 @@ class ImageApiTest {
         val api = ImageApi(server.url("/v1").toString(), "token", onUnauthorized = { signOuts++ })
 
         val error = assertThrows(ImageApi.ImageApiException::class.java) {
-            api.generate("samosa-image-small", "a bicycle", "1024x1024")
+            api.generate("samosa-image", "a bicycle", "1024x1024")
         }
 
         // SamosaAuthInterceptor reports the 401; the error mapping must not report it again.
