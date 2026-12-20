@@ -1,7 +1,7 @@
 {
-  "versionCode": 15,
-  "versionName": "2.1.3",
-  "downloadUrl": "https://github.com/samosa-ai-com/Gotcha/releases/download/v2.1.3/Gotcha.apk",
-  "releaseNotes": "### Changed\n- **Release APKs no longer carry Google's dependency metadata.** Android's\n  build tools added an encrypted list of the app's libraries to the APK\n  signature, readable only by Google Play. F-Droid does not accept APKs with\n  it, so it is now left out of both builds. Nothing else changes.",
-  "sha256": "56ee0738e0ee254adc30b23f6d4107470cc977c0539602872617dc42dad4374d"
+  "versionCode": 16,
+  "versionName": "2.1.4",
+  "downloadUrl": "https://github.com/samosa-ai-com/Gotcha/releases/download/v2.1.4/Gotcha.apk",
+  "releaseNotes": "### Changed\n- **Smaller release APKs.** Release builds now run R8, which removes unused\n  library code: the F-Droid APK drops from 77 MB to 21 MB. Class and method\n  names are kept, so crash reports stay readable.",
+  "sha256": "8ad56d3cdb1958c62387876ceda404d94550ff9b70e1aee2d1f8eae83cc4ed3c"
 }
