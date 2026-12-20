@@ -53,8 +53,8 @@ android {
         applicationId = "com.gotcha"
         minSdk = 30
         targetSdk = 34
-        versionCode = 15
-        versionName = "2.1.3"
+        versionCode = 16
+        versionName = "2.1.4"
 
         // "github" or "fdroid": what code branches on (see `fdroid` above).
         buildConfigField("String", "CHANNEL", "\"$channel\"")
@@ -219,7 +219,7 @@ android {
             // release built without SAMOSA_API_URL resolves to the placeholder backend, where
             // SKIP_TIER_CHECK defaults true — which would hand the shell to every free account.
             buildConfigField("boolean", "SKIP_TIER_CHECK", "false")
-            isMinifyEnabled = false
+            isMinifyEnabled = true
             // Leave META-INF/version-control-info.textproto out. AGP writes the git commit
             // there only when it finds a usable checkout, so the file differed between our
             // release CI and F-Droid's clean clone and broke the reproducible-build check.
@@ -570,8 +570,8 @@ dependencies {
     // (bank statements and payslips are routinely locked). The exclusion cannot simply
     // come back: pdfbox registers BouncyCastleProvider for EVERY encrypted PDF, even
     // 40-bit RC4, so without it any password file fails with NoClassDefFoundError
-    // (PdfEncryptionTest covers this). Costs ~5.6 MB of dex, which ships uncompressed
-    // while isMinifyEnabled is false — enabling R8 would strip most of it.
+    // (PdfEncryptionTest covers this). R8 strips most of its ~5.6 MB of dex; the
+    // provider classes it creates by name are kept in proguard-rules.pro.
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
     // Media3 Transformer: on-device audio/video editing (MediaEditTool). Wraps

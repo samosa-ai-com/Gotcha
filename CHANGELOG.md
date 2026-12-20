@@ -3,6 +3,10 @@
 All notable changes to Gotcha are documented here.
 
 ## [Unreleased]
+### Changed
+- **Smaller release APKs.** Release builds now run R8, which removes unused
+  library code: the F-Droid APK drops from 77 MB to 21 MB. Class and method
+  names are kept, so crash reports stay readable.
 
 ## [2.1.3]
 ### Changed
