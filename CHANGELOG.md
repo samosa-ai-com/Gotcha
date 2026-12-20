@@ -3,6 +3,8 @@
 All notable changes to Gotcha are documented here.
 
 ## [Unreleased]
+
+## [2.1.3]
 ### Changed
 - **Release APKs no longer carry Google's dependency metadata.** Android's
   build tools added an encrypted list of the app's libraries to the APK
