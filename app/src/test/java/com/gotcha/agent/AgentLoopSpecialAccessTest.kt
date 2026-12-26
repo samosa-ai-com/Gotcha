@@ -12,6 +12,10 @@ import com.gotcha.testsupport.ShadowExternalStorageManager
 import com.gotcha.tools.AgentMode
 import com.gotcha.tools.FileResolver
 import com.gotcha.tools.ToolResult
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -95,7 +99,7 @@ class AgentLoopSpecialAccessTest {
     }
 
     @Test
-    fun `a tool needing all-files access blocks on the grant and then runs once`() = runTest {
+    fun `a tool needing all-files access waits for the grant without replaying the action`() = runTest {
         // Write OUTSIDE the app sandbox, as the real chat folder is: that is the
         // case that needs "All files access". A filesDir path needs no grant, so
         // it would never exercise the gate at all.
@@ -103,7 +107,7 @@ class AgentLoopSpecialAccessTest {
         val target = File(Environment.getExternalStorageDirectory(), "Gotcha/after-grant.txt")
         target.delete()
         enqueueToolCall("write_file", """{"path":"${target.absolutePath}","content":"granted"}""")
-        enqueueTextReply("Written.")
+        enqueueTextReply("Written.") // A second model turn would allow the action to be replayed.
         FileResolver.WORKING_DIR_BASE = Environment.getExternalStorageDirectory().absolutePath
 
         // The user flips the switch WHILE the tool is blocked: the grant must
@@ -121,8 +125,11 @@ class AgentLoopSpecialAccessTest {
             listOf(ToolResult.ALL_FILES_ACCESS),
             events.specialAccessAsks
         )
-        assertTrue("the tool did not run after the grant", target.isFile)
-        assertEquals("granted", target.readText())
+        assertEquals(listOf(ToolResult.ALL_FILES_ACCESS), events.permissionRequests)
+        assertEquals(1, server.requestCount)
+        assertFalse("the blocked write must not be replayed after a grant", target.exists())
+        assertTrue(events.assistantReplies.last().contains("now granted"))
+        assertTrue(events.assistantReplies.last().contains("Ask again"))
         target.delete()
     }
 
@@ -132,6 +139,9 @@ class AgentLoopSpecialAccessTest {
         val target = File(Environment.getExternalStorageDirectory(), "Gotcha/never-written.txt")
         target.delete()
         enqueueToolCall("write_file", """{"path":"${target.absolutePath}","content":"x"}""")
+        repeat(3) {
+            enqueueToolCall("write_file", """{"path":"${target.absolutePath}","content":"x"}""")
+        }
         enqueueTextReply("I still cannot write there.")
         FileResolver.WORKING_DIR_BASE = Environment.getExternalStorageDirectory().absolutePath
         events.specialAccessAnswer = { false }
@@ -140,6 +150,56 @@ class AgentLoopSpecialAccessTest {
 
         assertEquals(listOf(ToolResult.ALL_FILES_ACCESS), events.specialAccessAsks)
         assertFalse("nothing may be written without the grant", target.exists())
+        assertEquals(listOf(ToolResult.ALL_FILES_ACCESS), events.permissionRequests)
+        assertEquals(1, server.requestCount)
+        assertTrue(events.assistantReplies.last().contains("was not granted"))
+    }
+
+    @Test
+    fun `a special access denial skips sibling actions and records their results`() = runTest {
+        ShadowExternalStorageManager.granted = false
+        val external = File(Environment.getExternalStorageDirectory(), "Gotcha/requested.txt")
+        external.parentFile?.mkdirs()
+        external.writeText("test fixture")
+        val sibling = File(workDir, "must-not-run.txt")
+        server.enqueue(MockResponse().setBody(
+            """{"choices":[{"message":{"role":"assistant","tool_calls":[
+                {"id":"read","type":"function","function":{"name":"read_file","arguments":
+                  ${("""{"path":"${external.absolutePath}"}""").toJsonStringLiteral()}}},
+                {"id":"write","type":"function","function":{"name":"write_file","arguments":
+                  ${("""{"path":"${sibling.absolutePath}","content":"x"}""").toJsonStringLiteral()}}}
+            ]}}]}"""
+        ))
+
+        engine.run(AgentMode.OPERATOR)
+
+        assertEquals(1, server.requestCount)
+        assertEquals(listOf(ToolResult.ALL_FILES_ACCESS), events.permissionRequests)
+        assertFalse(sibling.exists())
+        assertTrue(engine.history.single { it.toolCallId == "write" }.textContent.contains("Skipped"))
+        external.delete()
+    }
+
+    @Test
+    fun `cancelling the special access wait does not replay and closes tool history`() = runTest {
+        ShadowExternalStorageManager.granted = false
+        val target = File(Environment.getExternalStorageDirectory(), "Gotcha/cancelled-write.txt")
+        enqueueToolCall("write_file", """{"path":"${target.absolutePath}","content":"x"}""")
+        val waiting = CompletableDeferred<Unit>()
+        events.specialAccessWait = {
+            waiting.complete(Unit)
+            awaitCancellation()
+        }
+
+        val run = launch { engine.run(AgentMode.OPERATOR) }
+        waiting.await()
+        run.cancelAndJoin()
+
+        assertEquals(1, server.requestCount)
+        assertEquals(listOf(ToolResult.ALL_FILES_ACCESS), events.permissionRequests)
+        assertFalse(target.exists())
+        assertTrue(events.assistantReplies.isEmpty())
+        assertTrue(engine.history.last { it.role == "tool" }.textContent.contains("Cancelled"))
     }
 
     // ---- scripting helpers (same shape as AgentLoopTest) ----

@@ -133,6 +133,8 @@ class AgentEngine(
     private var screenObservation: ScreenPerception.Observation? = null
     private var presentedScreenObservation: ScreenPerception.Observation? = null
     private var screenGeneration = 0L
+    private val requestedSpecialAccess = mutableSetOf<String>()
+    private var specialAccessStop: String? = null
     internal var navigationStartedThisRun = false
         private set
 
@@ -288,8 +290,9 @@ class AgentEngine(
                     onPermission = { marker ->
                         if (!callMode) returnToGotcha()
                         if (marker.startsWith("special:")) {
-                            events.onPermissionRequest(marker)
-                            events.awaitSpecialAccessGrant(marker)
+                            requestSpecialAccessOnce(marker).also { granted ->
+                                if (!granted) specialAccessStop = specialAccessOutcome(marker, granted)
+                            }
                         } else {
                             events.awaitPermissionGrant(marker)
                         }
@@ -300,6 +303,9 @@ class AgentEngine(
                     session.run()
                 } finally {
                     events.onSubAgentUpdate(null, null)
+                }
+                specialAccessStop?.let { stop ->
+                    specialAccessStop = "${output.finalAnswer}\n$stop"
                 }
                 val stepsEncoded = output.steps.joinToString("\n")
                 if (!callMode && !output.keepScreenVisible && (!leaveOnScreen || !output.success)) returnToGotcha()
@@ -622,6 +628,8 @@ class AgentEngine(
      */
     suspend fun run(agent: AgentMode) {
         navigationStartedThisRun = false
+        requestedSpecialAccess.clear()
+        specialAccessStop = null
         screenObservation = null
         foregroundControl.reset()
         toolExecutor.shellOutputGuard.reset()
@@ -909,6 +917,7 @@ class AgentEngine(
                             "${call.function.name}: ${result.message}"
                         )
                     }
+                    if (specialAccessStop != null) break
                     // Automatic screenshot injection: when read_screen succeeds,
                     // capture a compressed JPEG screenshot + UI hierarchy + coordinate
                     // contract and inject them as a vision user message so the LLM
@@ -932,6 +941,24 @@ class AgentEngine(
                 // and the provider does not 400 every later turn.
                 sanitizeOrphanedToolCalls(orphanAssistantIdx, orphanExpectedCalls)
                 throw e
+            }
+
+            specialAccessStop?.let { reply ->
+                // Siblings were planned before the permission outcome. Close their
+                // history slots without running them or asking the model to retry.
+                val answered = history.drop(orphanAssistantIdx + 1).mapNotNull { it.toolCallId }.toSet()
+                orphanExpectedCalls.filterNot { it.id in answered }.forEach { skipped ->
+                    history += ChatMessage(
+                        "tool", JsonPrimitive("Skipped because the run stopped for special access."),
+                        toolCallId = skipped.id
+                    )
+                }
+                history += ChatMessage("assistant", JsonPrimitive(reply))
+                events.onUi(MessageKind.ERROR, reply)
+                events.onAssistantReply(reply)
+                emitRunSummary(reply, succeeded = false, end = com.gotcha.telemetry.RunEnd.STUCK)
+                saveCurrentSession(generateTitle = false)
+                return
             }
 
             // finish_task: the model's explicit "done" signal. Without it the only
@@ -1572,26 +1599,7 @@ class AgentEngine(
         )
     }
 
-    /**
-     * Handles a tool result that failed for want of a permission, at the moment
-     * the tool reached for it (issue #79 — permissions used to be demanded in a
-     * burst at first launch, before the user had asked for anything).
-     *
-     * Both kinds end with one retry when the grant lands, so it does not come a
-     * beat too late, after the model has already been told the call failed. A
-     * special access ("special:*") lives on a Settings screen the host deep-links
-     * to: the marker is emitted and the host waits for the grant itself, or for
-     * the user to come back without it. A runtime permission can be granted then
-     * and there, so the host is asked to explain and request it.
-     *
-     * Anything other than a grant (declined, no Activity to ask from, a host
-     * that cannot ask at all) returns [result] untouched.
-     *
-     * `task` and `navigate_app` are not retried: each is a whole run of steps,
-     * and replaying one repeats whatever it already did (a message typed, a
-     * button pressed). The model is told the grant landed and decides whether
-     * to call it again (issue #133).
-     */
+    /** Runtime grants may retry a leaf call. Special access always ends the blocked run. */
     private suspend fun resolveMissingPermission(
         call: ToolCall,
         agent: AgentMode,
@@ -1609,23 +1617,28 @@ class AgentEngine(
         return resolvePermission(result) { executeCall(call, agent) }
     }
 
-    /**
-     * The ask behind [resolveMissingPermission], shared with the sub-agent and
-     * navigator sessions so a tool they run reaches the same prompt the main
-     * agent's tools do (issue #133). [retry] runs only after a runtime grant.
-     */
+    private suspend fun requestSpecialAccessOnce(marker: String): Boolean =
+        requestedSpecialAccess.add(marker) && events.requestSpecialAccess(marker)
+
+    private fun specialAccessOutcome(marker: String, granted: Boolean): String {
+        val label = marker.removePrefix("special:").replace('_', ' ').replaceFirstChar { it.uppercase() }
+        return if (granted) {
+            "$label is now granted. The blocked action was not run. Ask again to continue."
+        } else {
+            "$label was not granted. The blocked action was not run. Enable it in Settings, then ask again."
+        }
+    }
+
     private suspend fun resolvePermission(
         result: ToolResult,
         retry: suspend () -> ToolResult
     ): ToolResult {
         val permission = result.needsPermission ?: return result
         if (permission.startsWith("special:")) {
-            // Special access is granted on a system Settings screen, so there is
-            // no dialog callback. Open it, then block until the grant is actually
-            // in place (or the timeout) — returning to the app proves nothing,
-            // and the app is still in front when we get here.
-            events.onPermissionRequest(permission)
-            return if (events.awaitSpecialAccessGrant(permission)) retry() else result
+            val outcome = specialAccessOutcome(permission, requestSpecialAccessOnce(permission))
+            specialAccessStop = outcome
+            // Keep the marker for callers that must stop the remaining calls in a batch.
+            return result.copy(message = "${result.message}\n$outcome")
         }
         return if (events.awaitPermissionGrant(permission)) retry() else result
     }

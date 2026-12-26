@@ -719,7 +719,7 @@ class ChatRunner(private val app: Application) : AgentEvents {
                 // Belt-and-suspenders: an interrupt that slipped past the engine's
                 // own sanitize still gets repaired here before persisting.
                 engine.sanitizeLastOrphanedAssistant()
-                engine.saveCurrentSession()
+                engine.saveCurrentSession(generateTitle = !stopped)
                 // A chat deleted mid-run gets no notification or inbox entry.
                 val finished = if (engine.isDiscarded(runningId)) {
                     null
@@ -1032,6 +1032,13 @@ class ChatRunner(private val app: Application) : AgentEvents {
      * Returns whether the grant is in place.
      */
     override suspend fun awaitSpecialAccessGrant(marker: String): Boolean = specialAccessWait.await(marker)
+
+    override suspend fun requestSpecialAccess(marker: String): Boolean = try {
+        specialAccessWait.await(marker) { onPermissionRequest(marker) }
+    } finally {
+        // A cancelled or expired request must never launch Settings on a later onStart.
+        heldSpecialAccess.updateAndGet { pending -> pending?.takeUnless { it.first == marker } }
+    }
 
     /** Whether [marker] is granted right now; null when it can't be told. */
     override fun isSpecialAccessGranted(marker: String): Boolean? = SpecialAccessCheck.isGranted(app, marker)

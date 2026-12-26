@@ -181,6 +181,7 @@ class AppNavigatorSession(
         var pendingChange: ScreenPerception.Observation? = null
         var pendingPackage: String? = null
         var invalidReplies = 0
+        var correction: String? = null
         var unstableObservations = 0
         var unverifiedCompletions = 0
         var noProgress = 0
@@ -261,8 +262,20 @@ class AppNavigatorSession(
                 ScreenPerception.saveNavigationDebugFrame(appContext, screenshot)
             }
             val observation = ScreenPerception.buildObservationText(screenshot, screen)
-            val prompt = "Task: ${task.take(6000)}\nPrevious actions:\n" +
-                actionLog.takeLast(12).joinToString("\n") + "\n$feedback\n$observation"
+            val prompt = buildString {
+                appendLine("Task: ${task.take(6000)}")
+                appendLine("Previous actions:")
+                appendLine(actionLog.takeLast(12).joinToString("\n"))
+                appendLine(feedback)
+                correction?.let { reason ->
+                    appendLine("Correction: the previous navigator response was rejected. $reason")
+                    appendLine("Return exactly one tool call and no prose. Call one listed action OR " +
+                        "ask_final_answer with status, a nonblank answer, and observation_id=${screen.id}. " +
+                        "For status=success, include evidence_index for a labeled element on this screen. " +
+                        "Do not combine actions with completion.")
+                }
+                append(observation)
+            }
             val message = if (screenshot == null) ChatMessage("user", JsonPrimitive(prompt))
                 else com.gotcha.llm.visionUserMessage(prompt, screenshot.base64, screenshot.format)
             val response = try {
@@ -298,8 +311,8 @@ class AppNavigatorSession(
             }
             when (reply) {
                 is NavigatorReply.Invalid -> {
-                    feedback = reply.reason
-                    if (++invalidReplies >= MAX_INVALID) return stopped("Invalid navigator response: $feedback")
+                    correction = reply.reason
+                    if (++invalidReplies >= MAX_INVALID) return stopped("Invalid navigator response: ${reply.reason}")
                 }
                 is NavigatorReply.Completion -> {
                     if (reply.status != "success") return stopped(reply.answer, blocked = reply.status == "blocked")
@@ -318,6 +331,7 @@ class AppNavigatorSession(
                 }
                 is NavigatorReply.Action -> {
                     invalidReplies = 0
+                    correction = null
                     if (attempts.any { (action, observed) -> reply == action && screen.sameControls(observed) }) {
                         feedback = "That action was already attempted on this screen. Choose a different action."
                         if (++noProgress >= MAX_NO_PROGRESS) return stopped("Repeated action with no screen progress.")

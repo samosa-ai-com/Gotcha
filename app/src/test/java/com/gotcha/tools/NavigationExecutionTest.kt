@@ -143,6 +143,38 @@ class NavigationExecutionTest {
         assertEquals(4, server.requestCount)
     }
 
+    @Test fun `a prose reply is corrected and a valid evidence based completion succeeds`() = runTest {
+        enqueueContent("I can see Wi-Fi.")
+        enqueueCalls(complete(2))
+        val output = session().run()
+        assertTrue(output.finalAnswer, output.success)
+        val initial = server.takeRequest().body.readUtf8()
+        val retry = server.takeRequest().body.readUtf8()
+        assertFalse(initial.contains("Correction:"))
+        assertTrue(retry.contains("Correction: the previous navigator response was rejected"))
+        assertTrue(retry.contains("exactly one tool call and no prose"))
+        assertTrue(retry.contains("observation_id=2"))
+        assertTrue(retry.contains("evidence_index"))
+    }
+
+    @Test fun `repeated prose exhausts the contract budget with a clear error`() = runTest {
+        repeat(3) { enqueueContent("I can see Wi-Fi.") }
+        val output = session().run()
+        assertFalse(output.success)
+        assertTrue(output.finalAnswer.contains("Invalid navigator response: Return a single tool call without prose."))
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun `mixed action and completion are discarded before a corrected completion`() = runTest {
+        enqueueCalls("tap_index" to """{"index":1}""", complete(1))
+        enqueueCalls(complete(2))
+        val output = session().run() // The fixture fails if any action is dispatched.
+        assertTrue(output.finalAnswer, output.success)
+        assertTrue(output.steps.isEmpty())
+        server.takeRequest()
+        assertTrue(server.takeRequest().body.readUtf8().contains("Do not combine actions with completion."))
+    }
+
     @Test fun `failed read invalidates observation and blocks the previous index`() = runTest {
         var reads = 0
         enqueueCalls("tap_index" to """{"index":1}""")

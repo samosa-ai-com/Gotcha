@@ -59,16 +59,14 @@ interface AgentEvents {
     /** Special-access marker ("special:*") the host should surface/request. */
     fun onPermissionRequest(marker: String)
 
-    /**
-     * Blocks until the special-access [marker] is actually granted, or a timeout
-     * expires; returns whether it is granted.
-     *
-     * This must not resolve on "the user came back to the app": the agent
-     * reaches a permission request while the app is still in front, and the
-     * user's return says nothing about what they toggled. Only the grant itself
-     * answers the question.
-     */
+    /** Waits for a grant, a return without a grant, or a timeout. Only a verified grant returns true. */
     suspend fun awaitSpecialAccessGrant(marker: String): Boolean = false
+
+    /** Opens the system permission screen and awaits the user's decision. */
+    suspend fun requestSpecialAccess(marker: String): Boolean {
+        onPermissionRequest(marker)
+        return awaitSpecialAccessGrant(marker)
+    }
 
     /**
      * Whether the special-access [marker] is actually granted right now.

@@ -83,11 +83,12 @@ class RecordingAgentEvents : AgentEvents {
      * replaced answered instantly, and only an assertion on the ask shows that.
      */
     var specialAccessAnswer: (String) -> Boolean = { false }
+    var specialAccessWait: (suspend (String) -> Boolean)? = null
     val specialAccessAsks = mutableListOf<String>()
 
     override suspend fun awaitSpecialAccessGrant(marker: String): Boolean {
         specialAccessAsks += marker
-        return specialAccessAnswer(marker)
+        return specialAccessWait?.invoke(marker) ?: specialAccessAnswer(marker)
     }
 
     override fun isSpecialAccessGranted(marker: String): Boolean? = specialAccessAnswer(marker)
