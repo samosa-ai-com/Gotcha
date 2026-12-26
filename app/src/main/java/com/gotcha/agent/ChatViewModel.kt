@@ -332,6 +332,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
     /** The Android-recognizer session being listened to, if any (no audio to keep). */
     private var chatRecognizerRecording: VoiceRecording? = null
 
+    /**
+     * Partial text carried into the next recognizer session. The recognizer
+     * exposes no audio, so Try again is a re-record; what it already heard is
+     * passed along instead of dropped.
+     */
+    private var chatCarryPartial: String = ""
+
     /** Next UiMessage id for a chat shown while the engine is bound to another one. */
     private var nextId = 0L
 
@@ -385,6 +392,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
         // Voice state lives in the controller, not here: a failure raised while
         // the screen was gone still shows when it comes back. A listener, not a
         // collector, so closing this ViewModel doesn't leave a job behind.
+        // The controller outlives this screen, so its auth hook is bound to the
+        // app-scoped runner, never to viewModelScope.
+        voice.onUnauthorized = { runner.onSamosaUnauthorized() }
         voiceListener = voice.addListener(::applyVoiceState)
         initJob = viewModelScope.launch {
             runner.startup.join()
@@ -909,11 +919,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
         }
         sttEngine.configureAndroid(settings.androidSttService, settings.androidSttOnDeviceOnly)
         val language = settings.effectiveVoiceLanguage
+        val carriedPartial = chatCarryPartial
+        chatCarryPartial = ""
         val recording = voice.beginRecognizer(
             VoiceOrigin.CHAT,
             AudioProvider.ANDROID,
             ANDROID_RECOGNIZER_MODEL,
-            language.bcp47
+            language.bcp47,
+            partialTranscript = carriedPartial
         )
         chatRecognizerRecording = recording
         // A failure no retry fixes ends listening at once, with the reason.
@@ -953,7 +966,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
             provider = settings.sttProvider,
             model = settings.sttApiModel,
             language = chatSttLanguage(),
-            contentType = "audio/m4a"
+            contentType = "audio/m4a",
+            baseUrl = settings.effectiveSttBaseUrl
         ) ?: return // the controller already published the storage failure
         if (sttEngine.startRecording(capture.file)) {
             chatCapture = capture
@@ -1037,6 +1051,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
 
     private fun publishRecognizerFailure(recording: VoiceRecording?, failure: SttFailure) {
         _uiState.update { it.copy(isListening = false) }
+        // The session is over; leaving it here would let onCleared overwrite
+        // the real reason with "interrupted".
+        if (chatRecognizerRecording?.id == recording?.id) chatRecognizerRecording = null
         val partial = sttEngine.lastPartialTranscript
         if (recording != null) {
             voice.fail(recording, failure, partial)
@@ -1047,8 +1064,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
 
     /** Re-runs transcription on the same saved file. A recognizer session retries by listening again. */
     fun retryVoiceTranscription() {
-        val failure = _uiState.value.voiceFailure ?: voice.failure(VoiceOrigin.CHAT) ?: return
+        val failure = _uiState.value.voiceFailure ?: voice.state(VoiceOrigin.CHAT).failure ?: return
         if (!failure.canRetry || failure.requiresReRecord) {
+            // Re-record, keeping the text the recognizer already produced.
+            chatCarryPartial = failure.partialTranscript
             if (failure.recordingId.isNotBlank()) voice.cancel(failure.recordingId)
             startListening()
             return
@@ -1201,6 +1220,35 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
      * [runner]; only what needs this screen is let go.
      */
     override fun onCleared() {
+        // The screen is gone but the mic must not stay open. Settle whatever it
+        // was recording into the durable store: closing the screen is not
+        // Cancel, so the audio is kept and the failure card is waiting.
+        chatCapture?.let { capture ->
+            chatCapture = null
+            val stop = sttEngine.stopRecording()
+            if (stop.hasAudio) {
+                val recording = voice.markCaptured(capture, stop.durationMs)
+                voice.fail(
+                    recording,
+                    SttFailures.of(SttFailureType.INTERRUPTED, strings())
+                )
+            } else {
+                voice.fail(
+                    capture.recording,
+                    SttFailures.of(SttFailureType.AUDIO, strings(), stop.error?.message)
+                )
+            }
+        }
+        chatRecognizerRecording?.let { recording ->
+            chatRecognizerRecording = null
+            sttEngine.cancelListening(settings.sttProvider, discardRecording = false)
+            val partial = sttEngine.lastPartialTranscript
+            if (partial.isNotBlank()) {
+                voice.fail(recording, SttFailures.of(SttFailureType.INTERRUPTED, strings()), partial)
+            } else {
+                voice.cancel(recording.id)
+            }
+        }
         voiceListener?.close()
         voiceListener = null
         runner.removeObserver(this)

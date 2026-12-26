@@ -8,12 +8,14 @@ import com.gotcha.audio.AudioProvider
 import com.gotcha.audio.StoredFailure
 import com.gotcha.audio.SttEngine
 import com.gotcha.audio.SttFailureType
+import com.gotcha.audio.SttFailures
 import com.gotcha.audio.TtsEngine
 import com.gotcha.audio.VoiceInputController
 import com.gotcha.audio.VoiceOrigin
 import com.gotcha.audio.VoiceRecording
 import com.gotcha.audio.VoiceRecordingState
 import com.gotcha.audio.VoiceRecordingStore
+import com.gotcha.data.LlmProvider
 import com.gotcha.data.Settings
 import com.gotcha.data.SettingsRepository
 import com.gotcha.i18n.stringLookup
@@ -51,6 +53,7 @@ class CallSessionVoiceFailureTest {
     private lateinit var root: File
     private lateinit var store: VoiceRecordingStore
     private lateinit var controller: CallSessionController
+    private lateinit var voice: VoiceInputController
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var server: MockWebServer? = null
 
@@ -71,7 +74,7 @@ class CallSessionVoiceFailureTest {
     }
 
     private fun installController() {
-        val voice = VoiceInputController(
+        voice = VoiceInputController(
             store = store,
             settingsProvider = { settingsRepository.load() },
             stringLookup = { application.stringLookup() },
@@ -106,6 +109,37 @@ class CallSessionVoiceFailureTest {
 
     private fun idle() {
         shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    /** A valid chat/STT/TTS config so [CallSessionController.startCall] can run. */
+    private fun apiSettings() = Settings(
+        provider = LlmProvider.OPENAI_COMPATIBLE,
+        baseUrl = "https://api.openai.com/v1",
+        apiKey = "llm-key",
+        sttProvider = AudioProvider.API,
+        sttApiBaseUrl = "https://api.openai.com/v1",
+        sttApiModel = "whisper-1",
+        ttsProvider = AudioProvider.API,
+        ttsApiBaseUrl = "https://api.openai.com/v1",
+        ttsApiModel = "tts-1"
+    )
+
+    /** A recognizer failure: no audio to send back, only what it already heard. */
+    private fun seedNoAudioFailure(origin: VoiceOrigin = VoiceOrigin.CALL_PTT): VoiceRecording {
+        val recording = store.create(
+            origin = origin,
+            provider = AudioProvider.ANDROID,
+            model = "android",
+            language = "en-US",
+            hasAudio = false
+        )!!
+        return store.update(recording.id) {
+            it.copy(
+                state = VoiceRecordingState.FAILED,
+                failure = StoredFailure(SttFailureType.NETWORK.name),
+                partialTranscript = "half heard"
+            )
+        }!!
     }
 
     private fun await(timeoutMs: Long = 5_000, condition: () -> Boolean): Boolean {
@@ -169,6 +203,99 @@ class CallSessionVoiceFailureTest {
         assertNull(controller.currentVoiceFailure())
         val request = mock.takeRequest()
         assertTrue(request.body.size > 4096)
+    }
+
+    @Test
+    fun `ending a call hands a no-audio failure to the chat instead of deleting it`() {
+        settingsRepository.save(apiSettings())
+        val recording = seedNoAudioFailure()
+        installController()
+        assertTrue(controller.startCall())
+        assertNotNull(controller.currentVoiceFailure())
+
+        controller.endCall()
+        idle()
+
+        assertNull("the call window is gone, so its card must move", controller.currentVoiceFailure())
+        assertTrue("only Cancel may delete a recording", store.load(recording.id) != null)
+        val chat = voice.state(VoiceOrigin.CHAT)
+        assertEquals(recording.id, chat.failure?.recordingId)
+        assertEquals("half heard", chat.failure?.partialTranscript)
+        assertTrue("Retry now means re-record, not a file", chat.failure!!.requiresReRecord)
+    }
+
+    @Test
+    fun `ending a call hands in-flight push-to-talk audio to the chat`() {
+        settingsRepository.save(apiSettings())
+        installController()
+        val capture = voice.beginCapture(
+            origin = VoiceOrigin.CALL_PTT,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en",
+            contentType = "audio/m4a"
+        )!!
+        capture.file.writeBytes(ByteArray(4096) { 5 })
+        assertTrue(controller.startCall())
+
+        controller.endCall()
+        idle()
+
+        assertTrue("ending a call must not drop the mic audio", capture.file.isFile)
+        val chat = voice.state(VoiceOrigin.CHAT)
+        assertEquals(capture.recording.id, chat.failure?.recordingId)
+        assertTrue(chat.failure!!.canRetry)
+        assertNull(controller.currentVoiceFailure())
+    }
+
+    @Test
+    fun `a stale mic error does not block or leak into the next call`() {
+        settingsRepository.save(apiSettings())
+        installController()
+        voice.failWithoutRecording(
+            VoiceOrigin.CALL_PTT,
+            SttFailures.of(SttFailureType.AUDIO, application.stringLookup())
+        )
+        assertNotNull(controller.currentVoiceFailure())
+
+        assertTrue(controller.startCall())
+
+        assertNull("a blank-recording error is stale UI state", controller.currentVoiceFailure())
+    }
+
+    @Test
+    fun `interrupting the agent keeps the pending recording`() {
+        settingsRepository.save(apiSettings())
+        val recording = seedFailed()
+        installController()
+        assertTrue(controller.startCall())
+
+        controller.stopAgent()
+        idle()
+
+        assertTrue(store.audioFile(recording).isFile)
+        assertNotNull(controller.currentVoiceFailure())
+    }
+
+    @Test
+    fun `using the partial text inserts it and releases the recording`() {
+        settingsRepository.save(apiSettings())
+        val recording = seedNoAudioFailure()
+        installController()
+        assertTrue(controller.startCall())
+
+        controller.usePartialVoiceTranscript()
+        assertTrue(
+            "the partial text never reached the call transcript",
+            await {
+                controller.transcript.value.any {
+                    it.kind == MessageKind.USER && it.text.startsWith("half heard")
+                }
+            }
+        )
+        assertNull(controller.currentVoiceFailure())
+        assertTrue(store.list().isEmpty())
+        assertFalse(store.sidecarFile(recording).exists())
     }
 
     @Test

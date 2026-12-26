@@ -16,9 +16,8 @@ import java.io.File
  * `start_audio_recording(output_path=…)` puts a recording on disk,
  * `synthesize_podcast` wants a script, and nothing in between could read a
  * saved file back as text — [com.gotcha.audio.SttEngine] only transcribes
- * recordings it made itself, and its `transcribeApi` *deletes its input* after
- * upload (its files are its own throwaways). This tool wraps
- * [AudioApi.transcribe] directly, which reads the file and touches nothing.
+ * recordings it made itself and owns their lifecycle. This tool wraps
+ * [AudioApi.transcribe] directly, which reads the file and never deletes it.
  *
  * Requires an API-based STT provider: Android's `SpeechRecognizer` listens to
  * the microphone and has no file input. Only available to Operator — the file

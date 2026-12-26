@@ -25,6 +25,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.cancellation.CancellationException
 
 /** The recording is bigger than this client will upload in one transcription. */
 class AudioTooLargeException(val bytes: Long, val limit: Long) : IOException(
@@ -160,7 +161,7 @@ class AudioApi(
         model: String,
         language: String? = null,
         contentType: String = "audio/m4a"
-    ): Result<String> = runCatching {
+    ): Result<String> = try {
         if (!audioFile.isFile) {
             throw FileNotFoundException("Recording not found: ${audioFile.name}")
         }
@@ -193,8 +194,14 @@ class AudioApi(
             val responseBody = response.body?.string() ?: throw IOException("Empty response")
             if (!response.isSuccessful) throw AudioHttpException(response.code, responseBody)
             val jsonObj = jsonParser.parseToJsonElement(responseBody).jsonObject
-            jsonObj["text"]?.jsonPrimitive?.contentOrNull ?: ""
+            Result.success(jsonObj["text"]?.jsonPrimitive?.contentOrNull ?: "")
         }
+    } catch (e: CancellationException) {
+        // Cancelling the caller's job must cancel the request, not become a
+        // "transcription failed" result that the failure card reports.
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     /**

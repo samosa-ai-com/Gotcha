@@ -992,10 +992,13 @@ class SttEngine(
      * Abort an active listen (pause/end of a call). Handles both providers.
      * Safe to call from any thread.
      *
-     * [discardRecording] is true for an explicit user cancel: the API file is
-     * deleted. With false the recording is left on disk for recovery.
+     * [discardRecording] must be true only for an explicit user Cancel: the
+     * API file is deleted. Any other surface shutdown (ending a call, closing
+     * the ball panel, interrupting the agent) must pass false and settle the
+     * capture through [VoiceInputController], so one surface can never delete
+     * audio another surface is still responsible for.
      */
-    fun cancelListening(provider: AudioProvider, discardRecording: Boolean = true) {
+    fun cancelListening(provider: AudioProvider, discardRecording: Boolean = false) {
         when {
             provider == AudioProvider.ANDROID -> {
                 isContinuousListening = false

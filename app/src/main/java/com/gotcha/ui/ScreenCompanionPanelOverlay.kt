@@ -46,6 +46,7 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
     private var voiceCardText: TextView? = null
     private var voiceRetryBtn: TextView? = null
     private var voiceCancelBtn: TextView? = null
+    private var voiceUsePartialBtn: TextView? = null
 
     /**
      * The failure the card must show. Kept while the panel is closed so
@@ -57,7 +58,8 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         val message: String,
         val canRetry: Boolean,
         val onRetry: () -> Unit,
-        val onCancel: () -> Unit
+        val onCancel: () -> Unit,
+        val onUsePartial: (() -> Unit)? = null
     )
 
     var onDismiss: () -> Unit = {}
@@ -456,9 +458,10 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         message: String,
         canRetry: Boolean,
         onRetry: () -> Unit,
-        onCancel: () -> Unit
+        onCancel: () -> Unit,
+        onUsePartial: (() -> Unit)? = null
     ) {
-        val content = VoiceCardContent(message, canRetry, onRetry, onCancel)
+        val content = VoiceCardContent(message, canRetry, onRetry, onCancel, onUsePartial)
         mainHandler.post {
             voiceFailure = content
             val card = voiceCard ?: return@post
@@ -480,6 +483,11 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             setText(if (content.canRetry) R.string.voice_retry else R.string.voice_try_again)
             setOnClickListener { content.onRetry() }
         }
+        voiceUsePartialBtn?.apply {
+            val usePartial = content.onUsePartial
+            visibility = if (usePartial == null) View.GONE else View.VISIBLE
+            setOnClickListener { usePartial?.invoke() }
+        }
         voiceCancelBtn?.setOnClickListener { content.onCancel() }
         card.visibility = View.VISIBLE
     }
@@ -497,21 +505,32 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(10), dp(6), dp(10), dp(6))
         }
+        val usePartial = TextView(appContext).apply {
+            setTextColor(Color.parseColor("#FFD180"))
+            textSize = colors.labelSp
+            typeface = colors.sans
+            setText(R.string.voice_use_partial)
+            visibility = View.GONE
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
         val cancel = TextView(appContext).apply {
             setTextColor(Color.parseColor("#FFB4AB"))
             textSize = colors.labelSp
             typeface = colors.sans
+            setText(R.string.voice_cancel)
             setPadding(dp(10), dp(6), dp(10), dp(6))
         }
         val buttons = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
+            addView(usePartial)
             addView(cancel)
             addView(retry)
         }
         voiceCardText = text
         voiceRetryBtn = retry
         voiceCancelBtn = cancel
+        voiceUsePartialBtn = usePartial
         return LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE

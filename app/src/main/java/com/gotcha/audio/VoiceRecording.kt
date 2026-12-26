@@ -60,6 +60,12 @@ data class VoiceRecording(
     val createdAtMs: Long = 0L,
     val durationMs: Long = 0L,
     val provider: String = "",
+    /**
+     * The endpoint this recording was captured against, so a retry after the
+     * settings changed still goes to the provider that was chosen at the time.
+     * Never a credential — the API key is not stored, only the URL.
+     */
+    val baseUrl: String = "",
     val model: String = "",
     val language: String = "",
     val state: VoiceRecordingState = VoiceRecordingState.RECORDING,

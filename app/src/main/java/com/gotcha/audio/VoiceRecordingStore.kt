@@ -46,7 +46,9 @@ class VoiceRecordingStore(
         language: String,
         contentType: String = "audio/m4a",
         hasAudio: Boolean = true,
-        durationMs: Long = 0L
+        durationMs: Long = 0L,
+        baseUrl: String = "",
+        partialTranscript: String = ""
     ): VoiceRecording? = synchronized(lock) {
         ensureDirectory() ?: return@synchronized null
         if (hasAudio && !hasFreeSpace(MIN_FREE_BYTES)) {
@@ -64,16 +66,27 @@ class VoiceRecordingStore(
             createdAtMs = now,
             durationMs = durationMs,
             provider = provider.name,
+            baseUrl = baseUrl,
             model = model,
             language = language,
             state = if (hasAudio) VoiceRecordingState.RECORDING else VoiceRecordingState.READY,
-            hasAudio = hasAudio
+            hasAudio = hasAudio,
+            partialTranscript = partialTranscript
         )
         if (hasAudio) {
-            runCatching { audioFile(recording).createNewFile() }
-                .onFailure { Log.w(TAG, "Could not create recording file", it) }
+            val created = runCatching { audioFile(recording).createNewFile() }.getOrDefault(false)
+            if (!created) {
+                // No file means nowhere to put the audio: telling the caller
+                // "recording" would hide the failure and leave a phantom entry.
+                Log.w(TAG, "Could not create ${recording.fileName}")
+                return@synchronized null
+            }
         }
         write(recording)
+        if (!sidecarFile(recording).isFile) {
+            runCatching { audioFile(recording).delete() }
+            return@synchronized null
+        }
         recording
     }
 
@@ -95,9 +108,15 @@ class VoiceRecordingStore(
         }
 
     fun load(id: String): VoiceRecording? = synchronized(lock) {
-        val sidecar = root.listFiles { f -> f.isFile && f.name.startsWith("$id.") && f.name.endsWith(".json") }
-            ?.firstOrNull() ?: return@synchronized null
-        read(sidecar)
+        val sidecars = root.listFiles { f -> f.isFile && f.name.endsWith(".json") }
+            ?: return@synchronized null
+        // Fast path: the sidecar is named after the audio file (`<id>.<ext>.json`).
+        val named = sidecars.firstOrNull { it.name.startsWith("$id.") }
+            ?.let { read(it) }
+        if (named?.id == id) return@synchronized named
+        // Adopted files and names that are a prefix of another (memo.m4a vs
+        // memo.m4a.wav): trust the id the metadata itself carries.
+        sidecars.asSequence().mapNotNull { read(it) }.firstOrNull { it.id == id }
     }
 
     /** Every recording currently on disk, newest first. Corrupt sidecars are skipped. */
@@ -112,11 +131,6 @@ class VoiceRecordingStore(
     fun delete(recording: VoiceRecording) = synchronized(lock) {
         runCatching { audioFile(recording).delete() }
         runCatching { sidecarFile(recording).delete() }
-        Unit
-    }
-
-    fun delete(id: String) = synchronized(lock) {
-        load(id)?.let { delete(it) }
         Unit
     }
 
@@ -150,35 +164,56 @@ class VoiceRecordingStore(
             when {
                 !recording.hasAudio -> write(retireRecognizerRecording(recording))
                 audio.isFile && audio.length() > 0 -> write(settle(recording))
-                else -> {
-                    // Nothing was ever captured for this entry: a recorder that
-                    // failed before the first sample, or an entry whose audio was
-                    // removed outside the app. Keep a failure only when a
-                    // transcript attempt was already made.
-                    val wasTranscribed = recording.attempts > 0 ||
-                        recording.state == VoiceRecordingState.TRANSCRIBING
-                    if (wasTranscribed) {
-                        write(
+                recording.state == VoiceRecordingState.FAILED -> {
+                    // A failure the user has not acted on yet. It is kept even
+                    // when the file is gone or the recorder never started: the
+                    // card explains it, and only Cancel may discard it.
+                    write(
+                        if (recording.failure != null) {
+                            recording
+                        } else {
+                            // A FAILED entry with no reason on disk is still a
+                            // failure the user must see and dismiss, so give it
+                            // the honest one rather than a phantom silent card.
                             recording.copy(
-                                state = VoiceRecordingState.FAILED,
-                                failure = StoredFailure(SttFailureType.MISSING_AUDIO.name)
+                                failure = StoredFailure(
+                                    if (recording.hasAudio) {
+                                        SttFailureType.MISSING_AUDIO.name
+                                    } else {
+                                        SttFailureType.UNKNOWN.name
+                                    }
+                                )
                             )
-                        )
-                    } else {
-                        // The recorder never wrote a byte and no transcript was
-                        // ever attempted: there is nothing to tell the user.
-                        runCatching { sidecar.delete() }
-                    }
+                        }
+                    )
+                }
+                recording.failure != null -> write(
+                    recording.copy(state = VoiceRecordingState.FAILED)
+                )
+                else -> {
+                    // Nothing was captured and nothing failed before the
+                    // process died: there is no audio and no transcript to
+                    // keep, so the metadata goes rather than a phantom card.
+                    runCatching { sidecar.delete() }
                 }
             }
         }
 
         root.listFiles { f -> f.isFile && f.extension.lowercase() in audioExtensions }
             .orEmpty()
-            .filter { it.name !in claimed && it.length() > 0 }
+            .filter { it.name !in claimed }
             .forEach { orphan ->
+                if (orphan.length() == 0L) {
+                    // A file reserved by a recorder that never wrote a sample
+                    // and whose sidecar is gone: nothing to recover.
+                    runCatching { orphan.delete() }
+                    return@forEach
+                }
                 val recording = VoiceRecording(
-                    id = orphan.nameWithoutExtension,
+                    // The file name is unique in the directory, so it is the
+                    // id: two orphans with the same basename (`memo.m4a`,
+                    // `memo.wav`) can never resolve to each other's audio.
+                    id = orphan.name,
                     origin = VoiceOrigin.RECOVERED,
                     fileName = orphan.name,
                     contentType = contentTypeFor(orphan.extension),
@@ -188,10 +223,23 @@ class VoiceRecordingStore(
                 write(recording)
             }
 
+        // Bounded diagnostics: unreadable sidecars are useful for a while, but
+        // they must not accumulate on the user's storage forever.
+        pruneCorruptSidecars()
+
         root.listFiles { f -> f.isFile && f.name.endsWith(".json") && !f.name.endsWith(".tmp") }
             .orEmpty()
             .mapNotNull { read(it) }
             .sortedByDescending { it.createdAtMs }
+    }
+
+    /** Keeps the newest [MAX_CORRUPT_SIDECARS] unreadable sidecars; older ones are noise. */
+    private fun pruneCorruptSidecars() {
+        root.listFiles { f -> f.isFile && f.name.endsWith(".corrupt") }
+            .orEmpty()
+            .sortedByDescending { it.lastModified() }
+            .drop(MAX_CORRUPT_SIDECARS)
+            .forEach { runCatching { it.delete() } }
     }
 
     /** Recordings a screen should offer to retry or cancel: failed, or ready but unsent. */
@@ -281,6 +329,9 @@ class VoiceRecordingStore(
 
         /** A single recording is capped here; the recorder stops cleanly before it. */
         const val MAX_RECORDING_BYTES = 200L * 1024 * 1024
+
+        /** Unreadable sidecars kept for diagnosis; the rest are pruned on scan. */
+        private const val MAX_CORRUPT_SIDECARS = 5
 
         private val AUDIO_EXTENSIONS = setOf("m4a", "wav", "mp4", "aac", "mp3", "ogg", "opus", "flac")
 

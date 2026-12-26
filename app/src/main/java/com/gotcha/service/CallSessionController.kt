@@ -100,6 +100,13 @@ class CallSessionController(
     private var callRecognizerRecording: VoiceRecording? = null
 
     /**
+     * Partial text to carry into the next recognizer session. A "Try again"
+     * re-records (the recognizer exposes no audio) but must not throw away what
+     * it already heard, so the new attempt inherits it until it wins or fails.
+     */
+    private var carryPartial: String = ""
+
+    /**
      * The sticky voice failure for the call window, if any. Combines the
      * push-to-talk and hands-free origins: a call only ever runs one of them.
      */
@@ -210,6 +217,9 @@ class CallSessionController(
      */
     fun startCall(): Boolean {
         if (isActive()) return false
+        // A previous call's mic/storage error has no recording behind it. It
+        // must not make the new call look broken or block its mic.
+        clearBlankCallFailures()
         if (buildClient() == null) {
             onError(appContext.getString(R.string.call_error_no_api_key))
             return false
@@ -441,17 +451,27 @@ class CallSessionController(
         origin: VoiceOrigin,
         provider: AudioProvider,
         model: String,
-        language: String
+        language: String,
+        baseUrl: String = ""
     ): VoiceRecording? {
         return if (provider == AudioProvider.ANDROID) {
-            voice.beginRecognizer(origin, provider, ANDROID_RECOGNIZER_MODEL, language)
+            val carried = carryPartial
+            carryPartial = ""
+            voice.beginRecognizer(
+                origin = origin,
+                provider = provider,
+                model = ANDROID_RECOGNIZER_MODEL,
+                language = language,
+                partialTranscript = carried
+            )
         } else {
             val capture = voice.beginCapture(
                 origin = origin,
                 provider = provider,
                 model = model,
                 language = language,
-                contentType = if (origin == VoiceOrigin.CALL_HANDS_FREE) "audio/wav" else "audio/m4a"
+                contentType = if (origin == VoiceOrigin.CALL_HANDS_FREE) "audio/wav" else "audio/m4a",
+                baseUrl = baseUrl
             ) ?: return null
             if (origin == VoiceOrigin.CALL_HANDS_FREE) {
                 // The VAD writes the WAV itself; the capture is just its target.
@@ -514,11 +534,8 @@ class CallSessionController(
         currentTurnJob = null
         ttsEngine.stop()
         val s = settingsRepository.load()
-        sttEngine.cancelListening(s.sttProvider)
-        callCapture?.let { voice.cancel(it.recording.id) }
-        callCapture = null
-        callRecognizerRecording?.let { voice.cancel(it.id) }
-        callRecognizerRecording = null
+        sttEngine.cancelListening(s.sttProvider, discardRecording = false)
+        settleInFlightCaptures()
         questionGate?.complete("")
         questionGate = null
         pendingReply = null
@@ -569,22 +586,14 @@ class CallSessionController(
         currentTurnJob = null
         ttsEngine.stop()
         val s = settingsRepository.load()
-        sttEngine.cancelListening(s.sttProvider)
-        callCapture?.let { voice.cancel(it.recording.id) }
+        sttEngine.cancelListening(s.sttProvider, discardRecording = false)
         callCapture = null
-        callRecognizerRecording?.let { voice.cancel(it.id) }
         callRecognizerRecording = null
-        // A failed recording must not be stranded behind a closed call window:
-        // move it to the chat, which shows the same Retry/Cancel card.
-        listOf(VoiceOrigin.CALL_PTT, VoiceOrigin.CALL_HANDS_FREE).forEach { origin ->
-            voice.states.value[origin]?.failure?.let { failure ->
-                if (failure.recordingId.isNotBlank() && failure.canRetry) {
-                    voice.transfer(failure.recordingId, VoiceOrigin.CHAT)
-                } else if (failure.recordingId.isNotBlank()) {
-                    voice.cancel(failure.recordingId)
-                }
-            }
-        }
+        // Nothing may be deleted by ending a call. Every recording behind a
+        // call failure (audio or a recognizer's partial text) moves to the
+        // chat, which shows the same Retry/Cancel card; a failure with no
+        // recording at all is only stale UI state and is cleared.
+        handOffCallVoiceToChat(sttEngine.lastPartialTranscript)
         questionGate?.complete("")
         questionGate = null
         confirmationOverlay.dismiss()
@@ -617,8 +626,13 @@ class CallSessionController(
     fun startMic() {
         if (handsFree) return
         // A failed recording is waiting on Retry/Cancel; opening a second mic
-        // would leave the first one stranded with no card.
-        if (currentVoiceFailure() != null) return
+        // would leave the first one stranded with no card. A failure with no
+        // recording behind it is only stale UI state and must not block the mic.
+        val pending = currentVoiceFailure()
+        if (pending != null) {
+            if (pending.recordingId.isNotBlank()) return
+            clearBlankCallFailures()
+        }
         val current = _state.value
         if (current != CallState.READY && current != CallState.WAITING_USER) return
         val s = settingsRepository.load()
@@ -638,6 +652,7 @@ class CallSessionController(
                 if (_state.value == CallState.LISTENING) {
                     _state.value = CallState.READY
                 }
+                if (callRecognizerRecording?.id == recording?.id) callRecognizerRecording = null
                 publishCallFailure(recording, failure)
             }
             if (started) {
@@ -655,11 +670,12 @@ class CallSessionController(
                 origin = VoiceOrigin.CALL_PTT,
                 provider = s.sttProvider,
                 model = s.sttApiModel,
-                language = s.sttLanguage.ifBlank { language.iso639 }
+                language = s.sttLanguage.ifBlank { language.iso639 },
+                baseUrl = s.effectiveSttBaseUrl
             )
             if (recording != null && callCapture != null) {
                 _state.value = CallState.LISTENING
-            } else if (recording == null && voice.failure(VoiceOrigin.CALL_PTT) == null) {
+            } else if (recording == null && voice.state(VoiceOrigin.CALL_PTT).failure == null) {
                 onMicStartFailed()
             }
             return
@@ -682,6 +698,57 @@ class CallSessionController(
                 message = appContext.getString(R.string.call_error_mic_start)
             )
         )
+    }
+
+    /**
+     * Clears call-origin errors that have no recording behind them (the mic
+     * refused to open, the store was full). Nothing is deleted; these entries
+     * never had audio.
+     */
+    private fun clearBlankCallFailures() {
+        listOf(VoiceOrigin.CALL_PTT, VoiceOrigin.CALL_HANDS_FREE).forEach { origin ->
+            val state = voice.states.value[origin] ?: return@forEach
+            if (state.failure != null && state.recordingId.isNullOrBlank()) {
+                voice.clearOrigin(origin)
+            }
+        }
+    }
+
+    /**
+     * Interrupting the agent is not Cancel: stop the mic and hand whatever was
+     * being recorded to the chat, where it can be transcribed, retried or
+     * explicitly discarded.
+     */
+    private fun settleInFlightCaptures() {
+        callCapture?.let { capture ->
+            callCapture = null
+            if (voice.detach(capture.recording.id, VoiceOrigin.CHAT) == null) {
+                voice.clearOrigin(VoiceOrigin.CALL_PTT)
+            }
+        }
+        callRecognizerRecording?.let { recording ->
+            callRecognizerRecording = null
+            if (voice.detach(recording.id, VoiceOrigin.CHAT, sttEngine.lastPartialTranscript) == null) {
+                voice.clearOrigin(VoiceOrigin.CALL_PTT)
+            }
+        }
+    }
+
+    /**
+     * Moves every call-origin recording (in flight, unsent or failed, audio or
+     * recognizer partial) to the chat. A blank recording id is stale UI state:
+     * cleared, never a deletion. Ending a call is not Cancel.
+     */
+    private fun handOffCallVoiceToChat(partial: String) {
+        listOf(VoiceOrigin.CALL_PTT, VoiceOrigin.CALL_HANDS_FREE).forEach { origin ->
+            val state = voice.states.value[origin] ?: return@forEach
+            val id = state.recordingId
+            if (id.isNullOrBlank()) {
+                if (state.failure != null) voice.clearOrigin(origin)
+            } else if (voice.detach(id, VoiceOrigin.CHAT, partial) == null) {
+                voice.clearOrigin(origin)
+            }
+        }
     }
 
     /** Publishes a mic failure for [recording], keeping whatever partial text exists. */
@@ -762,6 +829,9 @@ class CallSessionController(
     fun retryVoiceTranscription() {
         val failure = currentVoiceFailure() ?: return
         if (!failure.canRetry || failure.requiresReRecord) {
+            // The recognizer keeps no audio, so this is a re-record. Carry what
+            // it already heard into the new attempt instead of dropping it.
+            carryPartial = failure.partialTranscript
             if (failure.recordingId.isNotBlank()) voice.cancel(failure.recordingId)
             if (failure.origin == VoiceOrigin.CALL_HANDS_FREE) {
                 if (handsFree) startHandsFreeAutoListen()
@@ -780,6 +850,23 @@ class CallSessionController(
                 }
             }
         })
+    }
+
+    /**
+     * Hand-off for the text a recognizer did manage to hear. Using it is the
+     * confirmation that the recording is no longer needed, exactly like the
+     * chat's Use the partial text.
+     */
+    fun usePartialVoiceTranscript() {
+        val failure = currentVoiceFailure() ?: return
+        val partial = failure.partialTranscript
+        if (partial.isBlank()) return
+        if (failure.recordingId.isNotBlank()) {
+            voice.cancel(failure.recordingId)
+        } else {
+            voice.clearOrigin(failure.origin)
+        }
+        scope.launch { finishTurn(partial) }
     }
 
     /** The only action that deletes a failed recording. */

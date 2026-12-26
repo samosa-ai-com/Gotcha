@@ -153,16 +153,85 @@ class VoiceRecordingStoreTest {
         assertTrue("a recorder that never wrote a byte has nothing to keep", store.list().isEmpty())
         assertFalse(store.sidecarFile(neverStarted).exists())
 
+        // A failure is sticky even when the recorder never started (attempts
+        // stays 0, no bytes): only Cancel may discard it, never a scan.
         val failed = store.create(
             origin = VoiceOrigin.CHAT,
             provider = AudioProvider.API,
             model = "m",
             language = "en"
         )!!
-        store.update(failed.id) { it.copy(state = VoiceRecordingState.FAILED, attempts = 1) }
+        store.update(failed.id) { it.copy(state = VoiceRecordingState.FAILED, attempts = 0) }
         val recovered = store.recover()
         assertEquals(1, recovered.size)
         assertEquals(SttFailureType.MISSING_AUDIO.name, recovered.first().failure?.type)
+        assertEquals(0, recovered.first().attempts)
+        assertTrue(store.sidecarFile(failed).isFile)
+    }
+
+    @Test
+    fun `a failed recording with a reason and no audio survives a restart`() {
+        val failed = store.create(
+            origin = VoiceOrigin.CHAT,
+            provider = AudioProvider.API,
+            model = "m",
+            language = "en"
+        )!!
+        store.update(failed.id) {
+            it.copy(
+                state = VoiceRecordingState.FAILED,
+                failure = StoredFailure(SttFailureType.STORAGE.name)
+            )
+        }
+
+        repeat(2) { store.recover() }
+
+        val recovered = store.list().single()
+        assertEquals(VoiceRecordingState.FAILED, recovered.state)
+        assertEquals(SttFailureType.STORAGE.name, recovered.failure?.type)
+        assertTrue(store.sidecarFile(recovered).isFile)
+    }
+
+    @Test
+    fun `a zero-byte orphan with no sidecar is cleaned up`() {
+        File(root.apply { mkdirs() }, "empty_take.m4a").writeBytes(ByteArray(0))
+
+        val recovered = store.recover()
+
+        assertTrue(recovered.isEmpty())
+        assertFalse(File(root, "empty_take.m4a").exists())
+    }
+
+    @Test
+    fun `orphans with the same basename get distinct ids`() {
+        root.mkdirs()
+        File(root, "memo.m4a").writeBytes(ByteArray(128) { 1 })
+        File(root, "memo.wav").writeBytes(ByteArray(128) { 2 })
+
+        val recovered = store.recover()
+        assertEquals(2, recovered.size)
+        assertEquals(2, recovered.map { it.id }.toSet().size)
+        // Cancel/Retry for one must resolve to exactly that recording.
+        recovered.forEach { recording ->
+            assertEquals(recording.fileName, store.load(recording.id)?.fileName)
+        }
+        assertTrue(File(root, "memo.m4a").isFile)
+        assertTrue(File(root, "memo.wav").isFile)
+    }
+
+    @Test
+    fun `old corrupt sidecars are pruned but the newest are kept`() {
+        root.mkdirs()
+        repeat(9) { index ->
+            val corrupt = File(root, "broken_$index.json.corrupt")
+            corrupt.writeText("{ not json")
+            corrupt.setLastModified(1_600_000_000_000L + index * 1_000)
+        }
+
+        store.recover()
+
+        val left = root.listFiles { f -> f.name.endsWith(".corrupt") }.orEmpty()
+        assertEquals(5, left.size)
     }
 
     @Test

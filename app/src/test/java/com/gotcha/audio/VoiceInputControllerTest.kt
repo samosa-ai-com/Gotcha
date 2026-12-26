@@ -4,10 +4,12 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.gotcha.data.Settings
 import com.gotcha.i18n.stringLookup
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -210,29 +212,6 @@ class VoiceInputControllerTest {
     }
 
     @Test
-    fun `a pending failure can move to the chat when a call ends`() = runTest {
-        val seed = store.create(
-            origin = VoiceOrigin.CALL_PTT,
-            provider = AudioProvider.API,
-            model = "whisper-1",
-            language = "en"
-        )!!
-        store.audioFile(seed).writeBytes(ByteArray(2048) { 5 })
-        store.update(seed.id) {
-            it.copy(state = VoiceRecordingState.FAILED, failure = StoredFailure(SttFailureType.NETWORK.name))
-        }
-        val voice = controller(this)
-        assertNotNull(voice.state(VoiceOrigin.CALL_PTT).failure)
-
-        voice.transfer(seed.id, VoiceOrigin.CHAT)
-
-        assertNull(voice.state(VoiceOrigin.CALL_PTT).failure)
-        assertNotNull(voice.state(VoiceOrigin.CHAT).failure)
-        assertEquals(VoiceOrigin.CHAT, store.load(seed.id)?.origin)
-        assertTrue(store.audioFile(seed).isFile)
-    }
-
-    @Test
     fun `a missing file is reported instead of pretending to transcribe`() = runTest {
         val voice = controller(this)
         val capture = newCapture(voice)
@@ -247,6 +226,119 @@ class VoiceInputControllerTest {
         val failure = voice.state(VoiceOrigin.CHAT).failure
         assertNotNull(failure)
         assertFalse(failure!!.canRetry)
+    }
+
+    @Test
+    fun `detach keeps an in-flight capture's audio and hands it to the target`() = runTest {
+        val voice = controller(this)
+        val capture = voice.beginCapture(
+            origin = VoiceOrigin.CALL_PTT,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en",
+            contentType = "audio/m4a"
+        )!!
+        capture.file.writeBytes(ByteArray(4096) { 7 })
+
+        val moved = voice.detach(capture.recording.id, VoiceOrigin.CHAT)
+
+        assertNotNull("ending a call must not drop the audio", moved)
+        assertEquals(VoiceOrigin.CHAT, store.load(capture.recording.id)?.origin)
+        assertEquals(VoiceRecordingState.FAILED, store.load(capture.recording.id)?.state)
+        assertEquals(SttFailureType.INTERRUPTED.name, store.load(capture.recording.id)?.failure?.type)
+        assertTrue(capture.file.isFile)
+        val chat = voice.state(VoiceOrigin.CHAT)
+        assertEquals(VoiceInputPhase.FAILED, chat.phase)
+        assertTrue(chat.failure!!.canRetry)
+        assertNull(voice.state(VoiceOrigin.CALL_PTT).failure)
+    }
+
+    @Test
+    fun `detach transfers a failed recognizer session with its partial text`() = runTest {
+        val voice = controller(this)
+        val recording = voice.beginRecognizer(
+            origin = VoiceOrigin.CALL_PTT,
+            provider = AudioProvider.ANDROID,
+            model = "android",
+            language = "en-US"
+        )!!
+        voice.fail(
+            recording,
+            SttFailures.fromSpeechCode(
+                android.speech.SpeechRecognizer.ERROR_NETWORK,
+                application.stringLookup()
+            ),
+            partial = "half a sentence"
+        )
+
+        val moved = voice.detach(recording.id, VoiceOrigin.CHAT, partial = "half a sentence")
+
+        assertNotNull("a no-audio failure still belongs to the user", moved)
+        val chat = voice.state(VoiceOrigin.CHAT)
+        assertEquals(VoiceInputPhase.FAILED, chat.phase)
+        assertEquals(recording.id, chat.failure!!.recordingId)
+        assertEquals("half a sentence", chat.failure!!.partialTranscript)
+        assertFalse("the recognizer has no audio, so Retry re-records", chat.failure!!.canRetry)
+        assertTrue(chat.failure!!.requiresReRecord)
+        assertTrue(store.load(recording.id) != null)
+    }
+
+    @Test
+    fun `detach drops only a capture with no audio, no partial and no failure`() = runTest {
+        val voice = controller(this)
+        val capture = voice.beginCapture(
+            origin = VoiceOrigin.CALL_PTT,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en"
+        )!!
+
+        val moved = voice.detach(capture.recording.id, VoiceOrigin.CHAT)
+
+        assertNull(moved)
+        assertTrue(store.list().isEmpty())
+        assertNull(voice.state(VoiceOrigin.CALL_PTT).failure)
+        assertNull(voice.state(VoiceOrigin.CHAT).failure)
+    }
+
+    @Test
+    fun `a recognizer session carries the previous partial into the next attempt`() = runTest {
+        val voice = controller(this)
+        val recording = voice.beginRecognizer(
+            origin = VoiceOrigin.CHAT,
+            provider = AudioProvider.ANDROID,
+            model = "android",
+            language = "en-US",
+            partialTranscript = "what it already heard"
+        )!!
+
+        assertEquals("what it already heard", store.load(recording.id)?.partialTranscript)
+        assertEquals("what it already heard", recording.partialTranscript)
+    }
+
+    @Test
+    fun `cancel during transcription cannot deliver or resurrect the result`() = runTest {
+        val voice = controller(this)
+        val capture = newCapture(voice)
+        val recording = voice.markCaptured(capture, 1000)
+        val gate = CompletableDeferred<Result<String>>()
+        var delivered: Result<String>? = null
+
+        voice.transcribe(
+            recording = recording,
+            transcriber = { gate.await() },
+            onResult = { delivered = it }
+        )
+        runCurrent()
+        // The user taps Cancel while the upload is in flight.
+        voice.cancel(recording.id)
+        gate.complete(Result.success("late transcript"))
+        advanceUntilIdle()
+
+        assertNull("Cancel must not be followed by a transcript", delivered)
+        assertNull(voice.state(VoiceOrigin.CHAT).failure)
+        assertEquals(VoiceInputPhase.IDLE, voice.state(VoiceOrigin.CHAT).phase)
+        assertFalse(capture.file.exists())
     }
 
     @Test

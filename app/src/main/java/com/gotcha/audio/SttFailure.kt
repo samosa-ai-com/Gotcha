@@ -63,12 +63,19 @@ enum class SttFailureType {
     /** Listening was cancelled by the app (pause, end of call). */
     CANCELLED,
 
+    /**
+     * The app stopped before it could finish handling the recording: a call
+     * ended, or the screen that owned the mic went away. The audio (and any
+     * partial transcript) is kept and can be retried.
+     */
+    INTERRUPTED,
+
     UNKNOWN;
 
     val retryable: Boolean
         get() = when (this) {
             NETWORK, TIMEOUT, SERVER, RATE_LIMITED, AUDIO, UNKNOWN,
-            NO_SPEECH, NO_MATCH, EMPTY_TRANSCRIPT -> true
+            NO_SPEECH, NO_MATCH, EMPTY_TRANSCRIPT, INTERRUPTED -> true
             AUTH, PERMISSION, CONFIG, TOO_LARGE, STORAGE, MISSING_AUDIO, CANCELLED -> false
         }
 }
@@ -130,6 +137,7 @@ object SttFailures {
         SttFailureType.AUDIO -> strings(R.string.error_microphone_hardware_error_ensure_your)
         SttFailureType.MISSING_AUDIO -> strings(R.string.voice_error_missing_audio)
         SttFailureType.CANCELLED -> strings(R.string.voice_error_cancelled)
+        SttFailureType.INTERRUPTED -> strings(R.string.voice_error_interrupted)
         SttFailureType.UNKNOWN -> strings(R.string.voice_error_unknown)
     }
 
