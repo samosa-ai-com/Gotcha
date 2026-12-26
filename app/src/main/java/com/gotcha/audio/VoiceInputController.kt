@@ -116,9 +116,29 @@ class VoiceInputController(
         val recovered = runCatching { store.recover() }
             .onFailure { Log.w(TAG, "Could not scan stored voice recordings", it) }
             .getOrDefault(emptyList())
+        // A process restart cannot have a live call: the call window that owned
+        // a CALL_PTT / CALL_HANDS_FREE recording is gone with the old process,
+        // so the chat is the only surface that can show it. Move those
+        // recordings before the states are seeded, unless a capture is already
+        // running (this scan can race a call started during app startup).
+        val callOrigins = setOf(VoiceOrigin.CALL_PTT, VoiceOrigin.CALL_HANDS_FREE)
+        val capturing = _states.value.values.any {
+            it.phase == VoiceInputPhase.RECORDING || it.phase == VoiceInputPhase.TRANSCRIBING
+        }
+        val owned = if (capturing || recovered.none { it.origin in callOrigins }) {
+            recovered
+        } else {
+            recovered.map { recording ->
+                if (recording.origin !in callOrigins) {
+                    recording
+                } else {
+                    store.update(recording.id) { it.copy(origin = VoiceOrigin.CHAT) } ?: recording
+                }
+            }
+        }
         // Newest last: if two attempts for one origin are on disk, the latest
         // failure is the one the card shows.
-        recovered.filter { it.isPending }.reversed().forEach { recording ->
+        owned.filter { it.isPending }.reversed().forEach { recording ->
             val failure = recording.failure?.let { SttFailures.fromStored(it, stringLookup()) }
                 ?: SttFailures.of(SttFailureType.UNKNOWN, stringLookup()).copy(
                     message = stringLookup()(com.gotcha.R.string.voice_error_interrupted)

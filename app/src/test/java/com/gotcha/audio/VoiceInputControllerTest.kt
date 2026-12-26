@@ -243,6 +243,83 @@ class VoiceInputControllerTest {
     }
 
     @Test
+    fun `call recordings recovered after process death are handed to the chat`() = runTest {
+        // After a force-stop there is no call window any more: a PTT and a
+        // hands-free recording must still be reachable from the chat card.
+        val ptt = store.create(
+            origin = VoiceOrigin.CALL_PTT,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en"
+        )!!
+        store.audioFile(ptt).writeBytes(ByteArray(2048) { 9 })
+        store.update(ptt.id) {
+            it.copy(
+                state = VoiceRecordingState.FAILED,
+                failure = StoredFailure(
+                    type = SttFailureType.SERVER.name,
+                    httpCode = 500,
+                    provider = AudioProvider.API.name
+                )
+            )
+        }
+        val handsFree = store.create(
+            origin = VoiceOrigin.CALL_HANDS_FREE,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en",
+            contentType = "audio/wav"
+        )!!
+        store.audioFile(handsFree).writeBytes(ByteArray(1024) { 3 })
+        store.update(handsFree.id) {
+            it.copy(
+                state = VoiceRecordingState.FAILED,
+                failure = StoredFailure(
+                    type = SttFailureType.NETWORK.name,
+                    provider = AudioProvider.API.name
+                )
+            )
+        }
+
+        val voice = controller(this)
+
+        assertEquals(VoiceOrigin.CHAT, store.load(ptt.id)?.origin)
+        assertEquals(VoiceOrigin.CHAT, store.load(handsFree.id)?.origin)
+        val chat = voice.state(VoiceOrigin.CHAT)
+        assertEquals(VoiceInputPhase.FAILED, chat.phase)
+        assertNotNull(chat.failure)
+        assertTrue(
+            "the chat card must point at one of the recovered recordings",
+            chat.failure!!.recordingId == ptt.id || chat.failure!!.recordingId == handsFree.id
+        )
+        assertTrue(chat.failure!!.canRetry)
+        assertTrue(store.audioFile(ptt).isFile)
+        assertTrue(store.audioFile(handsFree).isFile)
+        assertNull(voice.state(VoiceOrigin.CALL_PTT).failure)
+        assertNull(voice.state(VoiceOrigin.CALL_HANDS_FREE).failure)
+    }
+
+    @Test
+    fun `restore never moves a call that is recording right now`() = runTest {
+        val voice = controller(this)
+        val capture = voice.beginCapture(
+            origin = VoiceOrigin.CALL_PTT,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en"
+        )!!
+        capture.file.writeBytes(ByteArray(1024) { 1 })
+
+        voice.restore()
+
+        assertEquals(VoiceOrigin.CALL_PTT, store.load(capture.recording.id)?.origin)
+        // recover() settles an interrupted capture to READY; the origin, which
+        // is what this guard protects, must not move.
+        assertEquals(VoiceRecordingState.READY, store.load(capture.recording.id)?.state)
+        assertTrue(capture.file.isFile)
+    }
+
+    @Test
     fun `a recognizer session has no audio, so retry asks to re-record`() = runTest {
         val voice = controller(this)
         val recording = voice.beginRecognizer(

@@ -23,6 +23,7 @@ import com.gotcha.audio.TtsEngine
 import com.gotcha.audio.VoiceCapture
 import com.gotcha.audio.VoiceFailureUi
 import com.gotcha.audio.VoiceInputController
+import com.gotcha.audio.VoiceInputPhase
 import com.gotcha.audio.VoiceOrigin
 import com.gotcha.audio.VoiceRecording
 import com.gotcha.data.ChatHistoryRepository
@@ -217,6 +218,10 @@ class CallSessionController(
      */
     fun startCall(): Boolean {
         if (isActive()) return false
+        if (panelOwnsMic()) {
+            onError(appContext.getString(R.string.voice_mic_in_use_panel))
+            return false
+        }
         // A previous call's mic/storage error has no recording behind it. It
         // must not make the new call look broken or block its mic.
         clearBlankCallFailures()
@@ -329,6 +334,12 @@ class CallSessionController(
         }
 
     fun startWakeWordCall(): Boolean {
+        // Checked before the flags move: a refused wake-word call must leave
+        // the controller exactly as it was, with the panel still recording.
+        if (panelOwnsMic()) {
+            onError(appContext.getString(R.string.voice_mic_in_use_panel))
+            return false
+        }
         handsFree = true
         autoEndOnReply = true
         if (!startCall()) {
@@ -364,7 +375,8 @@ class CallSessionController(
                         origin = VoiceOrigin.CALL_HANDS_FREE,
                         provider = provider,
                         model = s.sttApiModel,
-                        language = s.sttLanguage.ifBlank { language.iso639 }
+                        language = s.sttLanguage.ifBlank { language.iso639 },
+                        baseUrl = s.effectiveSttBaseUrl
                     )
                     val capture = callCapture
                     if (provider.isApiBased() && capture == null) {
@@ -699,6 +711,15 @@ class CallSessionController(
             )
         )
     }
+
+    /**
+     * True while the ball panel is dictating through the shared [SttEngine].
+     * Starting a call on top of it would cut the panel off mid-recording; the
+     * panel's own [VoiceInputController] state is the single source of truth,
+     * so both the ball button and the wake word hit the same check.
+     */
+    private fun panelOwnsMic(): Boolean =
+        voice.state(VoiceOrigin.BALL_PANEL).phase == VoiceInputPhase.RECORDING
 
     /**
      * Clears call-origin errors that have no recording behind them (the mic

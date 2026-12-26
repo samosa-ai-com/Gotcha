@@ -5,15 +5,14 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.gotcha.agent.MessageKind
 import com.gotcha.audio.AudioProvider
-import com.gotcha.audio.StoredFailure
 import com.gotcha.audio.SttEngine
 import com.gotcha.audio.SttFailureType
 import com.gotcha.audio.SttFailures
 import com.gotcha.audio.TtsEngine
 import com.gotcha.audio.VoiceInputController
+import com.gotcha.audio.VoiceInputPhase
 import com.gotcha.audio.VoiceOrigin
 import com.gotcha.audio.VoiceRecording
-import com.gotcha.audio.VoiceRecordingState
 import com.gotcha.audio.VoiceRecordingStore
 import com.gotcha.data.LlmProvider
 import com.gotcha.data.Settings
@@ -90,21 +89,25 @@ class CallSessionVoiceFailureTest {
         )
     }
 
-    private fun seedFailed(origin: VoiceOrigin = VoiceOrigin.CALL_PTT): VoiceRecording {
-        val recording = store.create(
+    /**
+     * A failed push-to-talk recording created through the *installed*
+     * controller, exactly like the call window does. A call sidecar sitting on
+     * disk when the controller starts is a recovered call and belongs to the
+     * chat now, so seeding one before [installController] would test the wrong
+     * path.
+     */
+    private fun liveFailedCall(origin: VoiceOrigin = VoiceOrigin.CALL_PTT): VoiceRecording {
+        val capture = voice.beginCapture(
             origin = origin,
             provider = AudioProvider.API,
             model = "whisper-1",
             language = "en",
             contentType = "audio/m4a"
         )!!
-        store.audioFile(recording).writeBytes(ByteArray(4096) { 9 })
-        return store.update(recording.id) {
-            it.copy(
-                state = VoiceRecordingState.FAILED,
-                failure = StoredFailure(SttFailureType.SERVER.name)
-            )
-        }!!
+        capture.file.writeBytes(ByteArray(4096) { 9 })
+        val recording = voice.markCaptured(capture, 1200)
+        voice.fail(recording, SttFailures.of(SttFailureType.SERVER, application.stringLookup()))
+        return store.load(recording.id)!!
     }
 
     private fun idle() {
@@ -124,22 +127,23 @@ class CallSessionVoiceFailureTest {
         ttsApiModel = "tts-1"
     )
 
-    /** A recognizer failure: no audio to send back, only what it already heard. */
-    private fun seedNoAudioFailure(origin: VoiceOrigin = VoiceOrigin.CALL_PTT): VoiceRecording {
-        val recording = store.create(
+    /** A live recognizer failure: no audio to send back, only what it already heard. */
+    private fun liveNoAudioFailure(origin: VoiceOrigin = VoiceOrigin.CALL_PTT): VoiceRecording {
+        val recording = voice.beginRecognizer(
             origin = origin,
             provider = AudioProvider.ANDROID,
             model = "android",
-            language = "en-US",
-            hasAudio = false
+            language = "en-US"
         )!!
-        return store.update(recording.id) {
-            it.copy(
-                state = VoiceRecordingState.FAILED,
-                failure = StoredFailure(SttFailureType.NETWORK.name),
-                partialTranscript = "half heard"
-            )
-        }!!
+        voice.fail(
+            recording,
+            SttFailures.fromSpeechCode(
+                android.speech.SpeechRecognizer.ERROR_NETWORK,
+                application.stringLookup()
+            ),
+            partial = "half heard"
+        )
+        return store.load(recording.id)!!
     }
 
     private fun await(timeoutMs: Long = 5_000, condition: () -> Boolean): Boolean {
@@ -155,8 +159,8 @@ class CallSessionVoiceFailureTest {
 
     @Test
     fun `a failed push-to-talk recording is visible with a retryable failure`() {
-        seedFailed()
         installController()
+        liveFailedCall()
 
         val failure = controller.currentVoiceFailure()
         assertNotNull("a failed call recording must stay on screen", failure)
@@ -168,8 +172,8 @@ class CallSessionVoiceFailureTest {
 
     @Test
     fun `cancel deletes the call recording`() {
-        val recording = seedFailed()
         installController()
+        val recording = liveFailedCall()
 
         controller.cancelVoiceFailure()
 
@@ -190,8 +194,8 @@ class CallSessionVoiceFailureTest {
                 sttApiModel = "whisper-1"
             )
         )
-        val recording = seedFailed()
         installController()
+        val recording = liveFailedCall()
 
         controller.retryVoiceTranscription()
 
@@ -208,8 +212,8 @@ class CallSessionVoiceFailureTest {
     @Test
     fun `ending a call hands a no-audio failure to the chat instead of deleting it`() {
         settingsRepository.save(apiSettings())
-        val recording = seedNoAudioFailure()
         installController()
+        val recording = liveNoAudioFailure()
         assertTrue(controller.startCall())
         assertNotNull(controller.currentVoiceFailure())
 
@@ -266,8 +270,8 @@ class CallSessionVoiceFailureTest {
     @Test
     fun `interrupting the agent keeps the pending recording`() {
         settingsRepository.save(apiSettings())
-        val recording = seedFailed()
         installController()
+        val recording = liveFailedCall()
         assertTrue(controller.startCall())
 
         controller.stopAgent()
@@ -280,8 +284,8 @@ class CallSessionVoiceFailureTest {
     @Test
     fun `using the partial text inserts it and releases the recording`() {
         settingsRepository.save(apiSettings())
-        val recording = seedNoAudioFailure()
         installController()
+        val recording = liveNoAudioFailure()
         assertTrue(controller.startCall())
 
         controller.usePartialVoiceTranscript()
@@ -299,9 +303,61 @@ class CallSessionVoiceFailureTest {
     }
 
     @Test
-    fun `a hands-free failure is shown too`() {
-        seedFailed(origin = VoiceOrigin.CALL_HANDS_FREE)
+    fun `a wake-word call and the ball button are refused while the panel is dictating`() {
+        settingsRepository.save(apiSettings())
         installController()
+        val capture = voice.beginCapture(
+            origin = VoiceOrigin.BALL_PANEL,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en",
+            contentType = "audio/m4a"
+        )!!
+        capture.file.writeBytes(ByteArray(4096) { 3 })
+        var error: String? = null
+        controller.onError = { error = it }
+
+        assertFalse("the shared mic is busy", controller.startWakeWordCall())
+        assertEquals(application.getString(com.gotcha.R.string.voice_mic_in_use_panel), error)
+        assertFalse(controller.isActive())
+        assertTrue("the panel recording must survive", capture.file.isFile)
+        assertEquals(VoiceInputPhase.RECORDING, voice.state(VoiceOrigin.BALL_PANEL).phase)
+
+        // The ball's call button goes through the same guard.
+        error = null
+        assertFalse(controller.startCall())
+        assertEquals(application.getString(com.gotcha.R.string.voice_mic_in_use_panel), error)
+        assertFalse(controller.isActive())
+
+        // Once the panel is done, calls start normally again.
+        voice.cancel(capture.recording.id)
+        assertTrue(controller.startCall())
+        controller.endCall()
+    }
+
+    @Test
+    fun `a hands-free call records the endpoint for retry`() {
+        settingsRepository.save(apiSettings())
+        installController()
+        assertTrue(controller.startWakeWordCall())
+
+        var handsFree: VoiceRecording? = null
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline && handsFree == null) {
+            shadowOf(Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofMillis(200))
+            handsFree = store.list().firstOrNull { it.origin == VoiceOrigin.CALL_HANDS_FREE }
+        }
+
+        assertNotNull("the hands-free loop never opened a recording", handsFree)
+        assertEquals("https://api.openai.com/v1", handsFree!!.baseUrl)
+        controller.endCall()
+    }
+
+    @Test
+    fun `a hands-free failure is shown too`() {
+        installController()
+        liveFailedCall(origin = VoiceOrigin.CALL_HANDS_FREE)
 
         val failure = controller.currentVoiceFailure()
         assertNotNull(failure)

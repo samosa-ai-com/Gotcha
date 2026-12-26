@@ -778,14 +778,17 @@ class AssistiveBallService : Service() {
     private val activityDepth = java.util.concurrent.atomic.AtomicInteger(0)
 
     /**
-     * The panel and the call share one microphone. Refuse honestly instead of
-     * cutting off (and losing) a panel recording that is still in progress.
+     * The panel and the call share one microphone. Refuse honestly (after
+     * telling the user) instead of cutting off a panel recording.
      */
+    private fun panelOwnsMicForCall(): Boolean {
+        if (!panelVoiceActive) return false
+        overlay.showError(getString(R.string.voice_mic_in_use_panel))
+        return true
+    }
+
     private fun startCallFromBall() {
-        if (panelVoiceActive) {
-            overlay.showError(getString(R.string.voice_mic_in_use_panel))
-            return
-        }
+        if (panelOwnsMicForCall()) return
         callController.startCall()
     }
 
@@ -1219,6 +1222,14 @@ class AssistiveBallService : Service() {
             // utterance could trigger this path again and again. The isSpeaking
             // collector re-arms as soon as the app goes quiet, which is the
             // moment listening should resume.
+            return
+        }
+        // The panel is dictating through the same STT engine. Do not start a
+        // call on top of it: keep the panel recording and its state intact,
+        // tell the user why, and re-arm the wake word for after they finish.
+        if (panelOwnsMicForCall()) {
+            com.gotcha.telemetry.Telemetry.track(com.gotcha.telemetry.TelemetryEvents.wakeWord(false))
+            maybeStartWakeWord()
             return
         }
         val s = settingsRepository.load()
