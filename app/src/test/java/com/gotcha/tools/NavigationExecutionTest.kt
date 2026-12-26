@@ -161,8 +161,47 @@ class NavigationExecutionTest {
         repeat(3) { enqueueContent("I can see Wi-Fi.") }
         val output = session().run()
         assertFalse(output.success)
-        assertTrue(output.finalAnswer.contains("Invalid navigator response: Return a single tool call without prose."))
+        assertTrue(
+            output.finalAnswer,
+            output.finalAnswer.contains(
+                "Invalid navigator response: Return exactly one tool call, including when completing."
+            )
+        )
         assertEquals(3, server.requestCount)
+    }
+
+    @Test fun `narration alongside one tool call is dispatched`() = runTest {
+        enqueueNarrated("Opening Wi-Fi now.", "tap_index" to """{"index":1}""")
+        var dispatched = ""
+        val output = session(steps = 1, execute = { name, _, _ ->
+            dispatched = name
+            ToolResult.ok("Gesture completed")
+        }).run()
+        assertEquals("tap_index", dispatched)
+        assertEquals(1, server.requestCount)
+        assertFalse(output.finalAnswer.contains("Invalid navigator response"))
+    }
+
+    @Test fun `narration does not relax the single call contract`() = runTest {
+        enqueueNarrated("Tapping Wi-Fi and finishing.", "tap_index" to """{"index":1}""", complete(1))
+        enqueueCalls(complete(2))
+        val output = session().run() // The fixture fails if the action is dispatched.
+        assertTrue(output.finalAnswer, output.success)
+        assertTrue(output.steps.isEmpty())
+        server.takeRequest()
+        val retry = server.takeRequest().body.readUtf8()
+        assertTrue(retry.contains("Correction: the previous navigator response was rejected"))
+    }
+
+    @Test fun `narration does not bypass completion evidence checks`() = runTest {
+        val unverifiable =
+            "ask_final_answer" to """{"status":"success","answer":"Wi-Fi is on","observation_id":1,"evidence_index":9}"""
+        enqueueNarrated("Wi-Fi is on.", unverifiable)
+        enqueueNarrated("Wi-Fi is on.", complete(2))
+        val output = session().run()
+        assertTrue(output.finalAnswer, output.success)
+        server.takeRequest()
+        assertTrue(server.takeRequest().body.readUtf8().contains("Success requires a labeled evidence_index"))
     }
 
     @Test fun `mixed action and completion are discarded before a corrected completion`() = runTest {
@@ -362,16 +401,25 @@ class NavigationExecutionTest {
     private fun enqueueContent(text: String) = enqueue(buildJsonObject { put("content", text) })
 
     private fun enqueueCalls(vararg calls: Pair<String, String>) = enqueue(buildJsonObject {
-        putJsonArray("tool_calls") {
-            calls.forEachIndexed { index, (name, args) ->
-                add(buildJsonObject {
-                    put("id", "call_$index")
-                    put("type", "function")
-                    putJsonObject("function") { put("name", name); put("arguments", args) }
-                })
-            }
-        }
+        putJsonArray("tool_calls") { addCalls(calls) }
     })
+
+    private fun enqueueNarrated(content: String, vararg calls: Pair<String, String>) = enqueue(buildJsonObject {
+        put("content", content)
+        putJsonArray("tool_calls") { addCalls(calls) }
+    })
+
+    private fun kotlinx.serialization.json.JsonArrayBuilder.addCalls(
+        calls: Array<out Pair<String, String>>
+    ) {
+        calls.forEachIndexed { index, (name, args) ->
+            add(buildJsonObject {
+                put("id", "call_$index")
+                put("type", "function")
+                putJsonObject("function") { put("name", name); put("arguments", args) }
+            })
+        }
+    }
 
     private fun enqueue(message: JsonObject) {
         val payload = buildJsonObject {

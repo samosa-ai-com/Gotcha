@@ -303,11 +303,17 @@ class AppNavigatorSession(
                 continue
             }
             unstableObservations = 0
-            val modelMessage = response.choices.firstOrNull()?.message
-            val reply = if (response.choices.size != 1 || modelMessage?.hasText == true) {
-                NavigatorReply.Invalid("Return a single tool call without prose.")
+            val modelMessage = response.choices.singleOrNull()?.message
+            // Models routinely narrate the step they are taking in `content` while also
+            // returning exactly one tool call (finish_reason=tool_calls). The narration is
+            // never executed or reported: the tool call alone is validated and dispatched,
+            // so rejecting the whole reply for it burned every retry on a usable answer.
+            val reply = if (modelMessage == null) {
+                NavigatorReply.Invalid(
+                    "Expected one model choice, but the server returned ${response.choices.size}."
+                )
             } else {
-                NavigatorReply.parse(modelMessage?.toolCalls.orEmpty(), screen)
+                NavigatorReply.parse(modelMessage.toolCalls.orEmpty(), screen)
             }
             when (reply) {
                 is NavigatorReply.Invalid -> {
