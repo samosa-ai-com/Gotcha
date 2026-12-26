@@ -86,6 +86,63 @@ class NavigationExecutionTest {
         assertEquals(3, server.requestCount)
     }
 
+    @Test fun `a pre-dispatch rejection does not prevent an evidence-based completion`() = runTest {
+        enqueueCalls("tap_index" to """{"index":1}""")
+        enqueueCalls(complete(2))
+        val output = session(execute = { _, _, _ ->
+            ToolResult.error("Element 1 is stale. Re-observe the screen.")
+        }).run()
+        assertTrue(output.finalAnswer, output.success)
+        assertFalse(output.finalAnswer.contains("may already have taken effect"))
+    }
+
+    @Test fun `a stale open app request is not a launch failure`() = runTest {
+        enqueueCalls("open_app" to """{"package_name":"test.app"}""")
+        enqueueCalls(complete(2))
+        val output = session(execute = { _, _, _ ->
+            ToolResult.error("The observed screen changed. Re-observe before acting.")
+        }).run()
+        assertTrue(output.finalAnswer, output.success)
+    }
+
+    @Test fun `safe rejection does not warn about a possible side effect`() = runTest {
+        enqueueCalls("tap_index" to """{"index":1}""")
+        val output = session(steps = 1, execute = { _, _, _ -> ToolResult.error("Gesture rejected before dispatch") }).run()
+        assertEquals(NavigationOutcome.FAILED, output.outcome)
+        assertFalse(output.finalAnswer.contains("may already have taken effect"))
+    }
+
+    @Test fun `interrupted gesture stays unverified until the screen shows a change`() = runTest {
+        var applied = false
+        enqueueCalls("tap_index" to """{"index":1}""")
+        enqueueCalls(complete(2))
+        enqueueCalls(complete(3))
+        val output = session(
+            read = { id ->
+                if (id >= 3) applied = true
+                navigatorObservation(id, label = if (applied) "Wi-Fi on" else "Wi-Fi")
+            },
+            execute = { _, _, _ -> ToolResult.error("Gesture interrupted").copy(effectUncertain = true) }
+        ).run()
+        assertTrue(output.finalAnswer, output.success)
+        assertTrue(output.finalAnswer.contains("Wi-Fi on"))
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun `environmental churn does not exhaust the response contract budget`() = runTest {
+        var reads = 0
+        enqueueContent("First malformed reply")
+        enqueueContent("Second malformed reply")
+        enqueueCalls(complete(3))
+        enqueueCalls(complete(4))
+        val output = session(read = { id ->
+            if (id == 3L && ++reads == 3) navigatorObservation(id, windowId = 2)
+            else navigatorObservation(id)
+        }).run()
+        assertTrue(output.finalAnswer, output.success)
+        assertEquals(4, server.requestCount)
+    }
+
     @Test fun `failed read invalidates observation and blocks the previous index`() = runTest {
         var reads = 0
         enqueueCalls("tap_index" to """{"index":1}""")
@@ -166,7 +223,9 @@ class NavigationExecutionTest {
     @Test fun `failed launch cannot be reported as a verified completion`() = runTest {
         enqueueCalls("open_app" to """{"package_name":"missing.app"}""")
         enqueueCalls(complete(2))
-        val output = session(steps = 2, execute = { _, _, _ -> ToolResult.error("No launchable app") }).run()
+        val output = session(steps = 2, execute = { _, _, _ ->
+            ToolResult.error("No launchable app").copy(appLaunchFailed = true)
+        }).run()
         assertFalse(output.success)
         assertTrue(output.finalAnswer.contains("No launchable app"))
     }
@@ -180,7 +239,7 @@ class NavigationExecutionTest {
     @Test fun `model error and secured capture stop explicitly`() = runTest {
         server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"invalid model"}}"""))
         assertTrue(session().run().finalAnswer.contains("model request failed"))
-        val secured = session(capture = { _, failure -> failure(6); null }).run()
+        val secured = session(capture = { _, failure -> failure(android.accessibilityservice.AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW); null }).run()
         assertEquals(NavigationOutcome.BLOCKED, secured.outcome)
         assertTrue(secured.finalAnswer.contains("secure screen"))
         assertEquals(1, server.requestCount)

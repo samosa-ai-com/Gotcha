@@ -1,5 +1,7 @@
 package com.gotcha.tools
 
+import android.accessibilityservice.AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
+import android.accessibilityservice.AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
 import android.app.KeyguardManager
 import android.content.Context
 import com.gotcha.agent.AgentEngine
@@ -131,7 +133,9 @@ class AppNavigatorSession(
     private val executeAction: (suspend (String, JsonObject, ScreenPerception.Observation) -> ToolResult)? = null,
     private val capture: suspend (ScreenPerception.Observation, (Int) -> Unit) -> ScreenPerception.CompressedScreenshot? =
         { observation, onFailure ->
-            ScreenPerception.compressScreenshot(drawGrid = true, observation = observation, onCaptureFailure = onFailure)
+            ScreenPerception.compressScreenshot(
+                drawGrid = true, observation = observation, allowFallback = false, onCaptureFailure = onFailure
+            )
         }
 ) {
     private val actionLog = mutableListOf<String>()
@@ -173,10 +177,12 @@ class AppNavigatorSession(
         val tools = ToolRegistry.toolsForNavigator()
         val maxSteps = settings.maxNavigationToolCalls.coerceIn(1, 100)
         val attempts = mutableListOf<Pair<NavigatorReply.Action, ScreenPerception.Observation>>()
-        var mutationUnverified = false
+        var launchFailed = false
         var pendingChange: ScreenPerception.Observation? = null
         var pendingPackage: String? = null
         var invalidReplies = 0
+        var unstableObservations = 0
+        var unverifiedCompletions = 0
         var noProgress = 0
         var feedback = ""
         for (step in 1..maxSteps) {
@@ -203,7 +209,7 @@ class AppNavigatorSession(
                 var image = before?.takeUnless { it.isRuntimePermissionPrompt() }?.let { current ->
                     withTimeoutOrNull(2000) { capture(current) { code -> captureError = code } }
                 }
-                if (before != null && captureError == CAPTURE_TOO_SOON) {
+                if (before != null && captureError == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
                     delay(350)
                     captureError = null
                     image = withTimeoutOrNull(2000) { capture(before) { code -> captureError = code } }
@@ -219,7 +225,7 @@ class AppNavigatorSession(
                 latest = null
                 continue
             }
-            if (captureError == SECURE_WINDOW_ERROR) {
+            if (captureError == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) {
                 latest = null
                 return stopped("Android protects this secure screen. Navigation is blocked.", blocked = true)
             }
@@ -229,7 +235,7 @@ class AppNavigatorSession(
             }
             if (screen == null || (screen.elements.isEmpty() && screenshot == null)) {
                 feedback = "No stable readable screen was available. Re-observing."
-                if (++invalidReplies >= MAX_INVALID) return stopped(feedback)
+                if (++unstableObservations >= MAX_UNSTABLE) return stopped(feedback)
                 continue
             }
             if (screen.isRuntimePermissionPrompt()) {
@@ -246,7 +252,7 @@ class AppNavigatorSession(
             }
             val pending = pendingChange
             if (pending != null && (pendingPackage?.let { screen.packageName == it } ?: !pending.sameContent(screen))) {
-                mutationUnverified = false
+                if (pendingPackage != null) launchFailed = false
                 pendingChange = null
                 pendingPackage = null
                 noProgress = 0
@@ -280,9 +286,10 @@ class AppNavigatorSession(
             if (!screen.matches(readScreen(screen.id))) {
                 latest = null
                 feedback = "The screen changed while deciding. Use the new observation."
-                if (++invalidReplies >= MAX_INVALID) return stopped(feedback)
+                if (++unstableObservations >= MAX_UNSTABLE) return stopped(feedback)
                 continue
             }
+            unstableObservations = 0
             val modelMessage = response.choices.firstOrNull()?.message
             val reply = if (response.choices.size != 1 || modelMessage?.hasText == true) {
                 NavigatorReply.Invalid("Return a single tool call without prose.")
@@ -296,9 +303,10 @@ class AppNavigatorSession(
                 }
                 is NavigatorReply.Completion -> {
                     if (reply.status != "success") return stopped(reply.answer, blocked = reply.status == "blocked")
-                    if (mutationUnverified) {
-                        feedback = "The previous change is still unverified. Inspect the outcome or report blocked."
-                        if (++invalidReplies >= MAX_INVALID) return stopped(feedback)
+                    if (pendingChange != null || launchFailed) {
+                        feedback = if (launchFailed) "The requested app launch is unverified. Inspect the outcome or report blocked."
+                            else "The previous change is still unverified. Inspect the outcome or report blocked."
+                        if (++unverifiedCompletions >= MAX_INVALID) return stopped(feedback)
                         continue
                     }
                     val evidence = screen.elements.first { it.index == reply.evidenceIndex }
@@ -329,14 +337,17 @@ class AppNavigatorSession(
                         )
                     }
                     val permission = result.needsPermission
-                    val current = if (mutates && permission == null) {
-                        possiblyApplied = possiblyApplied || result.success || reply.name in GESTURE_ACTIONS || result.effectUncertain
+                    val mayHaveApplied = mutates && permission == null && (result.success || result.effectUncertain)
+                    possiblyApplied = possiblyApplied || mayHaveApplied
+                    val current = if (mayHaveApplied) {
                         awaitScreenChange(screen, if (result.launchedPackage == null) 1800 else 4000, result.launchedPackage)
                     } else {
                         screen
                     }
                     latest = current
                     val changed = current != null && !screen.sameContent(current)
+                    // An activity alias belongs to its target's package. Cross-package redirects
+                    // cannot be verified by the original package and remain unconfirmed.
                     val launchVerified = result.launchedPackage != null && current?.packageName == result.launchedPackage
                     val verified = result.success && current?.isRuntimePermissionPrompt() != true &&
                         (!mutates || launchVerified || (result.launchedPackage == null && changed))
@@ -362,13 +373,18 @@ class AppNavigatorSession(
                         )
                     }
                     if (mutates) {
-                        mutationUnverified = !verified
-                        pendingChange = screen.takeIf { result.success && !verified && current?.isRuntimePermissionPrompt() != true }
-                        pendingPackage = result.launchedPackage
+                        if (verified) {
+                            pendingChange = null
+                            pendingPackage = null
+                            launchFailed = false
+                            unverifiedCompletions = 0
+                        } else if (mayHaveApplied) {
+                            pendingChange = screen
+                            pendingPackage = result.launchedPackage
+                        }
+                        if (result.appLaunchFailed || (result.launchedPackage != null && !launchVerified)) launchFailed = true
                         noProgress = if (verified) 0 else noProgress + 1
                         if (noProgress >= MAX_NO_PROGRESS) return stopped("No verified screen progress after several actions.")
-                    } else if (changed) {
-                        noProgress = 0
                     }
                     feedback = if (verified) "" else detail
                 }
@@ -438,12 +454,9 @@ class AppNavigatorSession(
     private companion object {
         const val MAX_INVALID = 3
         const val MAX_NO_PROGRESS = 3
-        // AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW (API 34).
-        const val SECURE_WINDOW_ERROR = 6
-        const val CAPTURE_TOO_SOON = 3
+        const val MAX_UNSTABLE = 3
         const val RESUME_GUIDANCE = "Permission granted. Use the new observation and action log. " +
             "Earlier actions may already have taken effect. Check before repeating any mutation."
-        val GESTURE_ACTIONS = setOf("tap", "tap_index", "long_press", "long_press_index", "swipe")
         val READ_ONLY_ACTIONS = setOf("sleep", "search_skills", "list_installed_apps")
         const val SYSTEM_PROMPT = """
 You are Gotcha's Android navigator. Use exactly one tool per observation. Do not return prose.

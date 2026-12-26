@@ -199,6 +199,7 @@ class SystemTool(
             val match = exact.singleOrNull() ?: matches.singleOrNull()
             if (match == null && matches.size > 1) {
                 return ToolResult.error("Multiple launchable apps match '$packageName'. Use an exact package name.")
+                    .copy(appLaunchFailed = true)
             }
             if (match != null) {
                 val intent = pm.getLaunchIntentForPackage(match.packageName)
@@ -212,9 +213,9 @@ class SystemTool(
             }
             ToolResult.error(
                 "No launchable app found matching '$packageName'. You may use list_installed_apps to find the correct name or package name."
-            )
+            ).copy(appLaunchFailed = true)
         } catch (e: Exception) {
-            ToolResult.error("Could not open app: ${e.message}")
+            ToolResult.error("Could not open app: ${e.message}").copy(appLaunchFailed = true)
         }
     }
 

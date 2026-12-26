@@ -620,31 +620,40 @@ class GotchaAccessibilityService : AccessibilityService() {
         return metrics.widthPixels to metrics.heightPixels
     }
 
-    suspend fun tapAt(x: Float, y: Float, stillValid: () -> Boolean = { true }): Boolean =
+    internal enum class GestureOutcome { COMPLETED, INTERRUPTED, REJECTED }
+
+    internal suspend fun tapAt(x: Float, y: Float, stillValid: () -> Boolean = { true }): GestureOutcome =
         gesture(x, y, x, y, 50, stillValid)
 
-    suspend fun longPressAt(x: Float, y: Float, stillValid: () -> Boolean = { true }): Boolean =
+    internal suspend fun longPressAt(x: Float, y: Float, stillValid: () -> Boolean = { true }): GestureOutcome =
         gesture(x, y, x, y, 1000, stillValid)
 
-    suspend fun swipe(
+    internal suspend fun swipe(
         x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 300, stillValid: () -> Boolean = { true }
-    ): Boolean = gesture(x1, y1, x2, y2, durationMs, stillValid)
+    ): GestureOutcome = gesture(x1, y1, x2, y2, durationMs, stillValid)
 
     private suspend fun gesture(
         x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long, stillValid: () -> Boolean
-    ): Boolean {
+    ): GestureOutcome {
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return gestureQueue.await(durationMs) { finish ->
+        var dispatched = false
+        val completed = gestureQueue.await(durationMs) { finish ->
             if (instance !== this || !stillValid()) return@await false
-            dispatchGesture(gesture, object : GestureResultCallback() {
+            dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)
                 override fun onCancelled(gestureDescription: GestureDescription?) = finish(false)
             }, null)
+            dispatched
+        }
+        return when {
+            completed -> GestureOutcome.COMPLETED
+            dispatched -> GestureOutcome.INTERRUPTED
+            else -> GestureOutcome.REJECTED
         }
     }
 

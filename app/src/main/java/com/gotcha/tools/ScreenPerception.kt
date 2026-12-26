@@ -1,5 +1,6 @@
 package com.gotcha.tools
 
+import android.accessibilityservice.AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -81,13 +82,19 @@ object ScreenPerception {
         quality: Int = 50,
         drawGrid: Boolean = false,
         observation: Observation? = null,
+        allowFallback: Boolean = true,
         onCaptureFailure: (Int) -> Unit = {}
     ): CompressedScreenshot? {
         return try {
             GotchaLog.d("ScreenCapture") { "compressScreenshot: starting capture..." }
-            val direct = GotchaAccessibilityService.instance?.takeScreenshotBitmap(mutable = drawGrid, onFailureCode = onCaptureFailure)
-            // Navigation uses the bound service only, including its secure-window denial.
-            val bytes = if (direct == null && observation == null) captureRawBytes(useAccessibility = false) else null
+            var secureWindow = false
+            val direct = GotchaAccessibilityService.instance?.takeScreenshotBitmap(mutable = drawGrid) { code ->
+                secureWindow = code == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
+                onCaptureFailure(code)
+            }
+            val bytes = if (direct == null && allowFallback && !secureWindow) {
+                captureRawBytes(useAccessibility = false)
+            } else null
             val bitmap = direct ?: bytes?.let {
                 BitmapFactory.decodeByteArray(it, 0, it.size, BitmapFactory.Options().apply {
                     inMutable = drawGrid

@@ -15,6 +15,7 @@ import com.gotcha.tools.AgentMode
 import com.gotcha.tools.FileResolver
 import com.gotcha.tools.ScreenPerception
 import com.gotcha.tools.ToolResult
+import com.gotcha.tools.navigatorObservation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -747,6 +748,51 @@ class AgentLoopTest {
 
         assertEquals(listOf(true, false), events.screenCaptureChrome)
         assertEquals(1, events.screenReadDoneCount)
+    }
+
+    @Test
+    fun `read_screen retries after a window change and attaches only the matched frame`() = runTest {
+        var reads = 0
+        var captures = 0
+        engine.injectReadScreenObservation(
+            observe = { id -> navigatorObservation(id, pkg = if (++reads == 1) "old.app" else "new.app") },
+            capture = { _, _ ->
+                ScreenPerception.CompressedScreenshot(if (++captures == 1) "stale-frame" else "fresh-frame", 100, 100, "jpeg", 20)
+            }
+        )
+
+        assertEquals(2, captures)
+        val message = engine.history.last().content.toString()
+        assertTrue(message.contains("new.app"))
+        assertTrue(message.contains("fresh-frame"))
+        assertFalse(message.contains("stale-frame"))
+    }
+
+    @Test
+    fun `read_screen keeps fresh text but no frame after two window changes`() = runTest {
+        var window = 0
+        engine.injectReadScreenObservation(
+            observe = { id -> navigatorObservation(id, windowId = ++window, label = "Window $window") },
+            capture = { _, _ -> ScreenPerception.CompressedScreenshot("stale-frame", 100, 100, "jpeg", 20) }
+        )
+
+        val message = engine.history.last().content.toString()
+        assertTrue(message.contains("Window 4"))
+        assertFalse(message.contains("stale-frame"))
+    }
+
+    @Test
+    fun `compressed read with an observation still consumes the projection fallback token`() = runTest {
+        val savedContext = ScreenPerception.appContext
+        try {
+            ScreenPerception.appContext = context
+            ScreenPerception.mediaProjectionResultData = android.content.Intent()
+            ScreenPerception.compressScreenshot(observation = navigatorObservation(1))
+            assertEquals(null, ScreenPerception.mediaProjectionResultData)
+        } finally {
+            ScreenPerception.appContext = savedContext
+            ScreenPerception.mediaProjectionResultData = null
+        }
     }
 
     @Test

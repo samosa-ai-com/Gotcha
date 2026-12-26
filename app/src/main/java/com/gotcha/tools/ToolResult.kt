@@ -16,7 +16,9 @@ data class ToolResult(
     /** Package requested by an app launch, for foreground verification. */
     val launchedPackage: String? = null,
     /** The tool failed after entry and the caller cannot assume its effect was rolled back. */
-    val effectUncertain: Boolean = false
+    val effectUncertain: Boolean = false,
+    /** App resolution or launch failed after reaching the app launch tool. */
+    val appLaunchFailed: Boolean = false
 ) {
     companion object {
         /** Marker for the WRITE_SETTINGS special app access (not a runtime permission). */

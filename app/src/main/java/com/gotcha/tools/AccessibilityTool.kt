@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 import com.gotcha.service.GotchaAccessibilityService
+import com.gotcha.service.GotchaAccessibilityService.GestureOutcome
 
 /**
  * Tier 3 — drives arbitrary app UIs through the [GotchaAccessibilityService].
@@ -40,10 +41,18 @@ class AccessibilityTool(private val context: Context) {
     }
 
     /** Tap either an on-screen element matching [text], or absolute coordinates. */
-    suspend fun tap(text: String?, x: Int?, y: Int?, observation: ScreenPerception.Observation? = null): ToolResult {
+    suspend fun tap(
+        text: String?,
+        x: Int?,
+        y: Int?,
+        observation: ScreenPerception.Observation? = null,
+        navigator: Boolean = false
+    ): ToolResult {
         val service = GotchaAccessibilityService.instance ?: return unavailable()
         return when {
-            !text.isNullOrBlank() && observation != null -> {
+            !text.isNullOrBlank() && !stillValid(observation) -> staleObservation()
+            !text.isNullOrBlank() && navigator && observation == null -> staleObservation()
+            !text.isNullOrBlank() && navigator && observation != null -> {
                 val index = matchingIndex(text, observation) ?: return ambiguousText()
                 tapByIndex(index, observation)
             }
@@ -57,14 +66,8 @@ class AccessibilityTool(private val context: Context) {
                     )
                 }
             x != null && y != null ->
-                if (service.tapAt(x.toFloat(), y.toFloat()) { stillValid(observation) }) {
-                    ToolResult.ok("Tapped at ($x, $y).")
-                } else {
-                    ToolResult.error(
-                        "The tap did not complete. It may have partially run — use " +
-                            "read_screen first to refresh state."
-                    )
-                }
+                service.tapAt(x.toFloat(), y.toFloat()) { stillValid(observation) }
+                    .toToolResult("Tapped at ($x, $y).")
             else -> ToolResult.error(
                 "Provide either 'text' to match, or both 'x' and 'y' coordinates. You may also use tap_index with " +
                     "an index from read_screen."
@@ -73,10 +76,18 @@ class AccessibilityTool(private val context: Context) {
     }
 
     /** Long-press either an on-screen element matching [text], or absolute coordinates. */
-    suspend fun longPress(text: String?, x: Int?, y: Int?, observation: ScreenPerception.Observation? = null): ToolResult {
+    suspend fun longPress(
+        text: String?,
+        x: Int?,
+        y: Int?,
+        observation: ScreenPerception.Observation? = null,
+        navigator: Boolean = false
+    ): ToolResult {
         val service = GotchaAccessibilityService.instance ?: return unavailable()
         return when {
-            !text.isNullOrBlank() && observation != null -> {
+            !text.isNullOrBlank() && !stillValid(observation) -> staleObservation()
+            !text.isNullOrBlank() && navigator && observation == null -> staleObservation()
+            !text.isNullOrBlank() && navigator && observation != null -> {
                 val index = matchingIndex(text, observation) ?: return ambiguousText()
                 longPressByIndex(index, observation)
             }
@@ -90,14 +101,8 @@ class AccessibilityTool(private val context: Context) {
                     )
                 }
             x != null && y != null ->
-                if (service.longPressAt(x.toFloat(), y.toFloat()) { stillValid(observation) }) {
-                    ToolResult.ok("Long-pressed at ($x, $y).")
-                } else {
-                    ToolResult.error(
-                        "The long press did not complete. It may have partially run — use " +
-                            "read_screen to verify the state before proceeding."
-                    )
-                }
+                service.longPressAt(x.toFloat(), y.toFloat()) { stillValid(observation) }
+                    .toToolResult("Long-pressed at ($x, $y).")
             else -> ToolResult.error(
                 "Provide either 'text' to match, or both 'x' and 'y' coordinates. You may also use long_press_index with " +
                     "an index from read_screen."
@@ -133,24 +138,14 @@ class AccessibilityTool(private val context: Context) {
                     x2.coerceIn(0, w - 1).toFloat(), y2.coerceIn(0, h - 1).toFloat()
                 )
             }
-            return if (service.swipe(sx, sy, ex, ey) { stillValid(observation) }) {
-                ToolResult.ok("Swiped from (${sx.toInt()}, ${sy.toInt()}) to (${ex.toInt()}, ${ey.toInt()}).")
-            } else {
-                ToolResult.error(
-                    "The swipe did not complete. Re-observe the screen before proceeding."
-                )
-            }
+            return service.swipe(sx, sy, ex, ey) { stillValid(observation) }
+                .toToolResult("Swiped from (${sx.toInt()}, ${sy.toInt()}) to (${ex.toInt()}, ${ey.toInt()}).")
         }
         val (width, height) = service.displaySize()
         val (sx, sy, ex, ey) = swipeGeometry(direction, android.graphics.Rect(0, 0, width, height), distance)
             ?: return ToolResult.error("Provide a direction (up/down/left/right) or explicit coordinates.")
-        return if (service.swipe(sx, sy, ex, ey, 500) { stillValid(observation) }) {
-            ToolResult.ok("Swiped $direction.")
-        } else {
-            ToolResult.error(
-                "The swipe did not complete. Re-observe the screen before proceeding."
-            )
-        }
+        return service.swipe(sx, sy, ex, ey, 500) { stillValid(observation) }
+            .toToolResult("Swiped $direction.")
     }
 
     private suspend fun swipeOnElement(
@@ -164,11 +159,8 @@ class AccessibilityTool(private val context: Context) {
         val bounds = visibleBounds(element, service) ?: return staleIndex(index)
         val (sx, sy, ex, ey) = swipeGeometry(direction, bounds, distance)
             ?: return ToolResult.error("Cannot scroll element $index in direction '$direction'.")
-        return if (service.swipe(sx, sy, ex, ey, 500) { stillValid(observation) }) {
-            ToolResult.ok("Swiped $direction on element $index.")
-        } else {
-            ToolResult.error("Swipe on element $index did not complete. Re-observe before proceeding.")
-        }
+        return service.swipe(sx, sy, ex, ey, 500) { stillValid(observation) }
+            .toToolResult("Swiped $direction on element $index.")
     }
 
     private fun visibleBounds(
@@ -187,6 +179,18 @@ class AccessibilityTool(private val context: Context) {
 
     private fun ambiguousText(): ToolResult =
         ToolResult.error("No unique element matches that label. Re-observe and choose an element index.")
+
+    private fun GestureOutcome.toToolResult(message: String): ToolResult = when (this) {
+        GestureOutcome.COMPLETED -> ToolResult.ok(message)
+        GestureOutcome.INTERRUPTED ->
+            ToolResult.error("The gesture did not complete. Re-observe and verify the state before proceeding.")
+                .copy(effectUncertain = true)
+        GestureOutcome.REJECTED ->
+            ToolResult.error("The gesture was not dispatched. Re-observe before proceeding.")
+    }
+
+    private fun staleObservation(): ToolResult =
+        ToolResult.error("The observed screen changed. Re-observe before acting.")
 
     private fun stillValid(observation: ScreenPerception.Observation?): Boolean =
         observation == null || observation.matches(ScreenPerception.observe(observation.id))
@@ -235,14 +239,8 @@ class AccessibilityTool(private val context: Context) {
         val bounds = visibleBounds(element, service) ?: return staleIndex(index)
         val cx = bounds.exactCenterX()
         val cy = bounds.exactCenterY()
-        return if (service.tapAt(cx, cy) { stillValid(observation) }) {
-            ToolResult.ok("Tapped element $index: \"${element.text.take(50)}\" at (${cx.toInt()}, ${cy.toInt()}).")
-        } else {
-            ToolResult.error(
-                "Tap on element $index did not complete. It may have partially run — use " +
-                    "read_screen to verify the state before proceeding."
-            )
-        }
+        return service.tapAt(cx, cy) { stillValid(observation) }
+            .toToolResult("Tapped element $index: \"${element.text.take(50)}\" at (${cx.toInt()}, ${cy.toInt()}).")
     }
 
     /** Long-press a UI element by its index from the numbered elements list. */
@@ -252,16 +250,8 @@ class AccessibilityTool(private val context: Context) {
         val bounds = visibleBounds(element, service) ?: return staleIndex(index)
         val cx = bounds.exactCenterX()
         val cy = bounds.exactCenterY()
-        return if (service.longPressAt(cx, cy) { stillValid(observation) }) {
-            ToolResult.ok(
-                "Long-pressed element $index: \"${element.text.take(50)}\" at (${cx.toInt()}, ${cy.toInt()})."
-            )
-        } else {
-            ToolResult.error(
-                "Long press on element $index did not complete. It may have partially run — use " +
-                    "read_screen to verify the state before proceeding."
-            )
-        }
+        return service.longPressAt(cx, cy) { stillValid(observation) }
+            .toToolResult("Long-pressed element $index: \"${element.text.take(50)}\" at (${cx.toInt()}, ${cy.toInt()}).")
     }
 
     fun pressKey(key: String): ToolResult {

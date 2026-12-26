@@ -2201,38 +2201,50 @@ class AgentEngine(
      * read_screen call and injects them as a vision user message so the LLM
      * can "see" the screen alongside structured element data.
      */
-    internal suspend fun injectReadScreenObservation() {
+    internal suspend fun injectReadScreenObservation(
+        observe: (Long) -> ScreenPerception.Observation? = { ScreenPerception.observe(it) },
+        capture: suspend (ScreenPerception.Observation?, (Int) -> Unit) -> ScreenPerception.CompressedScreenshot? =
+            { observation, onFailure ->
+                ScreenPerception.compressScreenshot(drawGrid = true, observation = observation, onCaptureFailure = onFailure)
+            }
+    ) {
         GotchaLog.d("ScreenCapture") { "Capturing a screen observation for read_screen" }
         screenObservation = null
         var observed: ScreenPerception.Observation? = null
-        val screenshot = try {
+        var screenshot: ScreenPerception.CompressedScreenshot? = null
+        var secureWindow = false
+        try {
             events.onScreenCaptureChrome(true)
             delay(SCREEN_CAPTURE_SETTLE_MS)
-            val before = ScreenPerception.observe(++screenGeneration)
-            var captureDenied = false
-            val frame = ScreenPerception.compressScreenshot(
-                drawGrid = true, observation = before,
-                onCaptureFailure = { error -> captureDenied = error != android.accessibilityservice.AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT }
-            )
-            if (!captureDenied && before != null && before.matches(ScreenPerception.observe(before.id))) {
-                observed = before
-                frame
-            } else {
-                null
+            for (attempt in 1..2) {
+                val before = observe(++screenGeneration)
+                val frame = capture(before) { error ->
+                    secureWindow = error == android.accessibilityservice.AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
+                }
+                if (secureWindow) break
+                val after = observe(screenGeneration)
+                if (before?.matches(after) == true || (before == null && after == null)) {
+                    observed = before
+                    screenshot = frame
+                    break
+                }
+                // A fresh hierarchy is useful even when the frame could not be paired.
+                observed = after
             }
         } finally {
             events.onScreenCaptureChrome(false)
         }
-        screenObservation = observed
         events.onScreenReadDone()
-        observed?.let { screen ->
-            val text = ScreenPerception.buildObservationText(screenshot, screen)
-            history += if (screenshot != null) visionUserMessage(text, screenshot.base64, screenshot.format)
-                else ChatMessage("user", JsonPrimitive(text))
-            if (screenshot != null) events.onUi(MessageKind.ASSISTANT, "[Screenshot captured for visual context]")
-        }
-        if (screenshot == null && ScreenPerception.mediaProjectionResultData == null) {
-            events.onPermissionRequest("special:screenshot_consent")
+        if (secureWindow) return
+        screenObservation = observed
+        val frame = screenshot
+        val text = observed?.let { ScreenPerception.buildObservationText(frame, it) }
+        if (frame != null) {
+            history += visionUserMessage(text ?: "[Screen State] Screenshot only. Indexed targets are unavailable.", frame.base64, frame.format)
+            events.onUi(MessageKind.ASSISTANT, "[Screenshot captured for visual context]")
+        } else {
+            if (text != null) history += ChatMessage("user", JsonPrimitive(text))
+            if (ScreenPerception.mediaProjectionResultData == null) events.onPermissionRequest("special:screenshot_consent")
         }
     }
 

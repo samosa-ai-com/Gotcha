@@ -186,7 +186,7 @@ class ToolExecutor(
                 if (navigator && (observation == null || !observation.matches(ScreenPerception.observe(observation.id)))) {
                     ToolResult.error("The observed screen changed. Re-observe before acting.")
                 } else {
-                    shellOutputGuard.label(tool, dispatch(tool, args, hiddenTools, observation))
+                    shellOutputGuard.label(tool, dispatch(tool, args, hiddenTools, observation, navigator))
                 }
             }
         } catch (e: CancellationException) {
@@ -274,7 +274,8 @@ class ToolExecutor(
         name: String,
         args: JsonObject,
         hidden: Set<String>,
-        observation: ScreenPerception.Observation?
+        observation: ScreenPerception.Observation?,
+        navigator: Boolean
     ): ToolResult {
         com.gotcha.connectors.ConnectorRegistry.toolHandler(name)?.let { return it.invoke(name, args) }
         return when (name) {
@@ -647,7 +648,7 @@ class ToolExecutor(
                     x = nx
                     y = ny
                 }
-                accessibilityTool.tap(text = args.requireString("text"), x = x, y = y, observation = observation)
+                accessibilityTool.tap(args.requireString("text"), x, y, observation, navigator)
             }
             "swipe" -> accessibilityTool.swipe(
                 direction = args.requireString("direction"),
@@ -678,7 +679,8 @@ class ToolExecutor(
                     text = args.requireString("text"),
                     x = x,
                     y = y,
-                    observation = observation
+                    observation = observation,
+                    navigator = navigator
                 )
             }
             "long_press_index" -> {
