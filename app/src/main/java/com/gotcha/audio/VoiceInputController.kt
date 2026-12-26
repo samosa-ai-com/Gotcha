@@ -218,7 +218,10 @@ class VoiceInputController(
         if (!file.isFile || file.length() == 0L) {
             val failure = SttFailures.of(SttFailureType.MISSING_AUDIO, stringLookup())
             store.update(recording.id) {
-                it.copy(state = VoiceRecordingState.FAILED, failure = failure.stored())
+                it.copy(
+                    state = VoiceRecordingState.FAILED,
+                    failure = failure.stored(recording.provider)
+                )
             }
             setFailure(recording, failure)
             onResult?.invoke(Result.failure(SttFailureException(failure)))
@@ -293,7 +296,10 @@ class VoiceInputController(
             store.update(recordingId) {
                 it.copy(
                     state = VoiceRecordingState.FAILED,
-                    failure = StoredFailure(SttFailureType.MISSING_AUDIO.name)
+                    failure = StoredFailure(
+                        SttFailureType.MISSING_AUDIO.name,
+                        provider = recording.provider
+                    )
                 )
             }
             setFailure(recording, SttFailures.of(SttFailureType.MISSING_AUDIO, stringLookup()))
@@ -341,7 +347,10 @@ class VoiceInputController(
         val keptPartial = partial.ifBlank { recording.partialTranscript }
         val failure = recording.failure
             ?: if (hasBytes || keptPartial.isNotBlank()) {
-                StoredFailure(SttFailureType.INTERRUPTED.name)
+                StoredFailure(
+                    SttFailureType.INTERRUPTED.name,
+                    provider = recording.provider
+                )
             } else {
                 null
             }
@@ -386,12 +395,12 @@ class VoiceInputController(
         val stored = store.update(recording.id) {
             it.copy(
                 state = VoiceRecordingState.FAILED,
-                failure = failure.stored(),
+                failure = failure.stored(recording.provider),
                 partialTranscript = partial.ifBlank { it.partialTranscript }
             )
         } ?: recording.copy(
             state = VoiceRecordingState.FAILED,
-            failure = failure.stored(),
+            failure = failure.stored(recording.provider),
             partialTranscript = partial
         )
         setFailure(stored, failure)

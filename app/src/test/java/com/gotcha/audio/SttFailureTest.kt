@@ -143,6 +143,103 @@ class SttFailureTest {
     }
 
     @Test
+    fun `a recovered API server failure keeps the HTTP message, not the device one`() {
+        // The reported after-relaunch bug: sidecar FAILED / SERVER / HTTP 500
+        // was rendered as "Device speech recognition server error".
+        val live = SttFailures.fromHttpCode(500, "upstream boom", strings)
+        val stored = live.stored(provider = AudioProvider.API.name)
+
+        val recovered = SttFailures.fromStored(stored, strings)
+
+        assertEquals(SttFailureType.SERVER, recovered.type)
+        assertEquals(live.message, recovered.message)
+        assertTrue(recovered.message.contains("500"))
+        assertFalse(recovered.message.contains("Device speech", ignoreCase = true))
+        assertEquals(500, recovered.httpCode)
+        assertTrue("a saved recording is retryable", recovered.retryable)
+    }
+
+    @Test
+    fun `a sidecar from before the provider field still recovers the HTTP message`() {
+        // 3bd93f05 wrote no provider; the status alone must be enough.
+        val stored = StoredFailure(
+            type = SttFailureType.SERVER.name,
+            detail = "upstream boom",
+            httpCode = 500
+        )
+
+        val recovered = SttFailures.fromStored(stored, strings)
+
+        assertEquals(SttFailures.fromHttpCode(500, "upstream boom", strings).message, recovered.message)
+        assertFalse(recovered.message.contains("Device speech", ignoreCase = true))
+    }
+
+    @Test
+    fun `an API server failure without a status is not called a device error`() {
+        val stored = StoredFailure(
+            type = SttFailureType.SERVER.name,
+            provider = AudioProvider.SAMOSA_AI.name
+        )
+
+        val recovered = SttFailures.fromStored(stored, strings)
+
+        assertEquals(strings(com.gotcha.R.string.voice_error_server), recovered.message)
+        assertFalse(recovered.message.contains("Device speech", ignoreCase = true))
+        assertTrue(recovered.retryable)
+    }
+
+    @Test
+    fun `recovered API network, auth, empty and unknown failures stay accurate`() {
+        val network = SttFailures.fromStored(
+            StoredFailure(type = SttFailureType.NETWORK.name, provider = AudioProvider.API.name),
+            strings
+        )
+        assertEquals(SttFailureType.NETWORK, network.type)
+        assertEquals(SttFailures.of(SttFailureType.NETWORK, strings).message, network.message)
+        assertTrue(network.retryable)
+
+        val auth = SttFailures.fromStored(
+            StoredFailure(
+                type = SttFailureType.AUTH.name,
+                httpCode = 401,
+                provider = AudioProvider.API.name
+            ),
+            strings
+        )
+        assertEquals(SttFailureType.AUTH, auth.type)
+        assertEquals(SttFailures.fromHttpCode(401, null, strings).message, auth.message)
+        assertFalse("a credential problem is not retryable as-is", auth.retryable)
+
+        val empty = SttFailures.fromStored(
+            StoredFailure(type = SttFailureType.EMPTY_TRANSCRIPT.name, provider = AudioProvider.API.name),
+            strings
+        )
+        assertEquals(SttFailures.of(SttFailureType.EMPTY_TRANSCRIPT, strings).message, empty.message)
+
+        val unknown = SttFailures.fromStored(
+            StoredFailure(type = SttFailureType.UNKNOWN.name, provider = AudioProvider.API.name),
+            strings
+        )
+        assertEquals(SttFailures.of(SttFailureType.UNKNOWN, strings).message, unknown.message)
+    }
+
+    @Test
+    fun `a recovered device recognizer failure keeps its wording`() {
+        val live = SttFailures.fromSpeechCode(SpeechRecognizer.ERROR_SERVER, strings)
+        val stored = live.stored(provider = AudioProvider.ANDROID.name)
+
+        val recovered = SttFailures.fromStored(stored, strings)
+
+        assertEquals(live.message, recovered.message)
+        assertEquals(SpeechRecognizer.ERROR_SERVER, recovered.recognizerCode)
+        assertTrue(recovered.message.contains("Device speech", ignoreCase = true))
+
+        // A code-less device failure keeps the legacy type-based sentence.
+        val legacy = SttFailures.fromStored(StoredFailure(type = SttFailureType.CONFIG.name), strings)
+        assertEquals(SttFailures.messageFor(SttFailureType.CONFIG, strings), legacy.message)
+    }
+
+    @Test
     fun `stored failures re-render in the current language`() {
         val stored = StoredFailure(
             type = SttFailureType.AUTH.name,

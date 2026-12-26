@@ -94,12 +94,19 @@ data class SttFailure(
     val httpCode: Int? = null,
     val retryable: Boolean = type.retryable
 ) {
-    /** The on-disk form: the type is enough to rebuild the message in any language. */
-    fun stored(): StoredFailure = StoredFailure(
+    /**
+     * The on-disk form. No user-facing text is stored: [provider], [type] and
+     * the codes are enough to rebuild the same sentence in any language.
+     *
+     * [provider] is the recording's provider name, so a recovered API failure
+     * is never described with the phone recognizer's wording.
+     */
+    fun stored(provider: String = ""): StoredFailure = StoredFailure(
         type = type.name,
         detail = detail,
         recognizerCode = recognizerCode,
-        httpCode = httpCode
+        httpCode = httpCode,
+        provider = provider
     )
 }
 
@@ -109,8 +116,18 @@ data class StoredFailure(
     val type: String = SttFailureType.UNKNOWN.name,
     val detail: String? = null,
     val recognizerCode: Int? = null,
-    val httpCode: Int? = null
-)
+    val httpCode: Int? = null,
+    /**
+     * Provider that produced the failure ("API", "SAMOSA_AI", "ANDROID").
+     * Empty in sidecars written before this field existed; readers must keep
+     * working without it.
+     */
+    val provider: String = ""
+) {
+    /** [provider] as an enum, or null when the sidecar predates it / is corrupt. */
+    val providerType: AudioProvider?
+        get() = runCatching { AudioProvider.valueOf(provider) }.getOrNull()
+}
 
 /** A [SttFailure] carried through a `Result<String>` without losing its classification. */
 class SttFailureException(val failure: SttFailure) : IOException(failure.message)
@@ -144,15 +161,37 @@ object SttFailures {
     fun of(type: SttFailureType, strings: StringLookup, detail: String? = null): SttFailure =
         SttFailure(type = type, message = messageFor(type, strings), detail = detail)
 
-    /** Rebuilds a stored failure in the current display language. */
+    /**
+     * Rebuilds a stored failure in the current display language.
+     *
+     * The message is rebuilt from the most specific thing the sidecar knows,
+     * in the same order the live path built it:
+     *
+     * - an HTTP status re-renders the endpoint sentence ("Server error (HTTP
+     *   500)…"), never the device-recognizer one;
+     * - an API-provider server failure without a status still gets the API
+     *   wording rather than "Device speech recognition server error";
+     * - everything else (including every device recognizer failure) keeps the
+     *   type-based sentence it always had.
+     *
+     * Sidecars written before the provider field existed use the HTTP status
+     * alone, which is exactly what the reported after-relaunch bug needed.
+     */
     fun fromStored(stored: StoredFailure, strings: StringLookup): SttFailure {
         val type = runCatching { SttFailureType.valueOf(stored.type) }.getOrDefault(SttFailureType.UNKNOWN)
+        val httpCode = stored.httpCode
+        val message = when {
+            httpCode != null -> HumanReadableError.fromHttpCode(httpCode, stored.detail, strings)
+            type == SttFailureType.SERVER && stored.providerType?.isApiBased() == true ->
+                strings(R.string.voice_error_server)
+            else -> messageFor(type, strings)
+        }
         return SttFailure(
             type = type,
-            message = messageFor(type, strings),
+            message = message,
             detail = stored.detail,
             recognizerCode = stored.recognizerCode,
-            httpCode = stored.httpCode
+            httpCode = httpCode
         )
     }
 

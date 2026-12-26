@@ -189,6 +189,60 @@ class VoiceInputControllerTest {
     }
 
     @Test
+    fun `an API server failure recovered after relaunch keeps its HTTP wording`() = runTest {
+        val seed = store.create(
+            origin = VoiceOrigin.CHAT,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en"
+        )!!
+        store.audioFile(seed).writeBytes(ByteArray(2048) { 4 })
+        store.update(seed.id) {
+            it.copy(
+                state = VoiceRecordingState.FAILED,
+                failure = StoredFailure(
+                    type = SttFailureType.SERVER.name,
+                    detail = "upstream boom",
+                    httpCode = 500,
+                    provider = AudioProvider.API.name
+                )
+            )
+        }
+
+        val voice = controller(this)
+
+        val failure = voice.state(VoiceOrigin.CHAT).failure
+        assertNotNull(failure)
+        assertTrue(failure!!.message.contains("500"))
+        assertFalse(
+            "an API failure must not be described as a device error",
+            failure.message.contains("Device speech", ignoreCase = true)
+        )
+        assertTrue("the saved audio is retryable", failure.canRetry)
+        assertTrue(store.audioFile(seed).isFile)
+    }
+
+    @Test
+    fun `a new failure writes its provider into the sidecar`() = runTest {
+        val voice = controller(this)
+        val capture = newCapture(voice)
+        val recording = voice.markCaptured(capture, 1000)
+
+        voice.fail(
+            recording,
+            SttFailures.fromHttpCode(500, "upstream boom", application.stringLookup())
+        )
+
+        val stored = store.load(recording.id)?.failure
+        assertNotNull(stored)
+        assertEquals(AudioProvider.API.name, stored!!.provider)
+        assertEquals(500, stored.httpCode)
+        // Reading it back never falls back to the device wording.
+        val recovered = SttFailures.fromStored(stored, application.stringLookup())
+        assertFalse(recovered.message.contains("Device speech", ignoreCase = true))
+    }
+
+    @Test
     fun `a recognizer session has no audio, so retry asks to re-record`() = runTest {
         val voice = controller(this)
         val recording = voice.beginRecognizer(

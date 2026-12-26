@@ -177,11 +177,12 @@ class VoiceRecordingStore(
                             // the honest one rather than a phantom silent card.
                             recording.copy(
                                 failure = StoredFailure(
-                                    if (recording.hasAudio) {
+                                    type = if (recording.hasAudio) {
                                         SttFailureType.MISSING_AUDIO.name
                                     } else {
                                         SttFailureType.UNKNOWN.name
-                                    }
+                                    },
+                                    provider = recording.provider
                                 )
                             )
                         }
@@ -299,7 +300,11 @@ class VoiceRecordingStore(
         VoiceRecordingState.TRANSCRIBING ->
             recording.copy(
                 state = VoiceRecordingState.FAILED,
-                failure = StoredFailure(SttFailureType.UNKNOWN.name, detail = "interrupted")
+                failure = StoredFailure(
+                    SttFailureType.UNKNOWN.name,
+                    detail = "interrupted",
+                    provider = recording.provider
+                )
             )
         else -> recording
     }
@@ -314,7 +319,11 @@ class VoiceRecordingStore(
         recording.failure != null && recording.state == VoiceRecordingState.FAILED -> recording
         else -> recording.copy(
             state = VoiceRecordingState.FAILED,
-            failure = StoredFailure(recording.failure?.type ?: SttFailureType.UNKNOWN.name, detail = "interrupted")
+            failure = StoredFailure(
+                recording.failure?.type ?: SttFailureType.UNKNOWN.name,
+                detail = "interrupted",
+                provider = recording.provider
+            )
         )
     }
 

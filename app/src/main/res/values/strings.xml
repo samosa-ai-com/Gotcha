@@ -1782,6 +1782,7 @@
     <string name="voice_error_unknown">Speech recognition failed.</string>
     <string name="voice_error_with_detail">Speech recognition failed: %1$s</string>
     <string name="voice_error_interrupted">This recording was interrupted before it could be transcribed.</string>
+    <string name="voice_error_server">The transcription server failed. Your recording is safe — retry it.</string>
     <string name="voice_error_recognizer_start">The speech recognizer couldn\'t start: %1$s</string>
     <string name="voice_error_kept">Your recording is saved on this phone. Retry it, or cancel to delete it.</string>
     <string name="voice_error_nothing_saved">Nothing could be saved for this attempt, so there is no recording to retry. Try again, or cancel.</string>
