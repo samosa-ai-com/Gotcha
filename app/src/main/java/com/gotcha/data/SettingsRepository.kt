@@ -157,6 +157,7 @@ data class Settings(
     val maxToolRounds: Int = 300,
     val maxRepeatedToolCalls: Int = 20,
     val maxNavigationToolCalls: Int = 30,
+    val saveNavigationDebugFrames: Boolean = false,
     /**
      * How many consecutive rounds may consist only of delegation tools
      * (`task`, `navigate_app`) before the run is stopped. A sub-agent hands
@@ -728,6 +729,7 @@ class SettingsRepository(context: Context) : SettingsStore {
         maxToolRounds = prefs.getInt(KEY_MAX_TOOL_ROUNDS, 300),
         maxRepeatedToolCalls = prefs.getInt(KEY_MAX_REPEATED_TOOL_CALLS, 20),
         maxNavigationToolCalls = prefs.getInt(KEY_MAX_NAVIGATION_TOOL_CALLS, 30),
+        saveNavigationDebugFrames = prefs.getBoolean(KEY_SAVE_NAVIGATION_DEBUG_FRAMES, false),
         maxConsecutiveDelegations = prefs.getInt(KEY_MAX_CONSECUTIVE_DELEGATIONS, 3),
         maxContextTokens = resolvedMaxContextTokens(),
         apiTimeoutSeconds = resolvedApiTimeoutSeconds(),
@@ -829,6 +831,7 @@ class SettingsRepository(context: Context) : SettingsStore {
             .putInt(KEY_MAX_TOOL_ROUNDS, settings.maxToolRounds)
             .putInt(KEY_MAX_REPEATED_TOOL_CALLS, settings.maxRepeatedToolCalls)
             .putInt(KEY_MAX_NAVIGATION_TOOL_CALLS, settings.maxNavigationToolCalls)
+            .putBoolean(KEY_SAVE_NAVIGATION_DEBUG_FRAMES, settings.saveNavigationDebugFrames)
             .putInt(KEY_MAX_CONSECUTIVE_DELEGATIONS, settings.maxConsecutiveDelegations)
             .putInt(KEY_MAX_CONTEXT_TOKENS, settings.maxContextTokens)
             .putLong(KEY_API_TIMEOUT, settings.apiTimeoutSeconds)
@@ -1038,6 +1041,7 @@ class SettingsRepository(context: Context) : SettingsStore {
         const val KEY_NAVIGATOR_MODEL = "navigator_model"
         const val KEY_MAX_TOOL_ROUNDS = "max_tool_rounds"
         const val KEY_MAX_REPEATED_TOOL_CALLS = "max_repeated_tool_calls"
+        private const val KEY_SAVE_NAVIGATION_DEBUG_FRAMES = "save_navigation_debug_frames"
         const val KEY_MAX_NAVIGATION_TOOL_CALLS = "max_navigation_tool_calls"
         const val KEY_MAX_CONSECUTIVE_DELEGATIONS = "max_consecutive_delegations"
         const val KEY_MAX_CONTEXT_TOKENS = "max_context_tokens"

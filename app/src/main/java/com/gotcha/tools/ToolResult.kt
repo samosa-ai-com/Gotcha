@@ -12,7 +12,11 @@ data class ToolResult(
     val message: String,
     val needsPermission: String? = null,
     /** Set when the host should show a Samosa AI / Pro nudge for this result. */
-    val upsell: com.gotcha.upsell.UpsellReason? = null
+    val upsell: com.gotcha.upsell.UpsellReason? = null,
+    /** Package requested by an app launch, for foreground verification. */
+    val launchedPackage: String? = null,
+    /** The tool failed after entry and the caller cannot assume its effect was rolled back. */
+    val effectUncertain: Boolean = false
 ) {
     companion object {
         /** Marker for the WRITE_SETTINGS special app access (not a runtime permission). */

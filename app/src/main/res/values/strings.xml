@@ -374,6 +374,7 @@
     <string name="ai_config_same_as_main_model">Same as main model</string>
     <string name="ai_config_max_tool_rounds">Max tool rounds</string>
     <string name="ai_config_max_repeated_tool_calls">Max repeated tool calls</string>
+    <string name="ai_config_save_navigation_debug_frames">Keep the last 8 navigation screenshots for debugging</string>
     <string name="ai_config_max_navigation_tool_calls">Max navigation tool calls</string>
     <string name="ai_config_max_consecutive_delegations">Max consecutive delegations</string>
     <string name="ai_config_max_context_tokens">Max context tokens</string>
@@ -1610,6 +1611,7 @@
 
     <!-- Chat runner and background hint -->
     <string name="runner_profile_updated">Assistant updated your profile: %1$s.</string>
+    <string name="runner_interrupted_effects">An earlier action may already have taken effect. Check before retrying.</string>
     <string name="runner_interrupted_by_user">Agent was interrupted by the user.</string>
     <string name="runner_interrupted_title">Interrupted: %1$s</string>
     <string name="runner_interrupted_title_anonymous">Task interrupted</string>

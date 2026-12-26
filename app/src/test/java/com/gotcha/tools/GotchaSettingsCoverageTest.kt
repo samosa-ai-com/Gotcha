@@ -123,6 +123,7 @@ class GotchaSettingsCoverageTest {
             "maxToolRounds" to LIMIT,
             "maxRepeatedToolCalls" to LIMIT,
             "maxNavigationToolCalls" to LIMIT,
+            "saveNavigationDebugFrames" to "Persisting screen contents requires explicit opt-in from the settings UI.",
             "maxConsecutiveDelegations" to LIMIT,
             "maxContextTokens" to LIMIT,
             "apiTimeoutSeconds" to LIMIT,

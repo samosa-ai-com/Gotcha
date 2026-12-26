@@ -2237,6 +2237,10 @@ object ToolDefinitions {
                     put("type", "string")
                     put("description", "One of: up, down, left, right.")
                 }
+                putJsonObject("distance") {
+                    put("type", "integer")
+                    put("description", "Optional directional scroll distance in native pixels.")
+                }
                 putJsonObject("index") {
                     put("type", "integer")
                     put("description", "Optional index of the UI element to swipe on.")
@@ -2346,6 +2350,10 @@ object ToolDefinitions {
             "Only available to Operator mode. Cannot be called from within a sub-agent.",
         schema {
             putJsonObject("properties") {
+                putJsonObject("leave_on_screen") {
+                    put("type", "boolean")
+                    put("description", "True when the user asks to land on the destination screen or continue there themselves.")
+                }
                 putJsonObject("task") {
                     put("type", "string")
                     put(

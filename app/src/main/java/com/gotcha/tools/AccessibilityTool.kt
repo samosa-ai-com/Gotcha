@@ -40,9 +40,13 @@ class AccessibilityTool(private val context: Context) {
     }
 
     /** Tap either an on-screen element matching [text], or absolute coordinates. */
-    fun tap(text: String?, x: Int?, y: Int?): ToolResult {
+    suspend fun tap(text: String?, x: Int?, y: Int?, observation: ScreenPerception.Observation? = null): ToolResult {
         val service = GotchaAccessibilityService.instance ?: return unavailable()
         return when {
+            !text.isNullOrBlank() && observation != null -> {
+                val index = matchingIndex(text, observation) ?: return ambiguousText()
+                tapByIndex(index, observation)
+            }
             !text.isNullOrBlank() ->
                 if (service.tapByText(text)) {
                     ToolResult.ok("Tapped an element matching \"$text\".")
@@ -53,11 +57,11 @@ class AccessibilityTool(private val context: Context) {
                     )
                 }
             x != null && y != null ->
-                if (service.tapAt(x.toFloat(), y.toFloat())) {
+                if (service.tapAt(x.toFloat(), y.toFloat()) { stillValid(observation) }) {
                     ToolResult.ok("Tapped at ($x, $y).")
                 } else {
                     ToolResult.error(
-                        "Could not dispatch the tap gesture. The accessibility service may be busy — you may try " +
+                        "The tap did not complete. It may have partially run — use " +
                             "read_screen first to refresh state."
                     )
                 }
@@ -69,9 +73,13 @@ class AccessibilityTool(private val context: Context) {
     }
 
     /** Long-press either an on-screen element matching [text], or absolute coordinates. */
-    fun longPress(text: String?, x: Int?, y: Int?): ToolResult {
+    suspend fun longPress(text: String?, x: Int?, y: Int?, observation: ScreenPerception.Observation? = null): ToolResult {
         val service = GotchaAccessibilityService.instance ?: return unavailable()
         return when {
+            !text.isNullOrBlank() && observation != null -> {
+                val index = matchingIndex(text, observation) ?: return ambiguousText()
+                longPressByIndex(index, observation)
+            }
             !text.isNullOrBlank() ->
                 if (service.longPressByText(text)) {
                     ToolResult.ok("Long-pressed an element matching \"$text\".")
@@ -82,12 +90,12 @@ class AccessibilityTool(private val context: Context) {
                     )
                 }
             x != null && y != null ->
-                if (service.longPressAt(x.toFloat(), y.toFloat())) {
+                if (service.longPressAt(x.toFloat(), y.toFloat()) { stillValid(observation) }) {
                     ToolResult.ok("Long-pressed at ($x, $y).")
                 } else {
                     ToolResult.error(
-                        "Could not dispatch the long-press gesture. The accessibility service may be busy — you may try " +
-                            "read_screen first to refresh state, then retry."
+                        "The long press did not complete. It may have partially run — use " +
+                            "read_screen to verify the state before proceeding."
                     )
                 }
             else -> ToolResult.error(
@@ -98,7 +106,7 @@ class AccessibilityTool(private val context: Context) {
     }
 
     /** Swipe in a named direction, or between explicit coordinates. */
-    fun swipe(
+    suspend fun swipe(
         direction: String?,
         x1: Int?,
         y1: Int?,
@@ -106,118 +114,102 @@ class AccessibilityTool(private val context: Context) {
         y2: Int?,
         normalized: Boolean = false,
         distance: Int? = null,
-        index: Int? = null
+        index: Int? = null,
+        observation: ScreenPerception.Observation? = null
     ): ToolResult {
         val service = GotchaAccessibilityService.instance ?: return unavailable()
         if (index != null) {
-            val result = swipeOnElement(service, direction, index)
-            if (result != null) return result
+            return swipeOnElement(service, direction, index, distance, observation)
         }
         if (x1 != null && y1 != null && x2 != null && y2 != null) {
+            val (w, h) = observation?.let { it.width to it.height } ?: service.displaySize()
             val (sx, sy, ex, ey) = if (normalized) {
-                val (w, h) = ScreenPerception.getScreenDimensions()
                 val s = ScreenPerception.normalizeToPixel(x1, y1, w, h)
                 val e = ScreenPerception.normalizeToPixel(x2, y2, w, h)
                 listOf(s.first.toFloat(), s.second.toFloat(), e.first.toFloat(), e.second.toFloat())
             } else {
-                listOf(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat())
+                listOf(
+                    x1.coerceIn(0, w - 1).toFloat(), y1.coerceIn(0, h - 1).toFloat(),
+                    x2.coerceIn(0, w - 1).toFloat(), y2.coerceIn(0, h - 1).toFloat()
+                )
             }
-            return if (service.swipe(sx, sy, ex, ey)) {
+            return if (service.swipe(sx, sy, ex, ey) { stillValid(observation) }) {
                 ToolResult.ok("Swiped from (${sx.toInt()}, ${sy.toInt()}) to (${ex.toInt()}, ${ey.toInt()}).")
             } else {
                 ToolResult.error(
-                    "Could not dispatch the swipe gesture. You may ensure the screen is not animating and try again."
+                    "The swipe did not complete. Re-observe the screen before proceeding."
                 )
             }
         }
-        val metrics = context.resources.displayMetrics
-        val w = metrics.widthPixels.toFloat()
-        val h = metrics.heightPixels.toFloat()
-        val scrollPx = distance?.toFloat()?.takeIf { it > 0f } ?: (h * 0.6f)
-        val (sx, sy, ex, ey) = when (direction?.lowercase()?.trim()) {
-            "up" -> listOf(w / 2, h * 0.2f, w / 2, h * 0.2f + scrollPx) // Scroll Up (physical swipe down)
-            "down" -> listOf(w / 2, h * 0.8f, w / 2, h * 0.8f - scrollPx) // Scroll Down (physical swipe up)
-            "left" -> listOf(w * 0.2f, h / 2, w * 0.2f + scrollPx, h / 2) // Scroll Left (physical swipe right)
-            "right" -> listOf(w * 0.8f, h / 2, w * 0.8f - scrollPx, h / 2) // Scroll Right (physical swipe left)
-            else -> return ToolResult.error(
-                "Provide a direction (up/down/left/right) or explicit x1,y1,x2,y2 coordinates."
-            )
-        }
-        return if (service.swipe(sx, sy, ex, ey, 500)) {
+        val (width, height) = service.displaySize()
+        val (sx, sy, ex, ey) = swipeGeometry(direction, android.graphics.Rect(0, 0, width, height), distance)
+            ?: return ToolResult.error("Provide a direction (up/down/left/right) or explicit coordinates.")
+        return if (service.swipe(sx, sy, ex, ey, 500) { stillValid(observation) }) {
             ToolResult.ok("Swiped $direction.")
         } else {
             ToolResult.error(
-                "Could not dispatch the swipe gesture. The screen may be animating — you could wait and try again."
+                "The swipe did not complete. Re-observe the screen before proceeding."
             )
         }
     }
 
-    /**
-     * Swipe within the bounds of the element at [index], or null to fall through
-     * to the coordinate/whole-screen paths when the element bounds are unusable.
-     */
-    private fun swipeOnElement(
+    private suspend fun swipeOnElement(
         service: GotchaAccessibilityService,
         direction: String?,
-        index: Int
-    ): ToolResult? {
-        val element = ScreenPerception.resolveElementByIndex(index)
-            ?: return ToolResult.error(
-                "No UI element with index $index found on screen. The screen may have changed — use read_screen " +
-                    "to refresh the element list."
-            )
-        val parts = element.bounds.split(",").map { it.trim().toIntOrNull() }
-        if (parts.size != 4 || parts.any { it == null }) return null
-        val cx = (parts[0]!! + parts[2]!!) / 2f
-        val top = parts[1]!!.toFloat()
-        val bottom = parts[3]!!.toFloat()
-        val left = parts[0]!!.toFloat()
-        val right = parts[2]!!.toFloat()
-        val h = bottom - top
-        val w = right - left
-        val (sx, sy, ex, ey) = when (direction?.lowercase()?.trim()) {
-            "up" -> listOf(cx, top + h * 0.2f, cx, top + h * 0.8f) // Scroll Up (physical swipe down)
-            "down" -> listOf(cx, top + h * 0.8f, cx, top + h * 0.2f) // Scroll Down (physical swipe up)
-            "left" -> listOf(
-                left + w * 0.2f,
-                (top + bottom) / 2f,
-                left + w * 0.8f,
-                (top + bottom) / 2f
-            ) // Scroll Left (physical swipe right)
-            "right" -> listOf(
-                left + w * 0.8f,
-                (top + bottom) / 2f,
-                left + w * 0.2f,
-                (top + bottom) / 2f
-            ) // Scroll Right (physical swipe left)
-            else -> return ToolResult.error(
-                "Provide a direction (up/down/left/right) when using index. You may also try swipe without an index to " +
-                    "scroll the whole screen."
-            )
-        }
-        return if (service.swipe(sx, sy, ex, ey, 500)) {
+        index: Int,
+        distance: Int?,
+        observation: ScreenPerception.Observation?
+    ): ToolResult {
+        val element = ScreenPerception.resolveElementByIndex(index, observation) ?: return staleIndex(index)
+        val bounds = visibleBounds(element, service) ?: return staleIndex(index)
+        val (sx, sy, ex, ey) = swipeGeometry(direction, bounds, distance)
+            ?: return ToolResult.error("Cannot scroll element $index in direction '$direction'.")
+        return if (service.swipe(sx, sy, ex, ey, 500) { stillValid(observation) }) {
             ToolResult.ok("Swiped $direction on element $index.")
         } else {
-            ToolResult.error("Could not dispatch the swipe gesture on element $index.")
+            ToolResult.error("Swipe on element $index did not complete. Re-observe before proceeding.")
         }
     }
 
+    private fun visibleBounds(
+        element: ScreenPerception.UiElement,
+        service: GotchaAccessibilityService
+    ): android.graphics.Rect? {
+        val parts = element.bounds.split(",").map { it.trim().toIntOrNull() }
+        if (parts.size != 4 || parts.any { it == null }) return null
+        val bounds = android.graphics.Rect(parts[0]!!, parts[1]!!, parts[2]!!, parts[3]!!)
+        val (width, height) = service.displaySize()
+        return bounds.takeIf { it.intersect(0, 0, width, height) }
+    }
+
+    private fun matchingIndex(text: String, observation: ScreenPerception.Observation): Int? =
+        observation.elements.singleOrNull { it.enabled && it.text.equals(text.trim(), ignoreCase = true) }?.index
+
+    private fun ambiguousText(): ToolResult =
+        ToolResult.error("No unique element matches that label. Re-observe and choose an element index.")
+
+    private fun stillValid(observation: ScreenPerception.Observation?): Boolean =
+        observation == null || observation.matches(ScreenPerception.observe(observation.id))
+
+    private fun staleIndex(index: Int): ToolResult =
+        ToolResult.error("Element $index is missing or stale. Re-observe the screen before taking another action.")
+
     /** Type text into the currently focused input field or target an element directly by index. */
-    fun inputText(text: String, index: Int? = null): ToolResult {
+    fun inputText(
+        text: String,
+        index: Int? = null,
+        observation: ScreenPerception.Observation? = null
+    ): ToolResult {
         val service = GotchaAccessibilityService.instance ?: return unavailable()
         if (index != null) {
-            val element = ScreenPerception.resolveElementByIndex(index)
-                ?: return ToolResult.error(
-                    "No UI element with index $index found on screen. The screen may have changed — use " +
-                        "read_screen to refresh the element list"
-                )
-            if (service.typeTextIntoNodeByBounds(element.bounds, text)) {
-                return ToolResult.ok("Typed \"$text\" into element $index.")
+            val element = ScreenPerception.resolveElementByIndex(index, observation) ?: return staleIndex(index)
+            if (element.editable && service.typeTextIntoNodeByBounds(element.bounds, element.resourceId, text)) {
+                return ToolResult.ok("Entered text in element $index.")
             }
-            // Fall through if direct setting fails, maybe it wasn't editable via ACTION_SET_TEXT
+            return ToolResult.error("Element $index did not accept text. Re-observe and select an editable field.")
         }
         return if (service.typeText(text)) {
-            ToolResult.ok("Typed \"$text\" into the focused field.")
+            ToolResult.ok("Entered text in the focused field.")
         } else {
             ToolResult.error("No editable field is focused. Try passing the index of the text field.")
         }
@@ -237,59 +229,41 @@ class AccessibilityTool(private val context: Context) {
     }
 
     /** Tap a UI element by its index from the numbered elements list. */
-    fun tapByIndex(index: Int): ToolResult {
+    suspend fun tapByIndex(index: Int, observation: ScreenPerception.Observation? = null): ToolResult {
         val service = GotchaAccessibilityService.instance ?: return unavailable()
-        val element = ScreenPerception.resolveElementByIndex(index)
-            ?: return ToolResult.error(
-                "No UI element with index $index found on screen. The screen may have changed — use read_screen " +
-                    "to refresh the element list."
-            )
-        val parts = element.bounds.split(",").map { it.trim().toIntOrNull() }
-        if (parts.size != 4 || parts.any { it == null }) {
-            return ToolResult.error("Invalid bounds for element $index.")
-        }
-        val cx = (parts[0]!! + parts[2]!!) / 2f
-        val cy = (parts[1]!! + parts[3]!!) / 2f
-        return if (service.tapAt(cx, cy)) {
+        val element = ScreenPerception.resolveElementByIndex(index, observation) ?: return staleIndex(index)
+        val bounds = visibleBounds(element, service) ?: return staleIndex(index)
+        val cx = bounds.exactCenterX()
+        val cy = bounds.exactCenterY()
+        return if (service.tapAt(cx, cy) { stillValid(observation) }) {
             ToolResult.ok("Tapped element $index: \"${element.text.take(50)}\" at (${cx.toInt()}, ${cy.toInt()}).")
         } else {
             ToolResult.error(
-                "Could not dispatch the tap gesture for element $index. The accessibility service may be busy — try " +
-                    "read_screen first and retry."
+                "Tap on element $index did not complete. It may have partially run — use " +
+                    "read_screen to verify the state before proceeding."
             )
         }
     }
 
     /** Long-press a UI element by its index from the numbered elements list. */
-    fun longPressByIndex(index: Int): ToolResult {
+    suspend fun longPressByIndex(index: Int, observation: ScreenPerception.Observation? = null): ToolResult {
         val service = GotchaAccessibilityService.instance ?: return unavailable()
-        val element = ScreenPerception.resolveElementByIndex(index)
-            ?: return ToolResult.error(
-                "No UI element with index $index found on screen. The screen may have changed — use read_screen " +
-                    "to refresh the element list."
-            )
-        val parts = element.bounds.split(",").map { it.trim().toIntOrNull() }
-        if (parts.size != 4 || parts.any { it == null }) {
-            return ToolResult.error("Invalid bounds for element $index.")
-        }
-        val cx = (parts[0]!! + parts[2]!!) / 2f
-        val cy = (parts[1]!! + parts[3]!!) / 2f
-        return if (service.longPressAt(cx, cy)) {
+        val element = ScreenPerception.resolveElementByIndex(index, observation) ?: return staleIndex(index)
+        val bounds = visibleBounds(element, service) ?: return staleIndex(index)
+        val cx = bounds.exactCenterX()
+        val cy = bounds.exactCenterY()
+        return if (service.longPressAt(cx, cy) { stillValid(observation) }) {
             ToolResult.ok(
                 "Long-pressed element $index: \"${element.text.take(50)}\" at (${cx.toInt()}, ${cy.toInt()})."
             )
         } else {
             ToolResult.error(
-                "Could not dispatch the long-press gesture for element $index. The accessibility service may be busy — try " +
-                    "read_screen first and retry."
+                "Long press on element $index did not complete. It may have partially run — use " +
+                    "read_screen to verify the state before proceeding."
             )
         }
     }
 
-    /**
-     * Press a system key or perform a common navigation action.
-     * For "enter", clicks the currently focused input element.
-     */
     fun pressKey(key: String): ToolResult {
         val k = key.lowercase().trim()
         val globalKeys = setOf("back", "home", "recents", "notifications", "quick_settings", "lock_screen")
@@ -301,21 +275,19 @@ class AccessibilityTool(private val context: Context) {
                 val result = try {
                     val focused = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                     if (focused != null) {
-                        var clicked = false
-                        if (Build.VERSION.SDK_INT >= 33) {
-                            clicked = focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                        try {
+                            Build.VERSION.SDK_INT >= 33 &&
+                                focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                        } finally {
+                            focused.recycle()
                         }
-                        if (!clicked) {
-                            clicked = focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                        }
-                        clicked
                     } else {
                         false
                     }
                 } finally { try { root?.recycle() } catch (_: Exception) { } }
                 if (result) return ToolResult.ok("Pressed Enter.")
             } catch (_: Exception) { }
-            return ToolResult.error("Could not press Enter. No focused element found.")
+            return ToolResult.error("The focused field did not accept Enter. Re-observe and use a visible submit control.")
         }
         return ToolResult.error(
             "Unknown key '$key'. Valid: ${(globalKeys + "enter").joinToString(", ")}."
@@ -344,5 +316,29 @@ class AccessibilityTool(private val context: Context) {
             "This action needs the Gotcha accessibility service, which is switched off. " +
                 "I have opened Accessibility settings — please enable Gotcha there and ask again."
         )
+    }
+}
+
+internal fun swipeGeometry(
+    direction: String?,
+    bounds: android.graphics.Rect,
+    distance: Int?
+): List<Float>? {
+    val key = direction?.lowercase()?.trim()
+    val horizontal = key == "left" || key == "right"
+    if (!horizontal && key != "up" && key != "down") return null
+    val start = if (horizontal) bounds.left else bounds.top
+    val length = if (horizontal) bounds.width() else bounds.height()
+    if (length < 2) return null
+    val forward = key == "right" || key == "down"
+    val from = start + (length - 1) * if (forward) 0.8f else 0.2f
+    val amount = distance?.takeIf { it > 0 }?.toFloat() ?: length * 0.6f
+    val to = (from + if (forward) -amount else amount).coerceIn(start.toFloat(), (start + length - 1).toFloat())
+    return if (horizontal) {
+        val y = bounds.exactCenterY()
+        listOf(from, y, to, y)
+    } else {
+        val x = bounds.exactCenterX()
+        listOf(x, from, x, to)
     }
 }

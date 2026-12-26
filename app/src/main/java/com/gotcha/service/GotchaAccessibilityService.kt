@@ -36,6 +36,9 @@ data class ScreenNodeText(val text: String, val bounds: android.graphics.Rect)
 @Suppress("TooManyFunctions")
 class GotchaAccessibilityService : AccessibilityService() {
 
+    private val gestureQueue = GestureQueue()
+    internal val windowGeneration = java.util.concurrent.atomic.AtomicLong()
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -52,6 +55,7 @@ class GotchaAccessibilityService : AccessibilityService() {
         if (event == null) return
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (event.packageName?.toString() != packageName) windowGeneration.incrementAndGet()
             val intent = android.content.Intent("com.gotcha.action.APP_CHANGED").apply {
                 setPackage(packageName)
             }
@@ -157,7 +161,10 @@ class GotchaAccessibilityService : AccessibilityService() {
      * flow to give the LLM vision context alongside [dumpScreenText].
      */
     @RequiresApi(Build.VERSION_CODES.R)
-    suspend fun takeScreenshotBitmap(): Bitmap? {
+    suspend fun takeScreenshotBitmap(
+        mutable: Boolean = false,
+        onFailureCode: (Int) -> Unit = {}
+    ): Bitmap? {
         return suspendCancellableCoroutine { cont ->
             try {
                 takeScreenshot(
@@ -166,18 +173,25 @@ class GotchaAccessibilityService : AccessibilityService() {
                     object : AccessibilityService.TakeScreenshotCallback {
                         override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
                             val bitmap = try {
-                                Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
-                                    ?.copy(Bitmap.Config.ARGB_8888, false)
+                                val hardware = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                                try {
+                                    hardware?.copy(Bitmap.Config.ARGB_8888, mutable)
+                                } finally {
+                                    hardware?.recycle()
+                                }
                             } catch (_: Throwable) {
                                 null
                             } finally {
                                 screenshot.hardwareBuffer.close()
                             }
-                            if (cont.isActive) cont.resume(bitmap)
+                            if (cont.isActive) cont.resume(bitmap) else bitmap?.recycle()
                         }
 
                         override fun onFailure(errorCode: Int) {
-                            if (cont.isActive) cont.resume(null)
+                            if (cont.isActive) {
+                                onFailureCode(errorCode)
+                                cont.resume(null)
+                            }
                         }
                     }
                 )
@@ -551,45 +565,42 @@ class GotchaAccessibilityService : AccessibilityService() {
         return ok
     }
 
-    /** Type [text] into a specific node matching the given bounds (left, top, right, bottom). */
-    fun typeTextIntoNodeByBounds(boundsStr: String, text: String): Boolean {
-        val targetBounds = android.graphics.Rect()
-        try {
-            val parts = boundsStr.split(",").map { it.trim().toInt() }
-            if (parts.size == 4) {
-                targetBounds.set(parts[0], parts[1], parts[2], parts[3])
-            } else {
-                return false
-            }
-        } catch (_: Exception) {
-            return false
-        }
-
+    /** Only write when exactly one current editable node matches the observed target. */
+    fun typeTextIntoNodeByBounds(boundsStr: String, resourceId: String?, text: String): Boolean {
+        val parts = boundsStr.split(",").map { it.trim().toIntOrNull() }
+        if (parts.size != 4 || parts.any { it == null }) return false
+        val target = android.graphics.Rect(parts[0]!!, parts[1]!!, parts[2]!!, parts[3]!!)
         val root = rootInActiveWindow ?: return false
         var match: AccessibilityNodeInfo? = null
+        var ambiguous = false
 
-        fun search(node: AccessibilityNodeInfo?) {
-            if (node == null || match != null) return
-            if (node.isVisibleToUser) {
+        fun search(node: AccessibilityNodeInfo) {
+            if (ambiguous || !node.isVisibleToUser) return
+            if (node.isEditable && node.isEnabled && (resourceId == null || resourceId == node.viewIdResourceName)) {
                 val bounds = android.graphics.Rect()
                 node.getBoundsInScreen(bounds)
-                if (bounds == targetBounds) {
-                    match = AccessibilityNodeInfo.obtain(node)
-                    return
+                if (bounds == target) {
+                    if (match == null) match = AccessibilityNodeInfo.obtain(node)
+                    else ambiguous = true
                 }
             }
-            for (i in 0 until node.childCount) {
-                search(node.getChild(i))
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: continue
+                try {
+                    search(child)
+                } finally {
+                    child.recycle()
+                }
             }
         }
 
-        search(root)
-        root.recycle()
-
-        val nodeToEdit = match ?: return false
-        val ok = setTextOnNode(nodeToEdit, text)
-        nodeToEdit.recycle()
-        return ok
+        return try {
+            search(root)
+            !ambiguous && match?.let { setTextOnNode(it, text) } == true
+        } finally {
+            match?.recycle()
+            root.recycle()
+        }
     }
 
     private fun setTextOnNode(node: AccessibilityNodeInfo, text: String): Boolean {
@@ -600,25 +611,43 @@ class GotchaAccessibilityService : AccessibilityService() {
     }
 
     /** Dispatch a tap gesture at absolute screen coordinates (API 24+). */
-    fun tapAt(x: Float, y: Float): Boolean = gesture(x, y, x, y, 50)
+    internal val connectionId = connectionIds.incrementAndGet()
 
-    fun longPressAt(x: Float, y: Float): Boolean = gesture(x, y, x, y, 1000)
+    internal fun displaySize(): Pair<Int, Int> {
+        val metrics = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION")
+        getSystemService(android.view.WindowManager::class.java).defaultDisplay.getRealMetrics(metrics)
+        return metrics.widthPixels to metrics.heightPixels
+    }
 
-    /** Dispatch a swipe gesture between two points. */
-    fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 300): Boolean =
-        gesture(x1, y1, x2, y2, durationMs)
+    suspend fun tapAt(x: Float, y: Float, stillValid: () -> Boolean = { true }): Boolean =
+        gesture(x, y, x, y, 50, stillValid)
 
-    private fun gesture(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean {
+    suspend fun longPressAt(x: Float, y: Float, stillValid: () -> Boolean = { true }): Boolean =
+        gesture(x, y, x, y, 1000, stillValid)
+
+    suspend fun swipe(
+        x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 300, stillValid: () -> Boolean = { true }
+    ): Boolean = gesture(x1, y1, x2, y2, durationMs, stillValid)
+
+    private suspend fun gesture(
+        x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long, stillValid: () -> Boolean
+    ): Boolean {
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs.coerceIn(1, 60_000))
+        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return dispatchGesture(gesture, null, null)
+        return gestureQueue.await(durationMs) { finish ->
+            if (instance !== this || !stillValid()) return@await false
+            dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)
+                override fun onCancelled(gestureDescription: GestureDescription?) = finish(false)
+            }, null)
+        }
     }
 
-    /** Perform a global action by name; returns false for unknown names. */
     fun performGlobal(action: String): Boolean {
         val code = when (action.lowercase().trim()) {
             "back" -> GLOBAL_ACTION_BACK
@@ -633,6 +662,8 @@ class GotchaAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private val connectionIds = java.util.concurrent.atomic.AtomicLong()
+
         /** The live service instance while the user has it enabled; null otherwise. */
         @Volatile
         var instance: GotchaAccessibilityService? = null

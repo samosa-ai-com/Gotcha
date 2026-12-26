@@ -108,6 +108,7 @@ fun AiConfigScreen(
     var maxToolRounds by remember { mutableStateOf(initial.maxToolRounds.toString()) }
     var maxRepeatedToolCalls by remember { mutableStateOf(initial.maxRepeatedToolCalls.toString()) }
     var maxNavigationToolCalls by remember { mutableStateOf(initial.maxNavigationToolCalls.toString()) }
+    var saveNavigationDebugFrames by remember { mutableStateOf(initial.saveNavigationDebugFrames) }
     var maxConsecutiveDelegations by remember { mutableStateOf(initial.maxConsecutiveDelegations.toString()) }
     var maxContextTokens by remember { mutableStateOf(initial.maxContextTokens.toString()) }
     var apiTimeoutSeconds by remember { mutableStateOf(initial.apiTimeoutSeconds.toString()) }
@@ -178,6 +179,7 @@ fun AiConfigScreen(
         maxToolRounds = maxToolRounds.toIntOrNull()?.takeIf { it > 0 } ?: 300,
         maxRepeatedToolCalls = maxRepeatedToolCalls.toIntOrNull()?.takeIf { it > 0 } ?: 20,
         maxNavigationToolCalls = maxNavigationToolCalls.toIntOrNull()?.takeIf { it > 0 } ?: 30,
+        saveNavigationDebugFrames = saveNavigationDebugFrames,
         maxConsecutiveDelegations = maxConsecutiveDelegations.toIntOrNull()?.takeIf { it > 0 } ?: 3,
         maxContextTokens = maxContextTokens.toIntOrNull()?.takeIf { it > 0 } ?: DEFAULT_MAX_CONTEXT_TOKENS,
         apiTimeoutSeconds = apiTimeoutSeconds.toLongOrNull()?.takeIf { it >= 0 } ?: DEFAULT_API_TIMEOUT_SECONDS
@@ -604,6 +606,11 @@ fun AiConfigScreen(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth()
+            )
+            SettingsToggleRow(
+                label = stringResource(R.string.ai_config_save_navigation_debug_frames),
+                checked = saveNavigationDebugFrames,
+                onCheckedChange = { saveNavigationDebugFrames = it }
             )
             OutlinedTextField(
                 value = maxConsecutiveDelegations,

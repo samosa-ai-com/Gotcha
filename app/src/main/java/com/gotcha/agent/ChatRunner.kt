@@ -703,7 +703,10 @@ class ChatRunner(private val app: Application) : AgentEvents {
             engine.run(agent)
         } catch (_: CancellationException) {
             stopped = true
-            appendTranscript(MessageKind.ERROR, app.getString(R.string.runner_interrupted_by_user))
+            val warning = if (engine.navigationStartedThisRun) {
+                " " + app.getString(R.string.runner_interrupted_effects)
+            } else ""
+            appendTranscript(MessageKind.ERROR, app.getString(R.string.runner_interrupted_by_user) + warning)
             // The interrupt may have orphaned an assistant with tool_calls but no
             // matching tool results. Repair it in NonCancellable before the next
             // turn is built — otherwise the provider 400s every later request.
@@ -1283,13 +1286,19 @@ class ChatRunner(private val app: Application) : AgentEvents {
     private suspend fun reportInterruptedRun() {
         val sessionId = runMarker.interruptedSession() ?: return
         historyRepository.loadSession(sessionId)?.let { session ->
+            val pendingNavigation = session.messages.lastOrNull { it.role == "assistant" }
+                ?.toolCalls.orEmpty().any { it.function.name == "navigate_app" }
+            val warning = if (pendingNavigation) " " + app.getString(R.string.runner_interrupted_effects) else ""
             // A legacy chat without a saved transcript is rebuilt from its history on
             // open; a lone notice would replace all of it.
             val shown = if (session.displayMessages.isEmpty()) {
                 session.displayMessages
             } else {
                 val nextId = session.displayMessages.maxOf { it.id } + 1
-                session.displayMessages + UiMessage(nextId, MessageKind.ERROR, app.getString(R.string.runner_interrupted_notice))
+                session.displayMessages + UiMessage(
+                    nextId, MessageKind.ERROR,
+                    app.getString(R.string.runner_interrupted_notice) + warning
+                )
             }
             historyRepository.saveSession(
                 session.copy(messages = closeOrphanedToolCalls(session.messages), displayMessages = shown),

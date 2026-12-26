@@ -1353,6 +1353,7 @@ class MainActivity : ComponentActivity() {
                             ).clearCache()
                         },
                         onClearDebugScreenshots = {
+                            com.gotcha.tools.ScreenPerception.clearNavigationDebugFrames(this@MainActivity)
                             com.gotcha.data.GotchaStorage.chatsRoot().listFiles()?.forEach { chatDir ->
                                 java.io.File(chatDir, ".debug").deleteRecursively()
                             }

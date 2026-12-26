@@ -130,6 +130,11 @@ class AgentEngine(
      * unset (chat mode keeps the chat id, which is already stable across turns).
      */
     var promptCacheKey: String? = null
+    private var screenObservation: ScreenPerception.Observation? = null
+    private var presentedScreenObservation: ScreenPerception.Observation? = null
+    private var screenGeneration = 0L
+    internal var navigationStartedThisRun = false
+        private set
 
     /**
      * Structured records of completed runs in this session, newest last. Fed to
@@ -250,7 +255,11 @@ class AgentEngine(
                 }
             },
             onBeforeTool = { name, args -> foregroundControl.check(name, args) ?: confirmAfterShellOutput(name, args) },
-            onNavigateApp = { task ->
+            onNavigateApp = { task, leaveOnScreen ->
+                navigationStartedThisRun = true
+                // Save the pending delegation before any external UI effect. The interruption
+                // marker can then warn about an unverified action if the process dies.
+                saveCurrentSession(generateTitle = false)
                 events.onSubAgentUpdate("App Navigation", "starting…")
                 val steps = mutableListOf<SubAgentStepUi>()
                 val session = AppNavigatorSession(
@@ -273,38 +282,50 @@ class AgentEngine(
                             }
                         )
                     },
-                    sessionId = sessionId?.let { "${it}_nav" },
+                    sessionId = (promptCacheKey ?: sessionId)?.let { "${it}_nav" },
                     onCaptureChrome = { hide -> events.onScreenCaptureChrome(hide) },
-                    onScreenReadDone = { events.onScreenReadDone() }
-                )
-                val output = session.run()
-                val stepsEncoded = output.steps.joinToString("\n")
-                events.onSubAgentUpdate(null, null)
-                // Auto-return to our app after navigation completes
-                try {
-                    val pkg = appContext.packageName
-                    val launchIntent = appContext.packageManager.getLaunchIntentForPackage(pkg)
-                    if (launchIntent != null) {
-                        launchIntent.addFlags(
-                            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                                android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        )
-                        appContext.startActivity(launchIntent)
+                    onScreenReadDone = { events.onScreenReadDone() },
+                    onPermission = { marker ->
+                        if (!callMode) returnToGotcha()
+                        if (marker.startsWith("special:")) {
+                            events.onPermissionRequest(marker)
+                            events.awaitSpecialAccessGrant(marker)
+                        } else {
+                            events.awaitPermissionGrant(marker)
+                        }
                     }
-                } catch (_: Exception) { }
+                )
+                screenObservation = null
+                val output = try {
+                    session.run()
+                } finally {
+                    events.onSubAgentUpdate(null, null)
+                }
+                val stepsEncoded = output.steps.joinToString("\n")
+                if (!callMode && !output.keepScreenVisible && (!leaveOnScreen || !output.success)) returnToGotcha()
                 when {
                     // Carry the marker out so the host opens the settings screen.
                     // Dropping it here left the user with prose about a failed
                     // navigation and no way to act on it (issue #76).
                     output.needsPermission != null ->
                         ToolResult.permissionNeeded(output.needsPermission, output.finalAnswer)
-                    !output.success -> ToolResult.error(output.finalAnswer)
+                    !output.success -> ToolResult.error("Navigation ${output.outcome.name.lowercase()}: ${output.finalAnswer}")
                     else -> ToolResult.ok(
                         "TASK_RESULT:App Navigation:$stepsEncoded\n|||\n${output.finalAnswer}"
                     )
                 }
             }
         )
+    }
+
+    private fun returnToGotcha() {
+        try {
+            val intent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName) ?: return
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            appContext.startActivity(intent)
+        } catch (_: Exception) {
+            // Android may restrict background starts.
+        }
     }
 
     private fun resolveWorkingDir(create: Boolean): java.io.File {
@@ -600,6 +621,8 @@ class AgentEngine(
      * another app the host is told that control is over.
      */
     suspend fun run(agent: AgentMode) {
+        navigationStartedThisRun = false
+        screenObservation = null
         foregroundControl.reset()
         toolExecutor.shellOutputGuard.reset()
         try {
@@ -609,6 +632,8 @@ class AgentEngine(
                 events.onForegroundControlChanged(false, foregroundControlApp)
             }
             foregroundControlApp = null
+            screenObservation = null
+            presentedScreenObservation = null
         }
     }
 
@@ -695,6 +720,7 @@ class AgentEngine(
                 add(runContextMessage())
                 addAll(activeSkillsMessages(agent))
             }
+            presentedScreenObservation = screenObservation
             val response = try {
                 llm.chat(
                     messages,
@@ -954,11 +980,8 @@ class AgentEngine(
 
             // Delegation guard, for the loop the signature guard structurally
             // cannot see. task/navigate_app hand the whole job to a sub-agent and
-            // return a prose report; navigate_app additionally re-launches Gotcha,
-            // so the screen the sub-agent left behind is gone by the time the model
-            // reads the report. A model that wants to verify has nothing to look at
-            // and re-delegates a reworded copy of the same task — different bytes
-            // every round, so repeatedRoundCount never climbs.
+            // return reports. A model may re-delegate a reworded copy of the same
+            // task, so repeatedRoundCount never climbs.
             if (toolCalls.all { it.function.name in ToolRegistry.delegationTools }) {
                 consecutiveDelegationRounds++
                 // At least 2, so one delegation always gets to run and be reported.
@@ -1579,7 +1602,7 @@ class AgentEngine(
             return resolvePermission(result) {
                 ToolResult.error(
                     "${result.message}\nThe user has now granted ${result.needsPermission}. " +
-                        "Call $name again to carry on from where it stopped."
+                        "A previous action may already have taken effect. Re-observe and verify progress before proposing another action."
                 )
             }
         }
@@ -1618,8 +1641,11 @@ class AgentEngine(
             call.function.name,
             args,
             agent,
-            hiddenTools = hiddenTools()
-        )
+            hiddenTools = hiddenTools(),
+            observation = screenObservation?.takeIf { it === presentedScreenObservation }
+        ).also { result ->
+            if (call.function.name in SCREEN_MUTATIONS || !result.success) screenObservation = null
+        }
     }
 
     /**
@@ -2140,7 +2166,8 @@ class AgentEngine(
             history += ChatMessage(
                 role = "tool",
                 content = JsonPrimitive(
-                    "Cancelled: agent was interrupted by the user before this tool completed."
+                    "Cancelled: agent was interrupted before this tool completed. " +
+                        "The action may already have taken effect. Verify before retrying."
                 ),
                 toolCallId = call.id
             )
@@ -2159,29 +2186,13 @@ class AgentEngine(
         }
     }
 
-    /**
-     * Capture a screenshot via the `screencap -p` shell command, compressed as JPEG.
-     * Returns a [ScreenPerception.CompressedScreenshot] with base64 data, or null on failure.
-     */
-    private suspend fun captureCompressedScreenshot(
-        drawGrid: Boolean = true
-    ): ScreenPerception.CompressedScreenshot? {
-        val saveDir = GotchaStorage.subdir(workingDir(), GotchaStorage.Kind.DEBUG)
-        return ScreenPerception.compressScreenshot(drawGrid = drawGrid, saveDir = saveDir)
-    }
-
-    /**
-     * Capture a full-resolution screenshot (uncompressed PNG).
-     * Used by read_screen_raw for maximum visual detail.
-     */
+    /** Captures the original display resolution as PNG for read_screen_raw. */
     private suspend fun captureFullResScreenshot(): ScreenPerception.CompressedScreenshot? {
-        val saveDir = GotchaStorage.subdir(workingDir(), GotchaStorage.Kind.DEBUG)
         return ScreenPerception.compressScreenshot(
             maxDimension = 0,
             drawGrid = false,
             format = android.graphics.Bitmap.CompressFormat.PNG,
-            quality = 100,
-            saveDir = saveDir
+            quality = 100
         )
     }
 
@@ -2191,43 +2202,41 @@ class AgentEngine(
      * can "see" the screen alongside structured element data.
      */
     internal suspend fun injectReadScreenObservation() {
-        GotchaLog.d("ScreenCapture") { "read_screen auto-injection: calling captureCompressedScreenshot()" }
-        val uiTree = ScreenPerception.buildUiHierarchyText()
+        GotchaLog.d("ScreenCapture") { "Capturing a screen observation for read_screen" }
+        screenObservation = null
+        var observed: ScreenPerception.Observation? = null
         val screenshot = try {
             events.onScreenCaptureChrome(true)
-            delay(SCREEN_CAPTURE_SETTLE_MS) // chrome vanishes before the frame is captured
-            captureCompressedScreenshot()
+            delay(SCREEN_CAPTURE_SETTLE_MS)
+            val before = ScreenPerception.observe(++screenGeneration)
+            var captureDenied = false
+            val frame = ScreenPerception.compressScreenshot(
+                drawGrid = true, observation = before,
+                onCaptureFailure = { error -> captureDenied = error != android.accessibilityservice.AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT }
+            )
+            if (!captureDenied && before != null && before.matches(ScreenPerception.observe(before.id))) {
+                observed = before
+                frame
+            } else {
+                null
+            }
         } finally {
             events.onScreenCaptureChrome(false)
         }
-        GotchaLog.d("ScreenCapture") { "read_screen auto-injection: screenshot=${screenshot != null}" }
-        // The accessibility text read happened regardless of screenshot success —
-        // signal the host so it can flash the "screen was read" feedback.
+        screenObservation = observed
         events.onScreenReadDone()
-        if (screenshot != null) {
-            val observationText = ScreenPerception.buildObservationText(screenshot, uiTree)
-            val visionMsg = visionUserMessage(observationText, screenshot.base64, "jpeg")
-            history.add(visionMsg)
-            events.onUi(MessageKind.ASSISTANT, "[Screenshot captured for visual context]")
-            GotchaLog.d("ScreenCapture") {
-                "read_screen auto-injection: vision message added, base64 length=${screenshot.base64.length}"
-            }
-        } else {
-            android.util.Log.e(
-                "ScreenCapture",
-                "read_screen auto-injection: screenshot was null — no vision message added"
-            )
-            // If MediaProjection consent hasn't been granted, request it
-            if (ScreenPerception.mediaProjectionResultData == null) {
-                events.onPermissionRequest("special:screenshot_consent")
-            }
+        observed?.let { screen ->
+            val text = ScreenPerception.buildObservationText(screenshot, screen)
+            history += if (screenshot != null) visionUserMessage(text, screenshot.base64, screenshot.format)
+                else ChatMessage("user", JsonPrimitive(text))
+            if (screenshot != null) events.onUi(MessageKind.ASSISTANT, "[Screenshot captured for visual context]")
+        }
+        if (screenshot == null && ScreenPerception.mediaProjectionResultData == null) {
+            events.onPermissionRequest("special:screenshot_consent")
         }
     }
 
-    /**
-     * Captures a full-resolution PNG screenshot after read_screen_raw,
-     * saves it to the working directory, and injects it as a vision message.
-     */
+    /** Captures a full-resolution PNG and attaches it to the current turn. */
     internal suspend fun injectFullResScreenshot(result: ToolResult) {
         val captured = try {
             events.onScreenCaptureChrome(true)
@@ -2270,6 +2279,10 @@ class AgentEngine(
     }
 
     companion object {
+        private val SCREEN_MUTATIONS = setOf(
+            "tap", "tap_index", "long_press", "long_press_index", "swipe", "input_text",
+            "press_key", "global_action", "open_app", "open_setting", "navigate_app", "task"
+        )
         /** Tools that run many steps of their own; see [resolveMissingPermission]. */
         private val REPLAYING_TOOLS = setOf("task", "navigate_app")
 

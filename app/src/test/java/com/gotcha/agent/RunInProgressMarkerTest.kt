@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -64,6 +65,19 @@ class RunInProgressMarkerTest {
         assertEquals(4, closed.size)
         assertEquals("b", closed.last().toolCallId)
         assertEquals("tool", closed.last().role)
+    }
+
+    @Test
+    fun `an interrupted navigation preserves uncertainty instead of asking to replay`() {
+        val history = listOf(
+            user("Open settings"),
+            ChatMessage(role = "assistant", toolCalls = listOf(ToolCall("nav", function = FunctionCall("navigate_app", "{}"))))
+        )
+
+        val result = closeOrphanedToolCalls(history).last()
+
+        assertEquals("nav", result.toolCallId)
+        assertTrue(result.textContent.contains("may already have taken effect"))
     }
 
     @Test
