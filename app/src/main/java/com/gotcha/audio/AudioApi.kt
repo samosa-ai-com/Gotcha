@@ -19,18 +19,42 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.logging.HttpLoggingInterceptor
+import okio.BufferedSink
+import okio.source
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+/** The recording is bigger than this client will upload in one transcription. */
+class AudioTooLargeException(val bytes: Long, val limit: Long) : IOException(
+    "Recording is ${bytes / (1024 * 1024)} MB; the transcription limit is ${limit / (1024 * 1024)} MB"
+)
+
+/** A local problem with the audio file itself, already classified for the user. */
+class AudioFileException(val type: SttFailureType, detail: String) : IOException(detail)
+
+/** An HTTP error from the audio endpoint, kept structured so it can be explained. */
+class AudioHttpException(val code: Int, val body: String?) :
+    IOException("HTTP $code: ${body?.take(200).orEmpty()}")
 
 /**
  * HTTP client for the audio API (STT + TTS).
  * Uses OkHttp directly (not Retrofit) to handle streaming + multipart uploads easily.
+ *
+ * Transcriptions of long dictation are uploaded as a stream: the file is copied
+ * into the request sink, never read into a byte array, so a 20-minute recording
+ * costs a request-sized buffer instead of its own size in heap. The read/write
+ * timeouts are sized for those uploads ([timeoutSeconds]), with a much shorter
+ * connect timeout so an unreachable host fails fast.
  */
 class AudioApi(
     private val baseUrl: String,
     private val apiKey: String,
-    private val timeoutSeconds: Long = 30L,
+    /** Read/write timeout. Long enough for a 15+ minute upload and its transcript. */
+    private val timeoutSeconds: Long = DEFAULT_IO_TIMEOUT_SECONDS,
+    /** Connect timeout: a dead host should not hold the mic button for minutes. */
+    private val connectTimeoutSeconds: Long = DEFAULT_CONNECT_TIMEOUT_SECONDS,
     /** Invoked when the server returns HTTP 401 — fires the Samosa session
      *  invalidation path so the user re-signs in. */
     private val onUnauthorized: (() -> Unit)? = null
@@ -53,9 +77,9 @@ class AudioApi(
             redactHeader("Authorization")
         }
         client = OkHttpClient.Builder()
-            .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
-            .readTimeout(timeoutSeconds * 2, TimeUnit.SECONDS)
-            .writeTimeout(timeoutSeconds * 2, TimeUnit.SECONDS)
+            .connectTimeout(connectTimeoutSeconds, TimeUnit.SECONDS)
+            .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
             // Adds the bearer token; for Samosa AI it also keeps the session renewed.
             .addInterceptor(SamosaAuthInterceptor(apiKey, onUnauthorized))
             .addInterceptor(logging)
@@ -125,13 +149,28 @@ class AudioApi(
         }
     }
 
-    /** Speech-to-text: upload audio and return transcription. */
+    /**
+     * Speech-to-text: upload audio and return transcription.
+     *
+     * The file is never modified and never deleted here — the caller owns the
+     * recording's lifetime (see [VoiceInputController]).
+     */
     fun transcribe(
         audioFile: File,
         model: String,
         language: String? = null,
         contentType: String = "audio/m4a"
     ): Result<String> = runCatching {
+        if (!audioFile.isFile) {
+            throw FileNotFoundException("Recording not found: ${audioFile.name}")
+        }
+        val length = audioFile.length()
+        if (length == 0L) {
+            throw AudioFileException(SttFailureType.AUDIO, "Recording '${audioFile.name}' is empty")
+        }
+        if (length > MAX_UPLOAD_BYTES) {
+            throw AudioTooLargeException(length, MAX_UPLOAD_BYTES)
+        }
         val url = "${baseUrl.trimEnd('/')}/audio/transcriptions"
         val boundary = "Boundary-${System.currentTimeMillis()}"
         val extraFields = mutableMapOf("model" to model)
@@ -152,7 +191,7 @@ class AudioApi(
             .build()
         client.newCall(request).execute().use { response ->
             val responseBody = response.body?.string() ?: throw IOException("Empty response")
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}: $responseBody")
+            if (!response.isSuccessful) throw AudioHttpException(response.code, responseBody)
             val jsonObj = jsonParser.parseToJsonElement(responseBody).jsonObject
             jsonObj["text"]?.jsonPrimitive?.contentOrNull ?: ""
         }
@@ -178,12 +217,16 @@ class AudioApi(
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 val errBody = response.body?.string() ?: "no body"
-                throw IOException("HTTP ${response.code}: $errBody")
+                throw AudioHttpException(response.code, errBody)
             }
             response.body?.bytes() ?: throw IOException("Empty response body")
         }
     }
 
+    /**
+     * Streams the multipart body: only the small text fields are held in memory,
+     * the recording is copied from its file straight into the socket.
+     */
     private fun buildMultipartBody(
         boundary: String,
         file: File,
@@ -191,23 +234,41 @@ class AudioApi(
         contentType: String,
         extraFields: Map<String, String>
     ): RequestBody {
-        val delimiter = "--$boundary\r\n".toByteArray()
-        val closing = "--$boundary--\r\n".toByteArray()
-        val bos = java.io.ByteArrayOutputStream()
-
+        val prefix = StringBuilder()
         for ((key, value) in extraFields) {
-            bos.write(delimiter)
-            bos.write("Content-Disposition: form-data; name=\"$key\"\r\n\r\n".toByteArray())
-            bos.write("$value\r\n".toByteArray())
+            prefix.append("--$boundary\r\n")
+            prefix.append("Content-Disposition: form-data; name=\"$key\"\r\n\r\n")
+            prefix.append(value)
+            prefix.append("\r\n")
         }
+        prefix.append("--$boundary\r\n")
+        prefix.append("Content-Disposition: form-data; name=\"$fieldName\"; filename=\"${file.name}\"\r\n")
+        prefix.append("Content-Type: $contentType\r\n\r\n")
+        val prefixBytes = prefix.toString().toByteArray(Charsets.UTF_8)
+        val suffixBytes = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+        val fileLength = file.length()
 
-        bos.write(delimiter)
-        bos.write("Content-Disposition: form-data; name=\"$fieldName\"; filename=\"${file.name}\"\r\n".toByteArray())
-        bos.write("Content-Type: $contentType\r\n\r\n".toByteArray())
-        bos.write(file.readBytes())
-        bos.write("\r\n".toByteArray())
-        bos.write(closing)
+        return object : RequestBody() {
+            override fun contentType() = "multipart/form-data; boundary=$boundary".toMediaType()
 
-        return bos.toByteArray().toRequestBody("multipart/form-data; boundary=$boundary".toMediaType())
+            override fun contentLength(): Long = prefixBytes.size + fileLength + suffixBytes.size
+
+            override fun writeTo(sink: BufferedSink) {
+                sink.write(prefixBytes)
+                file.source().use { source -> sink.writeAll(source) }
+                sink.write(suffixBytes)
+            }
+        }
+    }
+
+    companion object {
+        /** Long recording uploads and slow Whisper-class endpoints. */
+        const val DEFAULT_IO_TIMEOUT_SECONDS = 300L
+
+        /** Fail fast when the host is unreachable instead of holding the mic for 5 minutes. */
+        const val DEFAULT_CONNECT_TIMEOUT_SECONDS = 30L
+
+        /** Hard client-side ceiling for one upload; the store caps recordings far below this. */
+        const val MAX_UPLOAD_BYTES = 200L * 1024 * 1024
     }
 }

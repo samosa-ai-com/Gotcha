@@ -1,0 +1,184 @@
+package com.gotcha.service
+
+import android.app.Application
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import com.gotcha.agent.MessageKind
+import com.gotcha.audio.AudioProvider
+import com.gotcha.audio.StoredFailure
+import com.gotcha.audio.SttEngine
+import com.gotcha.audio.SttFailureType
+import com.gotcha.audio.TtsEngine
+import com.gotcha.audio.VoiceInputController
+import com.gotcha.audio.VoiceOrigin
+import com.gotcha.audio.VoiceRecording
+import com.gotcha.audio.VoiceRecordingState
+import com.gotcha.audio.VoiceRecordingStore
+import com.gotcha.data.Settings
+import com.gotcha.data.SettingsRepository
+import com.gotcha.i18n.stringLookup
+import com.gotcha.testsupport.FakeAndroidKeyStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.File
+import java.util.UUID
+
+/**
+ * Call-window side of the recovery contract: a failed push-to-talk recording
+ * stays visible (no auto-hide), Retry re-sends the same file, Cancel deletes it.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class CallSessionVoiceFailureTest {
+
+    private val application: Application = ApplicationProvider.getApplicationContext()
+    private lateinit var settingsRepository: SettingsRepository
+    private lateinit var root: File
+    private lateinit var store: VoiceRecordingStore
+    private lateinit var controller: CallSessionController
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var server: MockWebServer? = null
+
+    @Before
+    fun setUp() {
+        FakeAndroidKeyStore.setUp()
+        shadowOf(application).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        settingsRepository = SettingsRepository(application)
+        root = File(application.filesDir, "voice_call_test_${UUID.randomUUID()}")
+        store = VoiceRecordingStore(application, root)
+    }
+
+    @After
+    fun tearDown() {
+        VoiceInputController.resetForTests()
+        root.deleteRecursively()
+        server?.shutdown()
+    }
+
+    private fun installController() {
+        val voice = VoiceInputController(
+            store = store,
+            settingsProvider = { settingsRepository.load() },
+            stringLookup = { application.stringLookup() },
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        )
+        VoiceInputController.installForTests(voice)
+        controller = CallSessionController(
+            appContext = application,
+            scope = scope,
+            settingsRepository = settingsRepository,
+            sttEngine = SttEngine(application),
+            ttsEngine = TtsEngine(application)
+        )
+    }
+
+    private fun seedFailed(origin: VoiceOrigin = VoiceOrigin.CALL_PTT): VoiceRecording {
+        val recording = store.create(
+            origin = origin,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en",
+            contentType = "audio/m4a"
+        )!!
+        store.audioFile(recording).writeBytes(ByteArray(4096) { 9 })
+        return store.update(recording.id) {
+            it.copy(
+                state = VoiceRecordingState.FAILED,
+                failure = StoredFailure(SttFailureType.SERVER.name)
+            )
+        }!!
+    }
+
+    private fun idle() {
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun await(timeoutMs: Long = 5_000, condition: () -> Boolean): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            idle()
+            if (condition()) return true
+            Thread.sleep(20)
+        }
+        idle()
+        return condition()
+    }
+
+    @Test
+    fun `a failed push-to-talk recording is visible with a retryable failure`() {
+        seedFailed()
+        installController()
+
+        val failure = controller.currentVoiceFailure()
+        assertNotNull("a failed call recording must stay on screen", failure)
+        assertEquals(VoiceOrigin.CALL_PTT, failure!!.origin)
+        assertTrue(failure.canRetry)
+        assertFalse(failure.requiresReRecord)
+        assertTrue(failure.message.isNotBlank())
+    }
+
+    @Test
+    fun `cancel deletes the call recording`() {
+        val recording = seedFailed()
+        installController()
+
+        controller.cancelVoiceFailure()
+
+        assertNull(controller.currentVoiceFailure())
+        assertFalse(store.audioFile(recording).exists())
+        assertTrue(store.list().isEmpty())
+    }
+
+    @Test
+    fun `retry re-transcribes the same saved call audio`() {
+        val mock = MockWebServer().apply { start() }
+        server = mock
+        mock.enqueue(MockResponse().setResponseCode(200).setBody("""{"text":"call retried"}"""))
+        settingsRepository.save(
+            Settings(
+                sttProvider = AudioProvider.API,
+                sttApiBaseUrl = mock.url("/v1").toString(),
+                sttApiModel = "whisper-1"
+            )
+        )
+        val recording = seedFailed()
+        installController()
+
+        controller.retryVoiceTranscription()
+
+        assertTrue(
+            "the retried transcript never reached the call",
+            await { controller.transcript.value.any { it.kind == MessageKind.USER && it.text == "call retried" } }
+        )
+        assertFalse(store.audioFile(recording).exists())
+        assertNull(controller.currentVoiceFailure())
+        val request = mock.takeRequest()
+        assertTrue(request.body.size > 4096)
+    }
+
+    @Test
+    fun `a hands-free failure is shown too`() {
+        seedFailed(origin = VoiceOrigin.CALL_HANDS_FREE)
+        installController()
+
+        val failure = controller.currentVoiceFailure()
+        assertNotNull(failure)
+        assertEquals(VoiceOrigin.CALL_HANDS_FREE, failure!!.origin)
+        assertTrue(failure.canRetry)
+    }
+}

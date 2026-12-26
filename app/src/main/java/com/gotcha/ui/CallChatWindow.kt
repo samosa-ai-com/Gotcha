@@ -68,6 +68,31 @@ class CallChatWindow(context: Context) {
     private var buttonsRow: LinearLayout? = null
 
     /** Transient error line shown above the buttons while an in-call error is fresh. */
+    /**
+     * Sticky voice-transcription failure card. Unlike [errorLabel] it has no
+     * hide timer: it stays until the user taps Retry or Cancel, because the
+     * recording it refers to is still on disk.
+     */
+    private var voiceCard: LinearLayout? = null
+    private var voiceCardText: TextView? = null
+    private var voiceRetryBtn: TextView? = null
+    private var voiceCancelBtn: TextView? = null
+    private var voiceCardOffset: Int = 0
+
+    /**
+     * The failure the card must show. Kept across [hide]/[show] — the window is
+     * torn down between calls while the recording stays on disk — so a failure
+     * raised before the buttons appear still shows when they do.
+     */
+    private var voiceFailure: VoiceFailureContent? = null
+
+    private data class VoiceFailureContent(
+        val message: String,
+        val canRetry: Boolean,
+        val onRetry: () -> Unit,
+        val onCancel: () -> Unit
+    )
+
     private var errorLabel: TextView? = null
     private var errorAnimator: ViewPropertyAnimator? = null
     private val errorLabelHideRunnable = Runnable {
@@ -136,6 +161,7 @@ class CallChatWindow(context: Context) {
                 rootParams = params
                 rotationWatcher.start()
                 renderButtons()
+                applyVoiceFailure()
             } catch (_: Exception) {
                 rootView = null
                 rootParams = null
@@ -166,6 +192,11 @@ class CallChatWindow(context: Context) {
             statusPill = null
             buttonsRow = null
             errorLabel = null
+            voiceCard = null
+            voiceCardText = null
+            voiceRetryBtn = null
+            voiceCancelBtn = null
+            voiceCardOffset = 0
         }
     }
 
@@ -249,6 +280,110 @@ class CallChatWindow(context: Context) {
             errorAnimator?.start()
 
             mainHandler.postDelayed(errorLabelHideRunnable, ERROR_LABEL_SHOW_MS)
+        }
+    }
+
+    /**
+     * Shows the sticky transcription failure above the buttons. There is no
+     * timer: the card stays until [hideVoiceFailure], which the service calls
+     * only when the recording is retried successfully or explicitly cancelled.
+     */
+    fun showVoiceFailure(
+        message: String,
+        canRetry: Boolean,
+        onRetry: () -> Unit,
+        onCancel: () -> Unit
+    ) {
+        voiceFailure = VoiceFailureContent(message, canRetry, onRetry, onCancel)
+        mainHandler.post { applyVoiceFailure() }
+    }
+
+    /** Removes the sticky card; only a successful retry or an explicit cancel does. */
+    fun hideVoiceFailure() {
+        voiceFailure = null
+        mainHandler.post {
+            val card = voiceCard ?: return@post
+            if (card.visibility != View.VISIBLE) return@post
+            card.visibility = View.GONE
+            val root = rootView
+            val params = rootParams
+            if (root != null && params != null && voiceCardOffset > 0) {
+                params.y += voiceCardOffset
+                voiceCardOffset = 0
+                runCatching { windowManager.updateViewLayout(root, params) }
+            }
+        }
+    }
+
+    private fun applyVoiceFailure() {
+        val root = rootView ?: return
+        val params = rootParams ?: return
+        val card = voiceCard ?: return
+        val content = voiceFailure ?: return
+        voiceCardText?.text = content.message
+        voiceRetryBtn?.apply {
+            setText(if (content.canRetry) R.string.voice_retry else R.string.voice_try_again)
+            setOnClickListener { content.onRetry() }
+        }
+        voiceCancelBtn?.setOnClickListener { content.onCancel() }
+        if (card.visibility == View.VISIBLE) return
+        card.visibility = View.VISIBLE
+        card.post {
+            val height = card.height
+            if (height > 0) {
+                // Grow the window upwards so the buttons stay where the user's
+                // thumb expects them.
+                voiceCardOffset = height
+                params.y = (params.y - height).coerceAtLeast(dp(4f))
+                runCatching { windowManager.updateViewLayout(root, params) }
+            }
+        }
+    }
+
+    private fun buildVoiceCard(): LinearLayout {
+        val density = appContext.resources.displayMetrics.density
+        val text = TextView(appContext).apply {
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            maxWidth = dp(240f)
+            setPadding(dp(10f), dp(6f), dp(10f), dp(2f))
+        }
+        val retry = TextView(appContext).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+        }
+        val cancel = TextView(appContext).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#FFB4AB"))
+            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+        }
+        val buttons = LinearLayout(appContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            addView(cancel)
+            addView(retry)
+        }
+        voiceCardText = text
+        voiceRetryBtn = retry
+        voiceCancelBtn = cancel
+        return LinearLayout(appContext).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(2f), dp(2f), dp(2f), dp(2f))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 14f * density
+                setColor(Color.parseColor("#F2181820"))
+                setStroke((1f * density).toInt(), Color.parseColor("#80E5544B"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, (6 * density).toInt()) }
+            addView(text)
+            addView(buttons)
         }
     }
 
@@ -490,10 +625,14 @@ class CallChatWindow(context: Context) {
         }
         statusPill = pill
 
+        val card = buildVoiceCard()
+        voiceCard = card
+
         val container = LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setOnTouchListener(containerTouchListener())
+            addView(card)
             addView(pill)
             (pill.layoutParams as? LinearLayout.LayoutParams)?.setMargins(0, 0, 0, (6 * density).toInt())
             addView(row)

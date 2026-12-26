@@ -41,6 +41,25 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
     private var micButton: TextView? = null
     private var speakerButton: TextView? = null
 
+    /** Sticky voice-transcription failure card; no timer, Retry/Cancel only. */
+    private var voiceCard: LinearLayout? = null
+    private var voiceCardText: TextView? = null
+    private var voiceRetryBtn: TextView? = null
+    private var voiceCancelBtn: TextView? = null
+
+    /**
+     * The failure the card must show. Kept while the panel is closed so
+     * reopening it doesn't lose a recording that is still waiting.
+     */
+    private var voiceFailure: VoiceCardContent? = null
+
+    private data class VoiceCardContent(
+        val message: String,
+        val canRetry: Boolean,
+        val onRetry: () -> Unit,
+        val onCancel: () -> Unit
+    )
+
     var onDismiss: () -> Unit = {}
     var onSendInput: (text: String) -> Unit = {}
 
@@ -211,6 +230,11 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         chipsLayout.addView(copyChip)
         chipsLayout.addView(shareChip)
         container.addView(chipsLayout)
+
+        val failureCard = buildVoiceFailureCard(colors)
+        voiceCard = failureCard
+        container.addView(failureCard)
+        voiceFailure?.let { pending -> applyVoiceFailure(failureCard, pending) }
 
         val inputLayout = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -423,6 +447,89 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         }
     }
 
+    /**
+     * Shows the panel's sticky transcription failure. Unlike [com.gotcha.ui.AssistiveBallOverlay.showError]
+     * this has no timeout: the recording is still on disk, so the card stays
+     * until the user taps Retry or Cancel.
+     */
+    fun showVoiceFailure(
+        message: String,
+        canRetry: Boolean,
+        onRetry: () -> Unit,
+        onCancel: () -> Unit
+    ) {
+        val content = VoiceCardContent(message, canRetry, onRetry, onCancel)
+        mainHandler.post {
+            voiceFailure = content
+            val card = voiceCard ?: return@post
+            applyVoiceFailure(card, content)
+        }
+    }
+
+    /** Removes the sticky voice card: a successful retry or an explicit cancel. */
+    fun hideVoiceFailure() {
+        mainHandler.post {
+            voiceFailure = null
+            voiceCard?.visibility = View.GONE
+        }
+    }
+
+    private fun applyVoiceFailure(card: LinearLayout, content: VoiceCardContent) {
+        voiceCardText?.text = content.message
+        voiceRetryBtn?.apply {
+            setText(if (content.canRetry) R.string.voice_retry else R.string.voice_try_again)
+            setOnClickListener { content.onRetry() }
+        }
+        voiceCancelBtn?.setOnClickListener { content.onCancel() }
+        card.visibility = View.VISIBLE
+    }
+
+    private fun buildVoiceFailureCard(colors: OverlaySkin): LinearLayout {
+        val text = TextView(appContext).apply {
+            setTextColor(Color.WHITE)
+            textSize = colors.labelSp
+            typeface = colors.sans
+            setPadding(dp(10), dp(6), dp(10), dp(2))
+        }
+        val retry = TextView(appContext).apply {
+            setTextColor(Color.WHITE)
+            textSize = colors.labelSp
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        val cancel = TextView(appContext).apply {
+            setTextColor(Color.parseColor("#FFB4AB"))
+            textSize = colors.labelSp
+            typeface = colors.sans
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        val buttons = LinearLayout(appContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            addView(cancel)
+            addView(retry)
+        }
+        voiceCardText = text
+        voiceRetryBtn = retry
+        voiceCancelBtn = cancel
+        return LinearLayout(appContext).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(colors.buttonRadiusDp.toInt()).toFloat()
+                setColor(Color.parseColor("#F2181820"))
+                setStroke(dp(1), Color.parseColor("#80E5544B"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(4), 0, dp(4)) }
+            addView(text)
+            addView(buttons)
+        }
+    }
+
     fun dismiss() {
         mainHandler.post {
             rotationWatcher.stop()
@@ -433,6 +540,11 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             }
             panelView = null
             panelParams = null
+            voiceCard = null
+            voiceCardText = null
+            voiceRetryBtn = null
+            voiceCancelBtn = null
+            // voiceFailure is deliberately kept: the recording is still on disk.
             inputEditText = null
             micButton = null
             speakerButton = null

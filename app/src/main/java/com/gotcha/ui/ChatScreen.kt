@@ -64,6 +64,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +79,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -129,7 +131,11 @@ fun ChatScreen(
     onSpeak: (String) -> Unit = {},
     onStopSpeaking: () -> Unit = {},
     onStartListening: () -> Unit = {},
-    onStopRecording: ((String) -> Unit) -> Unit = {},
+    onStopRecording: () -> Unit = {},
+    onRetryVoice: () -> Unit = {},
+    onCancelVoice: () -> Unit = {},
+    onUsePartialVoice: () -> Unit = {},
+    onVoiceTranscriptConsumed: () -> Unit = {},
     onExportChat: () -> Unit = {},
     onBackupChat: () -> Unit = {},
     onOpenChatAssets: () -> Unit = {},
@@ -196,6 +202,26 @@ fun ChatScreen(
             inputWasVoice = false
             editingMessageId = null
             onComposerDraftConsumed()
+        }
+    }
+    // Dictation can run for many minutes, and Android cuts the microphone when
+    // the screen sleeps. Keep it awake while the mic is open; the recording
+    // itself is on disk, so even a kill loses nothing already captured.
+    val screenView = LocalView.current
+    DisposableEffect(state.isRecording || state.isListening) {
+        val window = (screenView.context as? android.app.Activity)?.window
+        if (state.isRecording || state.isListening) {
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+    // A transcript handed over by the view model: a finished dictation or a
+    // retry of a saved recording. Appended, so typed text is never overwritten.
+    LaunchedEffect(state.voiceTranscript) {
+        state.voiceTranscript?.let { transcript ->
+            input = if (input.isBlank()) transcript else "$input $transcript"
+            inputWasVoice = true
+            onVoiceTranscriptConsumed()
         }
     }
     val listState = rememberLazyListState()
@@ -797,6 +823,79 @@ fun ChatScreen(
                 }
             }
 
+            // Voice failure: sticky above the composer until the user retries
+            // or cancels. The recording is still on disk, so nothing here
+            // auto-dismisses — a dismissed failure is a lost recording.
+            state.voiceFailure?.let { failure ->
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    shape = RoundedCornerShape(skin.cornerSmall),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("voice_failure_card")
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(
+                            stringResource(R.string.voice_error_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(failure.message, style = MaterialTheme.typography.bodySmall)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            stringResource(
+                                when {
+                                    failure.canRetry -> R.string.voice_error_kept
+                                    failure.requiresReRecord -> R.string.voice_error_nothing_saved
+                                    else -> R.string.voice_error_missing_audio
+                                }
+                            ),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (failure.partialTranscript.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                stringResource(R.string.voice_error_partial),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                            Text(
+                                stringResource(R.string.voice_partial_quote, failure.partialTranscript),
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            if (failure.partialTranscript.isNotBlank()) {
+                                TextButton(onClick = onUsePartialVoice) {
+                                    Text(stringResource(R.string.voice_use_partial))
+                                }
+                            }
+                            TextButton(onClick = onCancelVoice) {
+                                Text(stringResource(R.string.voice_cancel))
+                            }
+                            TextButton(onClick = onRetryVoice) {
+                                Text(
+                                    stringResource(
+                                        if (failure.canRetry) {
+                                            R.string.voice_retry
+                                        } else {
+                                            R.string.voice_try_again
+                                        }
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // One pill rather than a docked row: it floats clear of the bottom
             // edge, and the send button is the only saturated fill on the screen.
             Surface(
@@ -872,18 +971,7 @@ fun ChatScreen(
                             state.isRecording || state.isListening -> {
                                 // Recording in progress — show red stop button for both providers
                                 Button(
-                                    onClick = {
-                                        onStopRecording { text ->
-                                            if (text.isNotBlank()) {
-                                                inputWasVoice = true
-                                                if (input.isNotEmpty()) {
-                                                    input += " " + text
-                                                } else {
-                                                    input = text
-                                                }
-                                            }
-                                        }
-                                    },
+                                    onClick = onStopRecording,
                                     modifier = Modifier.size(40.dp),
                                     contentPadding = ButtonDefaults.TextButtonContentPadding,
                                     shape = CircleShape,

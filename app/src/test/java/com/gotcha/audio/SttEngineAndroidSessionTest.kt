@@ -64,7 +64,7 @@ class SttEngineAndroidSessionTest {
 
     @Test
     fun `a language the recognizer lacks ends the session at once with the reason`() {
-        var reason: String? = null
+        var reason: SttFailure? = null
         stt.startAndroidListening(Language.RUSSIAN) { reason = it }
         idle()
         latest().triggerSupportResult(installed("en-IN"))
@@ -74,7 +74,7 @@ class SttEngineAndroidSessionTest {
         recognizer.triggerOnError(13) // ERROR_LANGUAGE_UNAVAILABLE
         idle()
 
-        assertTrue(reason.orEmpty(), reason.orEmpty().contains("Russian"))
+        assertTrue(reason?.message.orEmpty(), reason?.message.orEmpty().contains("Russian"))
         assertTrue("the failed recognizer is not kept for the next session", recognizer.isDestroyed)
         assertNull("the reason went to the caller, not left for Stop", stt.androidFailure)
     }

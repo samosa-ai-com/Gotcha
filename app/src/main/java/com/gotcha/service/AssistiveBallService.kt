@@ -19,7 +19,13 @@ import com.gotcha.MainActivity
 import com.gotcha.R
 import com.gotcha.audio.AudioProvider
 import com.gotcha.audio.SttEngine
+import com.gotcha.audio.SttFailureType
+import com.gotcha.audio.SttFailures
 import com.gotcha.audio.TtsEngine
+import com.gotcha.audio.VoiceCapture
+import com.gotcha.audio.VoiceInputController
+import com.gotcha.audio.VoiceOrigin
+import com.gotcha.audio.VoiceRecording
 import com.gotcha.data.ChatHistoryRepository
 import com.gotcha.data.SettingsRepository
 import com.gotcha.data.WakeWordListeningMode
@@ -76,6 +82,15 @@ class AssistiveBallService : Service() {
 
     /** True while the panel mic is actively recording, so dismiss won't try to transcribe silence. */
     private var panelVoiceActive = false
+
+    /** App-scoped voice recordings: the panel's mic session outlives the window. */
+    private val voice: VoiceInputController by lazy { VoiceInputController.of(this) }
+
+    /** The panel's API recording being captured, if any (durable store file). */
+    private var panelCapture: VoiceCapture? = null
+
+    /** The panel's Android-recognizer session, if any (no audio to keep). */
+    private var panelRecognizerRecording: VoiceRecording? = null
     private lateinit var overlay: com.gotcha.ui.AssistiveBallOverlay
     private lateinit var chatWindow: CallChatWindow
     private lateinit var callController: CallSessionController
@@ -282,6 +297,8 @@ class AssistiveBallService : Service() {
                 overlay.setCallActive(active)
             }
         }
+
+        observeCallVoiceFailures()
 
         // Proactively pause the wake-word listener while the app's own TTS is
         // playing (e.g. a companion-panel read-aloud that says "gotcha"). The
@@ -760,7 +777,45 @@ class AssistiveBallService : Service() {
         }
     }
 
+    /** Sticky transcription failure on the call window: no timer, Retry/Cancel only. */
+    private fun observeCallVoiceFailures() {
+        scope.launch {
+            callController.voiceFailure.collect { failure ->
+                if (failure == null) {
+                    chatWindow.hideVoiceFailure()
+                    return@collect
+                }
+                chatWindow.showVoiceFailure(
+                    message = voiceFailureText(failure),
+                    canRetry = failure.canRetry,
+                    onRetry = { callController.retryVoiceTranscription() },
+                    onCancel = { callController.cancelVoiceFailure() }
+                )
+            }
+        }
+    }
+
+    /** The panel card's copy: what failed, what was kept, and what the buttons do. */
+    private fun voiceFailureText(failure: com.gotcha.audio.VoiceFailureUi): String = buildString {
+        append(failure.message)
+        if (failure.partialTranscript.isNotBlank()) {
+            append("\n")
+            append(getString(R.string.voice_error_partial))
+        }
+        append("\n")
+        append(
+            getString(
+                when {
+                    failure.canRetry -> R.string.voice_error_kept
+                    failure.requiresReRecord -> R.string.voice_error_nothing_saved
+                    else -> R.string.voice_error_missing_audio
+                }
+            )
+        )
+    }
+
     private fun setupScreenCompanionPanel() {
+        observePanelVoiceFailures()
         screenCompanionPanel = com.gotcha.ui.ScreenCompanionPanelOverlay(this).apply {
             onDismiss = {
                 overlay.isPanelOpen = false
@@ -816,6 +871,7 @@ class AssistiveBallService : Service() {
 
     /** Start voice typing in the panel using the configured STT provider. */
     private fun startPanelVoiceInput() {
+        if (voice.failure(VoiceOrigin.BALL_PANEL) != null) return
         val s = settingsRepository.load()
         sttEngine.configureApi(s.effectiveSttBaseUrl, s.effectiveSttApiKey)
         when {
@@ -826,18 +882,33 @@ class AssistiveBallService : Service() {
                     screenCompanionPanel.setListening(false)
                     return
                 }
-                val started = sttEngine.startAndroidListening(s.effectiveVoiceLanguage) { reason ->
+                val recording = voice.beginRecognizer(
+                    VoiceOrigin.BALL_PANEL,
+                    AudioProvider.ANDROID,
+                    ANDROID_RECOGNIZER_MODEL,
+                    s.effectiveVoiceLanguage.bcp47
+                )
+                panelRecognizerRecording = recording
+                val started = sttEngine.startAndroidListening(s.effectiveVoiceLanguage) { failure ->
                     panelVoiceActive = false
                     screenCompanionPanel.setListening(false)
-                    overlay.showError(reason)
+                    if (recording != null) {
+                        voice.fail(recording, failure, sttEngine.lastPartialTranscript)
+                    } else {
+                        voice.failWithoutRecording(VoiceOrigin.BALL_PANEL, failure)
+                    }
                 }
                 if (started) {
                     panelVoiceActive = true
                 } else {
-                    overlay.showError(
-                        sttEngine.androidFailure ?: getString(R.string.ball_failed_to_start_speech_recognition)
-                    )
                     screenCompanionPanel.setListening(false)
+                    val failure = sttEngine.androidFailure
+                        ?: SttFailures.of(SttFailureType.CONFIG, stringLookup())
+                    if (recording != null) {
+                        voice.fail(recording, failure)
+                    } else {
+                        voice.failWithoutRecording(VoiceOrigin.BALL_PANEL, failure)
+                    }
                 }
             }
             s.sttProvider.isApiBased() -> {
@@ -857,10 +928,25 @@ class AssistiveBallService : Service() {
                     screenCompanionPanel.setListening(false)
                     return
                 }
-                if (sttEngine.startRecording()) {
+                val capture = voice.beginCapture(
+                    origin = VoiceOrigin.BALL_PANEL,
+                    provider = s.sttProvider,
+                    model = s.sttApiModel,
+                    language = s.sttLanguage.ifBlank { s.effectiveVoiceLanguage.iso639 },
+                    contentType = "audio/m4a"
+                )
+                if (capture == null) {
+                    screenCompanionPanel.setListening(false)
+                    return
+                }
+                if (sttEngine.startRecording(capture.file)) {
+                    panelCapture = capture
                     panelVoiceActive = true
                 } else {
-                    overlay.showError(getString(R.string.ball_failed_to_start_recording))
+                    voice.fail(
+                        capture.recording,
+                        SttFailures.of(SttFailureType.AUDIO, stringLookup(), "recorder did not start")
+                    )
                     screenCompanionPanel.setListening(false)
                 }
             }
@@ -871,7 +957,10 @@ class AssistiveBallService : Service() {
         }
     }
 
-    /** Stop voice typing, transcribe, and append the result to the panel input. */
+    /**
+     * Stop voice typing, transcribe, and append the result to the panel input.
+     * A failure keeps the audio and shows the panel's sticky Retry/Cancel card.
+     */
     private fun stopPanelVoiceInput() {
         // Nothing was recording — don't run a transcribe that would fail on silence.
         if (!panelVoiceActive) {
@@ -886,17 +975,101 @@ class AssistiveBallService : Service() {
             return
         }
         sttEngine.configureApi(s.effectiveSttBaseUrl, s.effectiveSttApiKey)
+        if (provider == AudioProvider.ANDROID) {
+            val recording = panelRecognizerRecording
+            panelRecognizerRecording = null
+            scope.launch {
+                val result = sttEngine.stopAndroidListeningResult()
+                screenCompanionPanel.setListening(false)
+                if (result.text.isBlank()) {
+                    val failure = result.failure ?: SttFailures.of(SttFailureType.NO_SPEECH, stringLookup())
+                    if (recording != null) {
+                        voice.fail(recording, failure, sttEngine.lastPartialTranscript)
+                    } else {
+                        voice.failWithoutRecording(VoiceOrigin.BALL_PANEL, failure)
+                    }
+                    return@launch
+                }
+                recording?.let { voice.succeed(it) }
+                screenCompanionPanel.appendVoiceInput(result.text)
+            }
+            return
+        }
+        val capture = panelCapture
+        panelCapture = null
         scope.launch {
-            val sttLanguage = s.sttLanguage.ifBlank { s.effectiveVoiceLanguage.iso639 }
-            val result = sttEngine.stopListeningAndTranscribe(provider, s.sttApiModel, sttLanguage)
+            val stop = sttEngine.stopRecording()
             screenCompanionPanel.setListening(false)
-            result
-                .onSuccess { text -> if (text.isNotBlank()) screenCompanionPanel.appendVoiceInput(text) }
-                .onFailure { e ->
-                    overlay.showError(
-                        getString(R.string.ball_transcription_failed, HumanReadableError.format(e, stringLookup()))
+            if (capture == null) return@launch
+            if (!stop.hasAudio) {
+                voice.fail(
+                    capture.recording,
+                    SttFailures.of(SttFailureType.AUDIO, stringLookup(), stop.error?.message)
+                )
+                return@launch
+            }
+            val recording = voice.markCaptured(capture, stop.durationMs)
+            voice.transcribe(
+                recording = recording,
+                transcriber = { file ->
+                    sttEngine.transcribeApi(
+                        audioFile = file,
+                        model = recording.model.ifBlank { s.sttApiModel },
+                        language = recording.language,
+                        contentType = recording.contentType
+                    )
+                },
+                onResult = { result ->
+                    result.onSuccess { text ->
+                        if (text.isNotBlank()) screenCompanionPanel.appendVoiceInput(text)
+                    }
+                }
+            )
+        }
+    }
+
+    /** Retry the panel's failed recording from its saved file, or re-listen for a recognizer session. */
+    private fun retryPanelVoiceInput() {
+        val failure = voice.failure(VoiceOrigin.BALL_PANEL) ?: return
+        if (!failure.canRetry || failure.requiresReRecord) {
+            if (failure.recordingId.isNotBlank()) voice.cancel(failure.recordingId)
+            startPanelVoiceInput()
+            return
+        }
+        voice.retry(failure.recordingId, onResult = { result ->
+            result.onSuccess { text ->
+                if (text.isNotBlank()) screenCompanionPanel.appendVoiceInput(text)
+            }
+        })
+    }
+
+    private fun cancelPanelVoiceInput() {
+        val failure = voice.failure(VoiceOrigin.BALL_PANEL)
+        if (failure == null) {
+            screenCompanionPanel.hideVoiceFailure()
+        } else if (failure.recordingId.isNotBlank()) {
+            voice.cancel(failure.recordingId)
+        } else {
+            voice.cancel(null, VoiceOrigin.BALL_PANEL)
+        }
+    }
+
+    /** Keeps the panel's sticky voice card in step with the recording's state. */
+    private fun observePanelVoiceFailures() {
+        scope.launch {
+            voice.states.collect { states ->
+                val failure = states[VoiceOrigin.BALL_PANEL]?.failure
+                if (failure == null) {
+                    screenCompanionPanel.hideVoiceFailure()
+                } else {
+                    screenCompanionPanel.showVoiceFailure(
+                        message = voiceFailureText(failure),
+                        canRetry = failure.canRetry,
+                        onRetry = ::retryPanelVoiceInput,
+                        onCancel = ::cancelPanelVoiceInput
                     )
                 }
+            }
         }
     }
 
@@ -1211,6 +1384,9 @@ class AssistiveBallService : Service() {
     }
 
     companion object {
+        /** Stored model label for Android-recognizer sessions (no model to choose). */
+        private const val ANDROID_RECOGNIZER_MODEL = "android-speech-recognizer"
+
         const val ACTION_START = "com.gotcha.assistiveball.START"
         const val ACTION_STOP = "com.gotcha.assistiveball.STOP"
 

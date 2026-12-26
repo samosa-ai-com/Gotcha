@@ -1769,6 +1769,31 @@
     <string name="stt_language_unsupported">The speech recognizer can\'t recognise %1$s. Pick another one under Settings → Voice and speech.</string>
     <string name="speech_check_android_stt_not_on_device">On-device only is on, but %1$s can\'t be recognised on this phone yet, so voice input will stop with a message. Download it in Android\'s settings, or turn off On-device only.</string>
 
+    <!-- Voice recording failures (recording kept until Retry or Cancel) -->
+    <string name="voice_error_title">Voice input failed</string>
+    <string name="voice_error_config">Speech-to-text isn\'t configured for this. Check Settings → Voice and speech, then retry.</string>
+    <string name="voice_error_timeout">The transcription timed out. Your recording is safe — retry it.</string>
+    <string name="voice_error_too_large">The recording is too large for the transcription service. Cancel it, or use a shorter recording.</string>
+    <string name="voice_error_storage">There isn\'t enough free space to save the recording. Free some space and try again.</string>
+    <string name="voice_error_no_speech">No speech was detected in the recording.</string>
+    <string name="voice_error_empty_transcript">The transcriber returned no text. The recording may be silent, or in a language the model doesn\'t handle.</string>
+    <string name="voice_error_missing_audio">The saved audio for this recording can no longer be found, so it can only be recorded again.</string>
+    <string name="voice_error_cancelled">Voice input was cancelled.</string>
+    <string name="voice_error_unknown">Speech recognition failed.</string>
+    <string name="voice_error_with_detail">Speech recognition failed: %1$s</string>
+    <string name="voice_error_interrupted">This recording was interrupted before it could be transcribed.</string>
+    <string name="voice_error_recognizer_start">The speech recognizer couldn\'t start: %1$s</string>
+    <string name="voice_error_kept">Your recording is saved on this phone. Retry it, or cancel to delete it.</string>
+    <string name="voice_error_nothing_saved">Nothing could be saved for this attempt, so there is no recording to retry. Try again, or cancel.</string>
+    <string name="voice_error_no_audio">The phone\'s speech recognizer doesn\'t share its audio, so this can\'t be retried from a file. Tap Try again and speak once more.</string>
+    <string name="voice_error_partial">Part of what was recognised is kept.</string>
+    <string name="voice_partial_quote">“%1$s”</string>
+    <string name="voice_transcribing">Transcribing…</string>
+    <string name="voice_retry">Retry</string>
+    <string name="voice_try_again">Try again</string>
+    <string name="voice_cancel">Cancel</string>
+    <string name="voice_use_partial">Use the partial text</string>
+
     <!-- Referral sharing -->
     <string name="referral_copied">Copied invite code: %1$s</string>
     <string name="referral_share_text">Try Gotcha — use my invite code %1$s to get bonus credits: %2$s</string>

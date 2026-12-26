@@ -1622,7 +1622,11 @@ class MainActivity : ComponentActivity() {
                         onSpeak = chatViewModel::speak,
                         onStopSpeaking = chatViewModel::stopSpeaking,
                         onStartListening = ::startListeningWithMic,
-                        onStopRecording = { cb -> chatViewModel.stopRecording(cb) },
+                        onStopRecording = { chatViewModel.stopRecording() },
+                        onRetryVoice = chatViewModel::retryVoiceTranscription,
+                        onCancelVoice = chatViewModel::cancelVoiceFailure,
+                        onUsePartialVoice = chatViewModel::usePartialVoiceTranscript,
+                        onVoiceTranscriptConsumed = chatViewModel::consumeVoiceTranscript,
                         onExportChat = chatViewModel::exportChat,
                         onBackupChat = { state.activeSessionId?.let(chatTransfer::startBackup) },
                         onOpenChatAssets = {

@@ -16,7 +16,15 @@ import com.gotcha.agent.friendlyAgentError
 import com.gotcha.audio.AudioProvider
 import com.gotcha.audio.CompletionFeedback
 import com.gotcha.audio.SttEngine
+import com.gotcha.audio.SttFailure
+import com.gotcha.audio.SttFailureType
+import com.gotcha.audio.SttFailures
 import com.gotcha.audio.TtsEngine
+import com.gotcha.audio.VoiceCapture
+import com.gotcha.audio.VoiceFailureUi
+import com.gotcha.audio.VoiceInputController
+import com.gotcha.audio.VoiceOrigin
+import com.gotcha.audio.VoiceRecording
 import com.gotcha.data.ChatHistoryRepository
 import com.gotcha.data.SettingsRepository
 import com.gotcha.i18n.Language
@@ -44,8 +52,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -75,6 +86,37 @@ class CallSessionController(
 ) : AgentEvents {
 
     private val callsRepo = ChatHistoryRepository(appContext, "calls")
+
+    /**
+     * App-scoped voice recordings: the call's audio outlives the service, the
+     * mic session and the screen, so Retry can re-send the same file.
+     */
+    private val voice: VoiceInputController = VoiceInputController.of(appContext)
+
+    /** The push-to-talk recording being captured, if any. */
+    private var callCapture: VoiceCapture? = null
+
+    /** The Android-recognizer push-to-talk session, if any (no audio to keep). */
+    private var callRecognizerRecording: VoiceRecording? = null
+
+    /**
+     * The sticky voice failure for the call window, if any. Combines the
+     * push-to-talk and hands-free origins: a call only ever runs one of them.
+     */
+    val voiceFailure: StateFlow<VoiceFailureUi?> = voice.states
+        .map { states ->
+            states[VoiceOrigin.CALL_PTT]?.failure ?: states[VoiceOrigin.CALL_HANDS_FREE]?.failure
+        }
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    /**
+     * The failure right now, without waiting for the flow to collect. Retry and
+     * Cancel must act on the failure the user is looking at, even in the same
+     * frame it appeared.
+     */
+    fun currentVoiceFailure(): VoiceFailureUi? =
+        voice.states.value[VoiceOrigin.CALL_PTT]?.failure
+            ?: voice.states.value[VoiceOrigin.CALL_HANDS_FREE]?.failure
     private val confirmationOverlay = ConfirmationOverlay(appContext)
     private val screenReadFlash = ScreenReadFlashOverlay(appContext)
     private val foregroundControlIndicator = ForegroundControlIndicator(appContext)
@@ -297,60 +339,135 @@ class CallSessionController(
     private fun startHandsFreeAutoListen() {
         handsFreeAutoListen?.cancel()
         handsFreeAutoListen = scope.launch {
-            var silentStrikes = 0
-            while (isActive && handsFree && this@CallSessionController.isActive() && awaitHandsFreeInput()) {
-                // Remember why the mic opened so a blank listen can hand
-                // control back to the same place (fresh turn vs. a pending
-                // agent question) and the loop can listen again.
-                val listeningFrom = _state.value
-                _state.value = CallState.LISTENING
-                val s = settingsRepository.load()
-                val outcome = sttEngine.listenForUtterance(
-                    provider = s.sttProvider,
-                    model = s.sttApiModel,
-                    language = currentLanguage(),
-                    silenceTimeoutMs = if (s.sttProvider == AudioProvider.ANDROID) {
-                        ANDROID_SILENCE_MS
-                    } else {
-                        HANDS_FREE_SILENCE_MS
+            try {
+                var silentStrikes = 0
+                while (isActive && handsFree && this@CallSessionController.isActive() && awaitHandsFreeInput()) {
+                    // Remember why the mic opened so a blank listen can hand
+                    // control back to the same place (fresh turn vs. a pending
+                    // agent question) and the loop can listen again.
+                    val listeningFrom = _state.value
+                    _state.value = CallState.LISTENING
+                    val s = settingsRepository.load()
+                    val language = currentLanguage()
+                    val provider = s.sttProvider
+                    val recording = beginCallRecording(
+                        origin = VoiceOrigin.CALL_HANDS_FREE,
+                        provider = provider,
+                        model = s.sttApiModel,
+                        language = s.sttLanguage.ifBlank { language.iso639 }
+                    )
+                    val capture = callCapture
+                    if (provider.isApiBased() && capture == null) {
+                        // The store refused the recording (no space / read failure)
+                        // and already published the reason. Don't open the mic to
+                        // write audio nowhere.
+                        _state.value = CallState.READY
+                        return@launch
                     }
-                )
-                val text = outcome.getOrNull().orEmpty()
-                if (text.isNotBlank()) {
-                    silentStrikes = 0
-                    if (listeningFrom == CallState.WAITING_USER) {
-                        // The agent is awaiting an answer: complete its gate in
-                        // place without touching the running turn job.
-                        finishTurn(text)
+                    val outcome = sttEngine.listenForUtterance(
+                        provider = provider,
+                        model = s.sttApiModel,
+                        language = language,
+                        silenceTimeoutMs = if (provider == AudioProvider.ANDROID) {
+                            ANDROID_SILENCE_MS
+                        } else {
+                            HANDS_FREE_SILENCE_MS
+                        },
+                        targetWav = capture?.file
+                    )
+                    callCapture = null
+                    val text = outcome.text
+                    if (text.isNotBlank()) {
+                        capture?.let { voice.succeed(it.recording) }
+                        recording?.takeIf { capture == null }?.let { voice.succeed(it) }
+                        silentStrikes = 0
+                        if (listeningFrom == CallState.WAITING_USER) {
+                            // The agent is awaiting an answer: complete its gate in
+                            // place without touching the running turn job.
+                            finishTurn(text)
+                        } else {
+                            // Fresh turn: run it in its own job so this loop stays
+                            // free to re-listen if the agent asks a question.
+                            questionGate = null // drop any stale gate from a timed out question
+                            currentTurnJob?.cancel()
+                            currentTurnJob = scope.launch { finishTurn(text) }
+                        }
                     } else {
-                        // Fresh turn: run it in its own job so this loop stays
-                        // free to re-listen if the agent asks a question.
-                        questionGate = null // drop any stale gate from a timed-out question
-                        currentTurnJob?.cancel()
-                        currentTurnJob = scope.launch { finishTurn(text) }
+                        // Distinguish a real STT failure from plain silence. Only
+                        // silence counts toward the auto-end strikes and stays
+                        // quiet; a genuine failure keeps its audio, stays on the
+                        // call window with Retry/Cancel, and stops the loop so the
+                        // mic doesn't reopen over it.
+                        val failure = outcome.failure
+                        if (failure == null || isSilence(failure)) {
+                            capture?.let { voice.cancel(it.recording.id) }
+                            recording?.takeIf { capture == null }?.let { voice.cancel(it.id) }
+                            silentStrikes++
+                            _state.value = listeningFrom
+                            if (silentStrikes >= HANDS_FREE_SILENT_STRIKES) {
+                                endCall()
+                                return@launch
+                            }
+                            continue
+                        }
+                        if (capture != null) {
+                            voice.markCaptured(capture, 0L)
+                            voice.fail(capture.recording, failure)
+                        } else if (recording != null) {
+                            voice.fail(recording, failure, sttEngine.lastPartialTranscript)
+                        } else {
+                            voice.failWithoutRecording(VoiceOrigin.CALL_HANDS_FREE, failure)
+                        }
+                        _state.value = CallState.READY
+                        return@launch
                     }
+                }
+            } finally {
+                handsFreeAutoListen = null
+            }
+        }
+    }
+
+    /** Silence is a normal hands-free outcome, not a failure to show. */
+    private fun isSilence(failure: SttFailure): Boolean =
+        failure.type == SttFailureType.NO_SPEECH || failure.type == SttFailureType.NO_MATCH
+
+    /**
+     * Starts the durable recording for [origin]. API providers get a file to
+     * write into; Android's recognizer gets a metadata-only entry because it
+     * never hands over the audio it captured.
+     */
+    private fun beginCallRecording(
+        origin: VoiceOrigin,
+        provider: AudioProvider,
+        model: String,
+        language: String
+    ): VoiceRecording? {
+        return if (provider == AudioProvider.ANDROID) {
+            voice.beginRecognizer(origin, provider, ANDROID_RECOGNIZER_MODEL, language)
+        } else {
+            val capture = voice.beginCapture(
+                origin = origin,
+                provider = provider,
+                model = model,
+                language = language,
+                contentType = if (origin == VoiceOrigin.CALL_HANDS_FREE) "audio/wav" else "audio/m4a"
+            ) ?: return null
+            if (origin == VoiceOrigin.CALL_HANDS_FREE) {
+                // The VAD writes the WAV itself; the capture is just its target.
+                capture.recording.also { callCapture = capture }
+            } else {
+                if (sttEngine.startRecording(capture.file)) {
+                    callCapture = capture
+                    capture.recording
                 } else {
-                    // Distinguish a real STT failure from plain silence. Only
-                    // silence counts toward the auto-end strikes and stays
-                    // quiet; genuine failures are surfaced and end the call
-                    // with an explanation instead of looking like the user
-                    // never spoke.
-                    val error = outcome.exceptionOrNull()
-                    if (error != null && !SttEngine.isBenignSttError(error)) {
-                        reportError(friendlyAgentError(error as? Exception ?: Exception(error.message), appContext.stringLookup()))
-                        endCall()
-                        break
-                    }
-                    silentStrikes++
-                    _state.value = listeningFrom
-                    if (silentStrikes >= HANDS_FREE_SILENT_STRIKES) {
-                        endCall()
-                        break
-                    }
-                    continue
+                    voice.fail(
+                        capture.recording,
+                        SttFailures.of(SttFailureType.AUDIO, appContext.stringLookup(), "recorder did not start")
+                    )
+                    null
                 }
             }
-            handsFreeAutoListen = null
         }
     }
 
@@ -398,6 +515,10 @@ class CallSessionController(
         ttsEngine.stop()
         val s = settingsRepository.load()
         sttEngine.cancelListening(s.sttProvider)
+        callCapture?.let { voice.cancel(it.recording.id) }
+        callCapture = null
+        callRecognizerRecording?.let { voice.cancel(it.id) }
+        callRecognizerRecording = null
         questionGate?.complete("")
         questionGate = null
         pendingReply = null
@@ -449,6 +570,21 @@ class CallSessionController(
         ttsEngine.stop()
         val s = settingsRepository.load()
         sttEngine.cancelListening(s.sttProvider)
+        callCapture?.let { voice.cancel(it.recording.id) }
+        callCapture = null
+        callRecognizerRecording?.let { voice.cancel(it.id) }
+        callRecognizerRecording = null
+        // A failed recording must not be stranded behind a closed call window:
+        // move it to the chat, which shows the same Retry/Cancel card.
+        listOf(VoiceOrigin.CALL_PTT, VoiceOrigin.CALL_HANDS_FREE).forEach { origin ->
+            voice.states.value[origin]?.failure?.let { failure ->
+                if (failure.recordingId.isNotBlank() && failure.canRetry) {
+                    voice.transfer(failure.recordingId, VoiceOrigin.CHAT)
+                } else if (failure.recordingId.isNotBlank()) {
+                    voice.cancel(failure.recordingId)
+                }
+            }
+        }
         questionGate?.complete("")
         questionGate = null
         confirmationOverlay.dismiss()
@@ -480,38 +616,82 @@ class CallSessionController(
      */
     fun startMic() {
         if (handsFree) return
+        // A failed recording is waiting on Retry/Cancel; opening a second mic
+        // would leave the first one stranded with no card.
+        if (currentVoiceFailure() != null) return
         val current = _state.value
         if (current != CallState.READY && current != CallState.WAITING_USER) return
         val s = settingsRepository.load()
         sttEngine.configureApi(s.effectiveSttBaseUrl, s.effectiveSttApiKey)
         sttEngine.configureAndroid(s.androidSttService, s.androidSttOnDeviceOnly)
-        val started = sttEngine.startListening(
-            s.sttProvider,
-            currentLanguage(),
-            onAndroidFailure = { reason ->
+        val language = currentLanguage()
+        if (s.sttProvider == AudioProvider.ANDROID) {
+            val recording = voice.beginRecognizer(
+                VoiceOrigin.CALL_PTT,
+                AudioProvider.ANDROID,
+                ANDROID_RECOGNIZER_MODEL,
+                language.bcp47
+            )
+            callRecognizerRecording = recording
+            val started = sttEngine.startAndroidListening(language) { failure ->
                 // A failure no retry fixes: say so now and hand the mic back.
                 if (_state.value == CallState.LISTENING) {
                     _state.value = CallState.READY
-                    reportError(reason)
                 }
+                publishCallFailure(recording, failure)
             }
-        )
-        if (started) {
-            _state.value = CallState.LISTENING
-        } else {
-            // The recognizer refused to start (busy, MediaRecorder failure,
-            // provider unavailable). Tell the user instead of swallowing the
-            // tap; the state stays put so another tap can retry.
-            onMicStartFailed()
+            if (started) {
+                _state.value = CallState.LISTENING
+            } else {
+                publishCallFailure(
+                    recording,
+                    sttEngine.androidFailure ?: SttFailures.of(SttFailureType.CONFIG, appContext.stringLookup())
+                )
+            }
+            return
         }
+        if (s.sttProvider.isApiBased()) {
+            val recording = beginCallRecording(
+                origin = VoiceOrigin.CALL_PTT,
+                provider = s.sttProvider,
+                model = s.sttApiModel,
+                language = s.sttLanguage.ifBlank { language.iso639 }
+            )
+            if (recording != null && callCapture != null) {
+                _state.value = CallState.LISTENING
+            } else if (recording == null && voice.failure(VoiceOrigin.CALL_PTT) == null) {
+                onMicStartFailed()
+            }
+            return
+        }
+        // The recognizer refused to start (busy, MediaRecorder failure,
+        // provider unavailable). Tell the user instead of swallowing the tap;
+        // the state stays put so another tap can retry.
+        onMicStartFailed()
     }
 
     /**
-     * Failure path for a mic tap: surface a short message and leave the state
+     * Failure path for a mic tap: surface a message and leave the state
      * untouched (still [READY] / [WAITING_USER]) so the user can tap again.
      */
     internal fun onMicStartFailed() {
-        reportError(sttEngine.androidFailure ?: appContext.getString(R.string.call_error_mic_start))
+        voice.failWithoutRecording(
+            VoiceOrigin.CALL_PTT,
+            SttFailure(
+                type = SttFailureType.CONFIG,
+                message = appContext.getString(R.string.call_error_mic_start)
+            )
+        )
+    }
+
+    /** Publishes a mic failure for [recording], keeping whatever partial text exists. */
+    private fun publishCallFailure(recording: VoiceRecording?, failure: SttFailure) {
+        if (recording != null) {
+            voice.fail(recording, failure, sttEngine.lastPartialTranscript)
+        } else {
+            voice.failWithoutRecording(VoiceOrigin.CALL_PTT, failure)
+        }
+        callRecognizerRecording = null
     }
 
     /** Stop the mic and send the recording for transcription + agent processing. */
@@ -519,27 +699,98 @@ class CallSessionController(
         if (handsFree) return
         if (_state.value != CallState.LISTENING) return
         currentTurnJob?.cancel()
+        val s = settingsRepository.load()
+        val provider = s.sttProvider
+        if (provider == AudioProvider.ANDROID) {
+            val recording = callRecognizerRecording
+            callRecognizerRecording = null
+            currentTurnJob = scope.launch {
+                _state.value = CallState.THINKING
+                val result = sttEngine.stopAndroidListeningResult()
+                if (result.text.isBlank()) {
+                    _state.value = CallState.READY
+                    publishCallFailure(
+                        recording,
+                        result.failure ?: SttFailures.of(SttFailureType.NO_SPEECH, appContext.stringLookup())
+                    )
+                    return@launch
+                }
+                recording?.let { voice.succeed(it) }
+                finishTurn(result.text)
+            }
+            return
+        }
+        val capture = callCapture ?: return
+        callCapture = null
         currentTurnJob = scope.launch {
             _state.value = CallState.THINKING
-            val s = settingsRepository.load()
             sttEngine.configureApi(s.effectiveSttBaseUrl, s.effectiveSttApiKey)
-            val language = s.effectiveVoiceLanguage
-            val sttLanguage = s.sttLanguage.ifBlank { language.iso639 }
-            val result = sttEngine.stopListeningAndTranscribe(s.sttProvider, s.sttApiModel, sttLanguage)
-            val text = result.getOrDefault("")
-
-            if (text.isBlank()) {
-                // "No speech detected" is a normal outcome, not a config error — only
-                // surface a dialog for actual STT failures (e.g. a bad API key/model).
-                val error = result.exceptionOrNull()
-                if (error != null && error.message != "No speech detected") {
-                    reportError(friendlyAgentError(error as? Exception ?: Exception(error.message), appContext.stringLookup()))
-                }
+            val stop = sttEngine.stopRecording()
+            if (!stop.hasAudio) {
                 _state.value = CallState.READY
+                voice.fail(
+                    capture.recording,
+                    SttFailures.of(SttFailureType.AUDIO, appContext.stringLookup(), stop.error?.message)
+                )
                 return@launch
             }
-            finishTurn(text)
+            val recording = voice.markCaptured(capture, stop.durationMs)
+            voice.transcribe(
+                recording = recording,
+                transcriber = { file ->
+                    sttEngine.transcribeApi(
+                        audioFile = file,
+                        model = recording.model.ifBlank { s.sttApiModel },
+                        language = recording.language,
+                        contentType = recording.contentType
+                    )
+                },
+                onResult = { result ->
+                    result.onSuccess { text ->
+                        scope.launch { finishTurn(text) }
+                    }
+                    result.onFailure { _state.value = CallState.READY }
+                }
+            )
         }
+    }
+
+    /**
+     * Retry the failed recording's SAME file. A recognizer session has no file,
+     * so it retries by listening again.
+     */
+    fun retryVoiceTranscription() {
+        val failure = currentVoiceFailure() ?: return
+        if (!failure.canRetry || failure.requiresReRecord) {
+            if (failure.recordingId.isNotBlank()) voice.cancel(failure.recordingId)
+            if (failure.origin == VoiceOrigin.CALL_HANDS_FREE) {
+                if (handsFree) startHandsFreeAutoListen()
+            } else {
+                startMic()
+            }
+            return
+        }
+        voice.retry(failure.recordingId, onResult = { result ->
+            result.onSuccess { text ->
+                scope.launch {
+                    finishTurn(text)
+                    // A hands-free call has no mic button: once the recovered
+                    // turn is answered, the loop must listen again by itself.
+                    if (handsFree && isActive()) startHandsFreeAutoListen()
+                }
+            }
+        })
+    }
+
+    /** The only action that deletes a failed recording. */
+    fun cancelVoiceFailure() {
+        val failure = currentVoiceFailure() ?: return
+        if (failure.recordingId.isNotBlank()) {
+            voice.cancel(failure.recordingId)
+        } else {
+            voice.cancel(null, failure.origin)
+        }
+        if (handsFree && isActive()) startHandsFreeAutoListen()
     }
 
     /**
@@ -1050,6 +1301,9 @@ class CallSessionController(
          * the provider reuse the cached KV instead of re-warming it per call.
          * Distinct from the per-call random [AgentEngine.sessionId] (file identity).
          */
+        /** Stored model label for Android-recognizer sessions (no model to choose). */
+        private const val ANDROID_RECOGNIZER_MODEL = "android-speech-recognizer"
+
         private const val CALL_PROMPT_CACHE_KEY = "gotcha_voice_call"
 
         private const val CAPTURE_SETTLE_MS = 350L

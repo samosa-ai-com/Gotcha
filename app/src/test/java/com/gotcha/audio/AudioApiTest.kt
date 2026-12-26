@@ -27,6 +27,21 @@ class AudioApiTest {
         server.shutdown()
     }
 
+    private fun indexOf(haystack: ByteArray, needle: ByteArray): Int {
+        if (needle.isEmpty() || needle.size > haystack.size) return -1
+        for (i in 0..haystack.size - needle.size) {
+            var matches = true
+            for (j in needle.indices) {
+                if (haystack[i + j] != needle[j]) {
+                    matches = false
+                    break
+                }
+            }
+            if (matches) return i
+        }
+        return -1
+    }
+
     @Test
     fun `listAudioModels parses string array voices`() {
         val jsonResponse = """
@@ -167,5 +182,85 @@ class AudioApiTest {
             audioFile.delete()
         }
         assertEquals(1, calls)
+    }
+
+    @Test
+    fun `transcribe streams the whole file with an exact content length`() {
+        val audioFile = java.io.File.createTempFile("stt-stream", ".m4a")
+        try {
+            val payload = ByteArray(512 * 1024) { (it % 251).toByte() }
+            audioFile.writeBytes(payload)
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"text":"streamed"}"""))
+
+            val result = audioApi.transcribe(audioFile, model = "whisper-1", language = "en")
+
+            assertEquals("streamed", result.getOrThrow())
+            val request = server.takeRequest()
+            val body = request.body.readByteArray()
+            // Multipart framing + the full file: the body was streamed from the
+            // file, and contentLength() is computed from file.length() so the
+            // request is not chunked into an unbounded buffer.
+            assert(body.size > payload.size)
+            assertEquals(body.size.toLong(), request.getHeader("Content-Length")?.toLong())
+            val prefix = String(body, 0, 400, Charsets.UTF_8)
+            assert(prefix.contains("name=\"model\""))
+            assert(prefix.contains("filename=\"${audioFile.name}\""))
+            // The uploaded bytes still match the file after the framing.
+            val marker = "Content-Type: audio/m4a\r\n\r\n".toByteArray()
+            val start = indexOf(body, marker) + marker.size
+            assert(start >= marker.size)
+            assert(body.copyOfRange(start, start + payload.size).contentEquals(payload))
+        } finally {
+            audioFile.delete()
+        }
+    }
+
+    @Test
+    fun `a long upload does not use the short default timeouts`() {
+        // A 15-minute recording is uploaded over a slow link; 30s read/write
+        // timeouts (the old default) would abort it mid-upload.
+        assert(AudioApi.DEFAULT_IO_TIMEOUT_SECONDS >= 300L)
+        assert(AudioApi.DEFAULT_CONNECT_TIMEOUT_SECONDS <= 30L)
+    }
+
+    @Test
+    fun `http failures keep their status for classification`() {
+        val audioFile = java.io.File.createTempFile("stt-error", ".m4a")
+        try {
+            audioFile.writeBytes(ByteArray(64))
+            server.enqueue(MockResponse().setResponseCode(413).setBody("too big"))
+            val error = audioApi.transcribe(audioFile, model = "whisper-1").exceptionOrNull()
+            assert(error is AudioHttpException)
+            assertEquals(413, (error as AudioHttpException).code)
+        } finally {
+            audioFile.delete()
+        }
+    }
+
+    @Test
+    fun `transcribe refuses a missing or empty file instead of uploading nothing`() {
+        val missing = audioApi.transcribe(java.io.File("does-not-exist.m4a"), model = "m")
+        assert(missing.exceptionOrNull() is java.io.FileNotFoundException)
+
+        val empty = java.io.File.createTempFile("stt-empty", ".m4a")
+        try {
+            val result = audioApi.transcribe(empty, model = "m")
+            assert(result.exceptionOrNull() is AudioFileException)
+        } finally {
+            empty.delete()
+        }
+    }
+
+    @Test
+    fun `transcribe never deletes the recording`() {
+        val audioFile = java.io.File.createTempFile("stt-keep", ".m4a")
+        try {
+            audioFile.writeBytes(ByteArray(64))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"text":"kept"}"""))
+            audioApi.transcribe(audioFile, model = "m")
+            assert(audioFile.isFile)
+        } finally {
+            audioFile.delete()
+        }
     }
 }
