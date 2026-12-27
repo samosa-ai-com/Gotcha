@@ -14,6 +14,7 @@ import com.gotcha.R
 import com.gotcha.i18n.Language
 import com.gotcha.i18n.StringLookup
 import com.gotcha.i18n.stringLookup
+import com.gotcha.ui.nameRes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +64,16 @@ internal class ActiveTtsRequest(val id: Long) {
         }
         runCatching { hook?.invoke() }
     }
+
+    /** Stops the owning backend hook (e.g. on timeout) without marking the request caller-cancelled. */
+    fun stopBackendHook() {
+        val hook: (() -> Unit)?
+        synchronized(this) {
+            hook = cancelHook
+            cancelHook = null
+        }
+        runCatching { hook?.invoke() }
+    }
 }
 
 /** Injectable playback seam so unit tests can verify focus/write/timeout/release handling deterministically. */
@@ -77,12 +88,67 @@ internal interface TtsAudioPlayer {
     fun stopCurrent()
 }
 
-private class AndroidTtsAudioPlayer(private val context: Context) : TtsAudioPlayer {
+/** Thin wrapper around a static-mode [AudioTrack] so tests can exercise the real player state machine. */
+internal interface StaticAudioTrackHandle {
+    val state: Int
+    fun setNotificationMarkerPosition(markerInFrames: Int): Int
+    fun setPlaybackPositionUpdateListener(listener: AudioTrack.OnPlaybackPositionUpdateListener?)
+    fun write(audioData: ByteArray, offsetInBytes: Int, sizeInBytes: Int): Int
+    fun play()
+    fun pause()
+    fun flush()
+    fun release()
+}
+
+private class RealStaticAudioTrackHandle(private val track: AudioTrack) : StaticAudioTrackHandle {
+    override val state: Int get() = track.state
+    override fun setNotificationMarkerPosition(markerInFrames: Int): Int =
+        track.setNotificationMarkerPosition(markerInFrames)
+    override fun setPlaybackPositionUpdateListener(listener: AudioTrack.OnPlaybackPositionUpdateListener?) =
+        track.setPlaybackPositionUpdateListener(listener)
+    override fun write(audioData: ByteArray, offsetInBytes: Int, sizeInBytes: Int): Int =
+        track.write(audioData, offsetInBytes, sizeInBytes)
+    override fun play() = track.play()
+    override fun pause() = track.pause()
+    override fun flush() = track.flush()
+    override fun release() = track.release()
+}
+
+/** MODE_STATIC tracks legitimately report [AudioTrack.STATE_NO_STATIC_DATA] until the first successful write. */
+internal fun isStaticTrackInitialState(state: Int): Boolean =
+    state == AudioTrack.STATE_INITIALIZED || state == AudioTrack.STATE_NO_STATIC_DATA
+
+internal class AndroidTtsAudioPlayer(
+    private val context: Context,
+    private val requestLock: Any = Any(),
+    private val isRequestOwned: (ActiveTtsRequest) -> Boolean = { !it.cancelled }
+) : TtsAudioPlayer {
     @Volatile
-    private var currentTrack: AudioTrack? = null
+    private var currentTrack: StaticAudioTrackHandle? = null
+
+    @Volatile
+    private var currentRequestId: Long? = null
 
     @Volatile
     private var playbackGate: CompletableDeferred<TtsResult>? = null
+
+    internal var minBufferSizeProvider: (sampleRateHz: Int, channelMask: Int, encoding: Int) -> Int =
+        AudioTrack::getMinBufferSize
+
+    internal var staticTrackFactory: (
+        attrs: AudioAttributes,
+        format: AudioFormat,
+        bufferBytes: Int
+    ) -> StaticAudioTrackHandle = { attrs, format, bufferBytes ->
+        RealStaticAudioTrackHandle(
+            AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+        )
+    }
 
     @Suppress("ReturnCount")
     override suspend fun play(
@@ -108,17 +174,17 @@ private class AndroidTtsAudioPlayer(private val context: Context) : TtsAudioPlay
             )
         }
 
-        var track: AudioTrack? = null
+        var track: StaticAudioTrackHandle? = null
         val done = CompletableDeferred<TtsResult>()
         var outcome: TtsResult = TtsResult.Cancelled
         try {
-            if (request.cancelled) return TtsResult.Cancelled
+            if (!isRequestOwned(request)) return TtsResult.Cancelled
             val channelMask = if (audio.channelCount == 2) {
                 AudioFormat.CHANNEL_OUT_STEREO
             } else {
                 AudioFormat.CHANNEL_OUT_MONO
             }
-            val minBuffer = AudioTrack.getMinBufferSize(
+            val minBuffer = minBufferSizeProvider(
                 audio.sampleRateHz,
                 channelMask,
                 AudioFormat.ENCODING_PCM_16BIT
@@ -134,57 +200,44 @@ private class AndroidTtsAudioPlayer(private val context: Context) : TtsAudioPlay
                 )
             }
             val bufferBytes = maxOf(audio.pcmData.size, minBuffer)
-            val built = AudioTrack.Builder()
-                .setAudioAttributes(attrs)
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(audio.sampleRateHz)
-                        .setChannelMask(channelMask)
-                        .build()
-                )
-                .setBufferSizeInBytes(bufferBytes)
-                .setTransferMode(AudioTrack.MODE_STATIC)
+            val format = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(audio.sampleRateHz)
+                .setChannelMask(channelMask)
                 .build()
+            val built = staticTrackFactory(attrs, format, bufferBytes)
             track = built
-            if (built.state != AudioTrack.STATE_INITIALIZED) {
+            // MODE_STATIC reports STATE_NO_STATIC_DATA until the first successful write().
+            if (!isStaticTrackInitialState(built.state)) {
                 return TtsResult.Failure(
                     TtsFailures.of(
                         TtsFailureType.PLAYBACK,
                         strings,
-                        detail = "AudioTrack state=${built.state}"
+                        detail = "AudioTrack initial state=${built.state}"
                     )
                 )
             }
-            currentTrack = built
-            playbackGate = done
-            request.setCancelHook {
-                runCatching {
-                    built.pause()
-                    built.flush()
+            val registered = synchronized(requestLock) {
+                if (!isRequestOwned(request)) {
+                    false
+                } else {
+                    currentTrack = built
+                    currentRequestId = request.id
+                    playbackGate = done
+                    request.setCancelHook {
+                        runCatching {
+                            built.pause()
+                            built.flush()
+                        }
+                        done.complete(TtsResult.Cancelled)
+                    }
+                    true
                 }
-                done.complete(TtsResult.Cancelled)
             }
-            if (request.cancelled) return TtsResult.Cancelled
+            if (!registered) return TtsResult.Cancelled
 
-            val markerStatus = built.setNotificationMarkerPosition(audio.frameCount)
-            if (markerStatus != AudioTrack.SUCCESS) {
-                return TtsResult.Failure(
-                    TtsFailures.of(
-                        TtsFailureType.PLAYBACK,
-                        strings,
-                        detail = "setNotificationMarkerPosition=$markerStatus"
-                    )
-                )
-            }
-            built.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
-                override fun onMarkerReached(t: AudioTrack?) {
-                    done.complete(TtsResult.Success)
-                }
-                override fun onPeriodicNotification(t: AudioTrack?) {}
-            })
             val written = built.write(audio.pcmData, 0, audio.pcmData.size)
-            if (request.cancelled) return TtsResult.Cancelled
+            if (!isRequestOwned(request)) return TtsResult.Cancelled
             if (written < 0) {
                 return TtsResult.Failure(
                     TtsFailures.of(
@@ -203,8 +256,40 @@ private class AndroidTtsAudioPlayer(private val context: Context) : TtsAudioPlay
                     )
                 )
             }
-            built.play()
-            if (request.cancelled) return TtsResult.Cancelled
+            if (built.state != AudioTrack.STATE_INITIALIZED) {
+                return TtsResult.Failure(
+                    TtsFailures.of(
+                        TtsFailureType.PLAYBACK,
+                        strings,
+                        detail = "AudioTrack post-write state=${built.state}"
+                    )
+                )
+            }
+            val markerStatus = built.setNotificationMarkerPosition(audio.frameCount)
+            if (markerStatus != AudioTrack.SUCCESS) {
+                return TtsResult.Failure(
+                    TtsFailures.of(
+                        TtsFailureType.PLAYBACK,
+                        strings,
+                        detail = "setNotificationMarkerPosition=$markerStatus"
+                    )
+                )
+            }
+            built.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
+                override fun onMarkerReached(t: AudioTrack?) {
+                    done.complete(TtsResult.Success)
+                }
+                override fun onPeriodicNotification(t: AudioTrack?) {}
+            })
+            val started = synchronized(requestLock) {
+                if (!isRequestOwned(request)) {
+                    false
+                } else {
+                    built.play()
+                    true
+                }
+            }
+            if (!started) return TtsResult.Cancelled
             outcome = withTimeoutOrNull(audio.durationMs + timeoutSlackMs) {
                 done.await()
             } ?: if (request.cancelled) {
@@ -231,7 +316,7 @@ private class AndroidTtsAudioPlayer(private val context: Context) : TtsAudioPlay
             }
         } finally {
             request.setCancelHook(null)
-            val releaseError = releaseTrack(track)
+            val releaseError = releaseTrack(track, request.id)
             abandonFocus(audioManager, focusRequest)
             if (releaseError != null && !request.cancelled) {
                 try {
@@ -253,8 +338,12 @@ private class AndroidTtsAudioPlayer(private val context: Context) : TtsAudioPlay
     }
 
     override fun stopCurrent() {
-        val track = currentTrack
-        val gate = playbackGate
+        val track: StaticAudioTrackHandle?
+        val gate: CompletableDeferred<TtsResult>?
+        synchronized(requestLock) {
+            track = currentTrack
+            gate = playbackGate
+        }
         try {
             track?.pause()
             track?.flush()
@@ -263,7 +352,7 @@ private class AndroidTtsAudioPlayer(private val context: Context) : TtsAudioPlay
         gate?.complete(TtsResult.Cancelled)
     }
 
-    private fun releaseTrack(track: AudioTrack?): Exception? {
+    private fun releaseTrack(track: StaticAudioTrackHandle?, requestId: Long): Exception? {
         val target = track ?: return null
         val err = try {
             target.release()
@@ -271,9 +360,12 @@ private class AndroidTtsAudioPlayer(private val context: Context) : TtsAudioPlay
         } catch (e: Exception) {
             e
         }
-        if (currentTrack === target) {
-            currentTrack = null
-            playbackGate = null
+        synchronized(requestLock) {
+            if (currentTrack === target && currentRequestId == requestId) {
+                currentTrack = null
+                currentRequestId = null
+                playbackGate = null
+            }
         }
         return err
     }
@@ -360,8 +452,6 @@ class TtsEngine(
     private var requestedEngine = ""
     private val fallbackEngines = mutableMapOf<Language, String>()
 
-    internal var trackPlayer: TtsAudioPlayer = AndroidTtsAudioPlayer(context)
-
     private val _isSpeaking = MutableStateFlow(false)
 
     /** True while [speak] / [speakResult] is synthesizing or playing audio. */
@@ -393,6 +483,17 @@ class TtsEngine(
     private val nextRequestId = AtomicLong(0L)
     private var currentRequest: ActiveTtsRequest? = null
 
+    /** Set on the last owning Android speak if a requested voice/engine fell back to another. */
+    @Volatile
+    var lastVoiceFallbackNotice: String? = null
+        private set
+
+    internal var trackPlayer: TtsAudioPlayer = AndroidTtsAudioPlayer(
+        context = context,
+        requestLock = requestLock,
+        isRequestOwned = { req -> currentRequest === req && !req.cancelled }
+    )
+
     /** How long the requested engine gets to initialize before giving up. */
     internal var primaryBindTimeoutMs = 5_000L
 
@@ -415,6 +516,9 @@ class TtsEngine(
     /** Slack after expected PCM duration waiting for AudioTrack marker callback. */
     internal var playbackTimeoutSlackMs = 1_500L
 
+    /** Overall OkHttp call deadline for speech requests (overridable in timeout tests). */
+    internal var speechCallTimeoutSeconds: Long = AudioApi.DEFAULT_SPEECH_CALL_TIMEOUT_SECONDS
+
     init {
         bindAndroidTts("")
     }
@@ -432,7 +536,7 @@ class TtsEngine(
             apiKey = apiKey,
             timeoutSeconds = AudioApi.DEFAULT_SPEECH_TIMEOUT_SECONDS,
             connectTimeoutSeconds = AudioApi.DEFAULT_SPEECH_CONNECT_TIMEOUT_SECONDS,
-            callTimeoutSeconds = AudioApi.DEFAULT_SPEECH_CALL_TIMEOUT_SECONDS,
+            callTimeoutSeconds = speechCallTimeoutSeconds,
             onUnauthorized = onUnauthorized
         )
     }
@@ -581,7 +685,12 @@ class TtsEngine(
                 TtsResult.Cancelled
             } else {
                 when (result) {
-                    is TtsResult.Success -> recordOutcomeIfCurrent(request, null, missingLanguage = null)
+                    is TtsResult.Success -> recordOutcomeIfCurrent(
+                        request,
+                        failure = null,
+                        missingLanguage = null,
+                        fallbackNotice = lastVoiceFallbackNotice
+                    )
                     is TtsResult.Cancelled -> Unit
                     is TtsResult.Failure -> recordOutcomeIfCurrent(
                         request,
@@ -593,11 +702,7 @@ class TtsEngine(
                 result
             }
         } catch (e: CancellationException) {
-            if (isCurrent(request)) {
-                request.cancel()
-                runCatching { androidTts?.stop() }
-                trackPlayer.stopCurrent()
-            }
+            cancelIfCurrent(request)
             throw e
         } catch (e: Exception) {
             val result = if (request.cancelled) {
@@ -610,29 +715,41 @@ class TtsEngine(
             completed = true
             result
         } finally {
+            if (!completed) {
+                cancelIfCurrent(request)
+            }
             request.setCancelHook(null)
             releaseIfCurrent(request)
-            if (!completed && !request.cancelled) {
-                // Ensure no stray audio keeps playing if coroutine cancelled abruptly.
-                runCatching { androidTts?.stop() }
-                trackPlayer.stopCurrent()
-            }
         }
     }
 
     private fun claimRequest(): ActiveTtsRequest {
-        val previous: ActiveTtsRequest?
         val created = ActiveTtsRequest(nextRequestId.incrementAndGet())
         synchronized(requestLock) {
-            previous = currentRequest
+            // Cancel the previous request's scoped hook while holding requestLock
+            // so the new request cannot become current or start audio before the
+            // old utterance/track stop has been issued.
+            currentRequest?.cancel()
             currentRequest = created
-        }
-        previous?.cancel()
-        if (previous != null) {
-            runCatching { androidTts?.stop() }
-            trackPlayer.stopCurrent()
+            lastVoiceFallbackNotice = null
         }
         return created
+    }
+
+    private fun cancelIfCurrent(request: ActiveTtsRequest) {
+        synchronized(requestLock) {
+            if (currentRequest === request) {
+                request.cancel()
+            }
+        }
+    }
+
+    private fun stopBackendIfCurrent(request: ActiveTtsRequest) {
+        synchronized(requestLock) {
+            if (currentRequest === request) {
+                request.stopBackendHook()
+            }
+        }
     }
 
     private fun isCurrent(request: ActiveTtsRequest): Boolean = synchronized(requestLock) {
@@ -642,12 +759,14 @@ class TtsEngine(
     private fun recordOutcomeIfCurrent(
         request: ActiveTtsRequest,
         failure: TtsFailure?,
-        missingLanguage: Language?
+        missingLanguage: Language?,
+        fallbackNotice: String? = null
     ) {
         synchronized(requestLock) {
             if (currentRequest === request && !request.cancelled) {
                 lastFailure = failure
                 lastLanguageUnavailable = missingLanguage
+                lastVoiceFallbackNotice = fallbackNotice
             }
         }
     }
@@ -813,39 +932,71 @@ class TtsEngine(
         })
 
         // A voice picked for another language is left for when that one is spoken.
+        var fallbackNotice: String? = null
+        val activeEngineId = fallbackEngines[language]
         if (voiceName.isNotBlank()) {
-            runCatching {
-                tts.voices.orEmpty()
-                    .firstOrNull { it.name == voiceName && language.matchesCode(it.locale.toLanguageTag()) }
-                    ?.let(tts::setVoice)
+            val voices = runCatching { tts.voices.orEmpty() }.getOrElse { emptyList() }
+            val byName = voices.firstOrNull { it.name == voiceName }
+            fallbackNotice = when {
+                byName == null -> str(
+                    R.string.tts_test_voice_fallback,
+                    voiceName,
+                    str(R.string.tts_test_fallback_not_found)
+                )
+                !language.matchesCode(byName.locale.toLanguageTag()) -> str(
+                    R.string.tts_test_voice_fallback,
+                    voiceName,
+                    str(R.string.tts_test_fallback_wrong_language, str(language.nameRes))
+                )
+                else -> {
+                    val setRes = runCatching { tts.setVoice(byName) }.getOrDefault(TextToSpeech.ERROR)
+                    if (setRes != TextToSpeech.SUCCESS) {
+                        str(
+                            R.string.tts_test_voice_fallback,
+                            voiceName,
+                            str(R.string.tts_test_fallback_load_failed)
+                        )
+                    } else {
+                        null
+                    }
+                }
             }
         }
-
-        request.setCancelHook {
-            runCatching { tts.stop() }
-            startedGate.complete(Unit)
-            doneGate.complete(TtsResult.Cancelled)
+        if (fallbackNotice == null && activeEngineId != null && activeEngineId != engine) {
+            fallbackNotice = str(R.string.tts_test_engine_fallback, activeEngineId, str(language.nameRes))
         }
-        if (request.cancelled) return TtsResult.Cancelled
 
-        val result = try {
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
-        } catch (e: SecurityException) {
-            return TtsResult.Failure(
-                TtsFailures.of(TtsFailureType.PERMISSION, strings(), detail = e.message, provider = AudioProvider.ANDROID)
-            )
-        } catch (e: Exception) {
-            return TtsResult.Failure(
-                TtsFailures.of(TtsFailureType.PLAYBACK, strings(), detail = e.message, provider = AudioProvider.ANDROID)
-            )
+        // Check ownership, register the scoped cancel hook, and queue tts.speak()
+        // atomically under requestLock so stop() can never slip between the check
+        // and queueing a cancelled utterance.
+        val speakResult = synchronized(requestLock) {
+            if (currentRequest !== request || request.cancelled) {
+                return TtsResult.Cancelled
+            }
+            request.setCancelHook {
+                runCatching { tts.stop() }
+                startedGate.complete(Unit)
+                doneGate.complete(TtsResult.Cancelled)
+            }
+            try {
+                tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            } catch (e: SecurityException) {
+                return TtsResult.Failure(
+                    TtsFailures.of(TtsFailureType.PERMISSION, strings(), detail = e.message, provider = AudioProvider.ANDROID)
+                )
+            } catch (e: Exception) {
+                return TtsResult.Failure(
+                    TtsFailures.of(TtsFailureType.PLAYBACK, strings(), detail = e.message, provider = AudioProvider.ANDROID)
+                )
+            }
         }
-        if (result != TextToSpeech.SUCCESS) {
+        if (speakResult != TextToSpeech.SUCCESS) {
             return TtsResult.Failure(
                 TtsFailures.of(
                     TtsFailureType.PLAYBACK,
                     strings(),
-                    detail = "TextToSpeech.speak returned $result",
-                    ttsCode = result,
+                    detail = "TextToSpeech.speak returned $speakResult",
+                    ttsCode = speakResult,
                     provider = AudioProvider.ANDROID
                 )
             )
@@ -854,7 +1005,7 @@ class TtsEngine(
         val startSeen = withTimeoutOrNull(utteranceStartTimeoutMs) { startedGate.await() }
         if (request.cancelled) return TtsResult.Cancelled
         if (startSeen == null && !doneGate.isCompleted) {
-            runCatching { tts.stop() }
+            stopBackendIfCurrent(request)
             return TtsResult.Failure(
                 TtsFailures.of(
                     TtsFailureType.TIMEOUT,
@@ -868,11 +1019,11 @@ class TtsEngine(
 
         val completionTimeoutMs = (utteranceTimeoutBaseMs + text.length * utteranceTimeoutPerCharMs)
             .coerceIn(utteranceTimeoutBaseMs, utteranceTimeoutMaxMs)
-        return withTimeoutOrNull(completionTimeoutMs) { doneGate.await() }
+        val outcome = withTimeoutOrNull(completionTimeoutMs) { doneGate.await() }
             ?: if (request.cancelled) {
                 TtsResult.Cancelled
             } else {
-                runCatching { tts.stop() }
+                stopBackendIfCurrent(request)
                 TtsResult.Failure(
                     TtsFailures.of(
                         TtsFailureType.TIMEOUT,
@@ -883,6 +1034,14 @@ class TtsEngine(
                     )
                 )
             }
+        if (outcome is TtsResult.Success) {
+            synchronized(requestLock) {
+                if (currentRequest === request && !request.cancelled) {
+                    lastVoiceFallbackNotice = fallbackNotice
+                }
+            }
+        }
+        return outcome
     }
 
     private sealed class EngineReady {
@@ -1007,9 +1166,15 @@ class TtsEngine(
         }
         if (request.cancelled) return TtsResult.Cancelled
 
-        val result = api.synthesizeCancellable(text, trimmedModel, effectiveVoice) { call ->
-            request.setCancelHook { call.cancel() }
-        }
+        val result = api.synthesizeCancellable(
+            text = text,
+            model = trimmedModel,
+            voice = effectiveVoice,
+            onCallCreated = { call ->
+                request.setCancelHook { call.cancel() }
+            },
+            isCallerCancelled = { request.cancelled }
+        )
         request.setCancelHook(null)
         if (request.cancelled) return TtsResult.Cancelled
 
@@ -1044,25 +1209,24 @@ class TtsEngine(
         return trackPlayer.play(parsed, request, strings(), playbackTimeoutSlackMs)
     }
 
-    /** Stop any ongoing speech (both providers) and cancel in-flight synthesis without reporting an error. */
+    /** Stop any ongoing speech (both providers) and cancel only the owning in-flight request. */
     fun stop() {
-        val toCancel: ActiveTtsRequest?
         synchronized(requestLock) {
-            toCancel = currentRequest
+            val toCancel = currentRequest
             currentRequest = null
             _isSpeaking.value = false
+            toCancel?.cancel()
         }
-        toCancel?.cancel()
-        runCatching { androidTts?.stop() }
-        trackPlayer.stopCurrent()
     }
 
     /** Release resources. */
     fun shutdown() {
         stop()
-        runCatching { androidTts?.shutdown() }
-        androidTts = null
-        androidReady = false
+        synchronized(requestLock) {
+            runCatching { androidTts?.shutdown() }
+            androidTts = null
+            androidReady = false
+        }
     }
 
     private companion object {

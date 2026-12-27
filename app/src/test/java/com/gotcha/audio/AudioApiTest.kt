@@ -1,5 +1,6 @@
 package com.gotcha.audio
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -314,7 +315,7 @@ class AudioApiTest {
         )
         var createdCall: okhttp3.Call? = null
         val job = launch(kotlinx.coroutines.Dispatchers.IO) {
-            audioApi.synthesizeCancellable("hello", "kokoro", "af_heart") { createdCall = it }
+            audioApi.synthesizeCancellable("hello", "kokoro", "af_heart", onCallCreated = { createdCall = it })
         }
         val deadline = System.currentTimeMillis() + 2_000
         while (System.currentTimeMillis() < deadline && createdCall == null) {
@@ -332,4 +333,61 @@ class AudioApiTest {
         assert(AudioApi.DEFAULT_SPEECH_CONNECT_TIMEOUT_SECONDS <= AudioApi.DEFAULT_CONNECT_TIMEOUT_SECONDS)
         assert(AudioApi.DEFAULT_SPEECH_CALL_TIMEOUT_SECONDS > AudioApi.DEFAULT_SPEECH_TIMEOUT_SECONDS)
     }
+
+    @Test
+    fun `synthesizeCancellable preserves overall callTimeout as InterruptedIOException instead of CancellationException`() =
+        kotlinx.coroutines.runBlocking {
+            val wav = TtsFailureTest.buildWav(ByteArray(2400))
+            val shortDeadlineApi = AudioApi(
+                baseUrl = server.url("/v1").toString(),
+                apiKey = "key",
+                timeoutSeconds = 5,
+                connectTimeoutSeconds = 5,
+                callTimeoutSeconds = 1
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBodyDelay(3, java.util.concurrent.TimeUnit.SECONDS)
+                    .setBody(okio.Buffer().write(wav))
+            )
+            val result = shortDeadlineApi.synthesizeCancellable("hello", "kokoro", "af_heart")
+            assert(result.isFailure)
+            val err = result.exceptionOrNull()
+            assert(err is java.io.InterruptedIOException) { "expected InterruptedIOException, got $err" }
+            assert(err !is kotlin.coroutines.cancellation.CancellationException) { "timeout must not map to cancellation" }
+        }
+
+    @Test
+    fun `synthesizeCancellable maps explicit caller cancellation flag to CancellationException`() =
+        kotlinx.coroutines.runBlocking {
+            val wav = TtsFailureTest.buildWav(ByteArray(2400))
+            var cancelled = false
+            var createdCall: okhttp3.Call? = null
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBodyDelay(5, java.util.concurrent.TimeUnit.SECONDS)
+                    .setBody(okio.Buffer().write(wav))
+            )
+            val deferred = async(kotlinx.coroutines.Dispatchers.IO) {
+                audioApi.synthesizeCancellable(
+                    text = "hello",
+                    model = "kokoro",
+                    voice = "af_heart",
+                    onCallCreated = { createdCall = it },
+                    isCallerCancelled = { cancelled }
+                )
+            }
+            val deadline = System.currentTimeMillis() + 2_000
+            while (System.currentTimeMillis() < deadline && createdCall == null) {
+                Thread.sleep(10)
+            }
+            cancelled = true
+            createdCall!!.cancel()
+            val err = deferred.await().exceptionOrNull()
+            assert(err is kotlin.coroutines.cancellation.CancellationException) {
+                "expected CancellationException, got $err"
+            }
+        }
 }

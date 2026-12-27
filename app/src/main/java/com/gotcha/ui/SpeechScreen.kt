@@ -50,6 +50,7 @@ import com.gotcha.audio.VoiceTestResult
 import com.gotcha.auth.ModelAccess
 import com.gotcha.data.Settings
 import com.gotcha.i18n.Language
+import com.gotcha.i18n.StringLookup
 import com.gotcha.i18n.stringLookup
 import com.gotcha.ui.theme.SkinExposedDropdownMenu
 import com.gotcha.upsell.UpsellReason
@@ -257,24 +258,17 @@ fun SpeechScreen(
                     if (result.sttError == null) availableSttModels = result.sttModels
                     val tts = result.ttsModels
                     val stt = result.sttModels
-                    val errors = buildList {
-                        result.ttsError?.let {
-                            add(localContext.getString(R.string.speech_models_tts_refresh_failed, it))
-                        }
-                        result.sttError?.let {
-                            add(localContext.getString(R.string.speech_models_stt_refresh_failed, it))
-                        }
-                    }
-                    if (errors.isNotEmpty()) {
-                        statusIsError = true
-                        status = localContext.getString(
-                            R.string.speech_models_refresh_failed,
-                            errors.joinToString(" · ")
-                        )
-                    } else {
-                        statusIsError = false
-                        status = localContext.getString(R.string.speech_models_found, tts.size, stt.size)
-                    }
+                    val strings = localContext.stringLookup()
+                    val initialStatus = formatAudioModelRefreshStatus(
+                        ttsError = result.ttsError,
+                        sttError = result.sttError,
+                        ttsCount = tts.size,
+                        sttCount = stt.size,
+                        replacementNotices = emptyList(),
+                        strings = strings
+                    )
+                    status = initialStatus.first
+                    statusIsError = initialStatus.second
                     val samosa = ttsProvider == AudioProvider.SAMOSA_AI || sttProvider == AudioProvider.SAMOSA_AI
                     allowedModels = if (samosa) {
                         try {
@@ -295,19 +289,30 @@ fun SpeechScreen(
                         } else {
                             null
                         }
+                    val replacementNotices = mutableListOf<String>()
                     if (ttsProvider == AudioProvider.SAMOSA_AI && result.ttsError == null) {
                         replacement(ttsApiModel, tts)?.let {
-                            statusIsError = false
-                            status = localContext.getString(R.string.ai_config_model_not_in_plan, ttsApiModel, it)
+                            replacementNotices += localContext.getString(R.string.ai_config_model_not_in_plan, ttsApiModel, it)
                             ttsApiModel = it
                         }
                     }
                     if (sttProvider == AudioProvider.SAMOSA_AI && result.sttError == null) {
                         replacement(sttApiModel, stt)?.let {
-                            statusIsError = false
-                            status = localContext.getString(R.string.ai_config_model_not_in_plan, sttApiModel, it)
+                            replacementNotices += localContext.getString(R.string.ai_config_model_not_in_plan, sttApiModel, it)
                             sttApiModel = it
                         }
+                    }
+                    if (replacementNotices.isNotEmpty()) {
+                        val finalStatus = formatAudioModelRefreshStatus(
+                            ttsError = result.ttsError,
+                            sttError = result.sttError,
+                            ttsCount = tts.size,
+                            sttCount = stt.size,
+                            replacementNotices = replacementNotices,
+                            strings = strings
+                        )
+                        status = finalStatus.first
+                        statusIsError = finalStatus.second
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -1013,6 +1018,32 @@ private fun SpeechDocsLink(modifier: Modifier = Modifier) {
                 }
             }
     )
+}
+
+/**
+ * Formats the model-refresh status line while ensuring TTS/STT errors are never
+ * overwritten or cleared by a successful counterpart or model-replacement notice.
+ */
+internal fun formatAudioModelRefreshStatus(
+    ttsError: String?,
+    sttError: String?,
+    ttsCount: Int,
+    sttCount: Int,
+    replacementNotices: List<String>,
+    strings: StringLookup
+): Pair<String, Boolean> {
+    val errors = buildList {
+        ttsError?.let { add(strings(R.string.speech_models_tts_refresh_failed, it)) }
+        sttError?.let { add(strings(R.string.speech_models_stt_refresh_failed, it)) }
+    }
+    return when {
+        errors.isNotEmpty() -> {
+            val base = strings(R.string.speech_models_refresh_failed, errors.joinToString(" · "))
+            (listOf(base) + replacementNotices).joinToString(" · ") to true
+        }
+        replacementNotices.isNotEmpty() -> replacementNotices.joinToString(" · ") to false
+        else -> strings(R.string.speech_models_found, ttsCount, sttCount) to false
+    }
 }
 
 /** The provider's name in the display language; [AudioProvider.label] is the English one tools report. */

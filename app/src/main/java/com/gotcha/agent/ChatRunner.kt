@@ -923,7 +923,12 @@ class ChatRunner(private val app: Application) : AgentEvents {
     )
 
     /** Speak the given text aloud using the configured TTS provider. */
-    fun speak(text: String, isAutoRead: Boolean = false) {
+    fun speak(
+        text: String,
+        isAutoRead: Boolean = false,
+        sessionId: String? = _state.value.boundSessionId
+    ) {
+        val originSessionId = sessionId ?: _state.value.boundSessionId
         val gen = ++speakGeneration
         speakJob?.cancel()
         speakJob = null
@@ -937,7 +942,7 @@ class ChatRunner(private val app: Application) : AgentEvents {
                 app.stringLookup(),
                 provider = AudioProvider.NONE
             )
-            publishTtsFailure(failure, text, currentSettings, isAutoRead)
+            publishTtsFailure(failure, text, currentSettings, isAutoRead, originSessionId)
             return
         }
         // Clear any old failure banner as soon as the user retries or starts a new read.
@@ -965,13 +970,19 @@ class ChatRunner(private val app: Application) : AgentEvents {
                     is TtsResult.Success -> {
                         if (gen == speakGeneration) {
                             lastAutoTtsFailureKey = null
-                            setState { it.copy(ttsFailure = null) }
+                            setState { s ->
+                                if (!isAutoRead || s.ttsFailure?.sessionId == originSessionId) {
+                                    s.copy(ttsFailure = null)
+                                } else {
+                                    s
+                                }
+                            }
                         }
                     }
                     is TtsResult.Cancelled -> Unit
                     is TtsResult.Failure -> {
                         if (gen == speakGeneration) {
-                            publishTtsFailure(result.failure, text, currentSettings, isAutoRead)
+                            publishTtsFailure(result.failure, text, currentSettings, isAutoRead, originSessionId)
                         }
                     }
                 }
@@ -988,8 +999,8 @@ class ChatRunner(private val app: Application) : AgentEvents {
 
     /** Retry the text from the currently displayed TTS failure banner. */
     fun retrySpeaking() {
-        val text = _state.value.ttsFailure?.text ?: return
-        speak(text, isAutoRead = false)
+        val failure = _state.value.ttsFailure ?: return
+        speak(failure.text, isAutoRead = false, sessionId = failure.sessionId)
     }
 
     /** Dismiss the inline TTS failure banner without modifying the transcript. */
@@ -1001,7 +1012,8 @@ class ChatRunner(private val app: Application) : AgentEvents {
         failure: TtsFailure,
         text: String,
         currentSettings: Settings,
-        isAutoRead: Boolean
+        isAutoRead: Boolean,
+        sessionId: String?
     ) {
         val key = TtsAutoFailureKey(
             type = failure.type,
@@ -1024,7 +1036,8 @@ class ChatRunner(private val app: Application) : AgentEvents {
             canRetry = failure.type != TtsFailureType.EMPTY_TEXT && text.isNotBlank(),
             showSettings = failure.type.openSettingsSuggested,
             missingLanguage = failure.missingLanguage,
-            attemptId = ++ttsFailureAttemptId
+            attemptId = ++ttsFailureAttemptId,
+            sessionId = sessionId
         )
         setState { it.copy(ttsFailure = ui) }
     }
@@ -1080,7 +1093,7 @@ class ChatRunner(private val app: Application) : AgentEvents {
         signalReplyArrived()
         val shouldRead = settings.autoReadReplies || (currentRunIsVoice && settings.autoReadVoiceReplies)
         if (shouldRead) {
-            speak(text, isAutoRead = true)
+            speak(text, isAutoRead = true, sessionId = engine.sessionId ?: _state.value.boundSessionId)
         }
         currentRunIsVoice = false
     }

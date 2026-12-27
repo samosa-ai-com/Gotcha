@@ -29,6 +29,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
 
@@ -260,12 +261,18 @@ class AudioApi(
     /**
      * Cancellable speech synthesis: cancels the underlying OkHttp call when the
      * coroutine is cancelled or when [onCallCreated]'s caller invokes `call.cancel()`.
+     *
+     * OkHttp's internal `callTimeout` deadline also sets `call.isCanceled() == true`
+     * while delivering `InterruptedIOException("timeout")`, so only explicit caller
+     * cancellation ([isCallerCancelled] or coroutine cancellation) maps to
+     * [CancellationException]; internal deadlines stay as timeout failures.
      */
     suspend fun synthesizeCancellable(
         text: String,
         model: String,
         voice: String,
-        onCallCreated: ((Call) -> Unit)? = null
+        onCallCreated: ((Call) -> Unit)? = null,
+        isCallerCancelled: () -> Boolean = { false }
     ): Result<ByteArray> = suspendCancellableCoroutine { cont ->
         val request = try {
             buildSpeechRequest(text, model, voice)
@@ -275,13 +282,17 @@ class AudioApi(
             cont.resume(Result.failure(e))
             return@suspendCancellableCoroutine
         }
+        val coroutineCancelled = AtomicBoolean(false)
         val call = client.newCall(request)
         onCallCreated?.invoke(call)
-        cont.invokeOnCancellation { call.cancel() }
+        cont.invokeOnCancellation {
+            coroutineCancelled.set(true)
+            call.cancel()
+        }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 if (!cont.isActive) return
-                if (call.isCanceled()) {
+                if (coroutineCancelled.get() || isCallerCancelled()) {
                     cont.resume(Result.failure(CancellationException("Speech request cancelled")))
                 } else {
                     cont.resume(Result.failure(e))
@@ -297,7 +308,7 @@ class AudioApi(
                     if (cont.isActive) cont.resume(Result.failure(e))
                 } catch (e: Exception) {
                     if (!cont.isActive) return
-                    if (call.isCanceled()) {
+                    if (coroutineCancelled.get() || isCallerCancelled()) {
                         cont.resume(Result.failure(CancellationException("Speech request cancelled")))
                     } else {
                         cont.resume(Result.failure(e))

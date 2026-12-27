@@ -55,6 +55,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -148,10 +149,14 @@ class CallSessionController(
 
     private var engine: AgentEngine? = null
     private var loopJob: Job? = null
+    private var greetingJob: Job? = null
     private var currentTurnJob: Job? = null
     private var retrySpeechJob: Job? = null
     private var nextTranscriptId = 0L
+    @Volatile
     private var callToken = 0L
+    @Volatile
+    private var speechGeneration = 0L
     private var ttsFailureAttemptId = 0L
 
     @Volatile
@@ -335,21 +340,25 @@ class CallSessionController(
         _ttsFailure.value = null
         activeImportantSpeech = false
         val token = ++callToken
+        val speechGen = ++speechGeneration
+        greetingJob?.cancel()
         _state.value = CallState.STARTING
-        scope.launch {
+        val startedGreeting = scope.launch {
+            val job = currentCoroutineContext()[Job]
             try {
                 val language = s.effectiveVoiceLanguage
-                when (val result = speakImportant(startGreeting(handsFree, language), language, token)) {
+                when (val result = speakImportant(startGreeting(handsFree, language), language, token, speechGen)) {
                     is TtsResult.Success -> Unit
                     is TtsResult.Cancelled -> Unit
-                    is TtsResult.Failure -> if (isCallCurrent(token)) {
+                    is TtsResult.Failure -> if (isCallCurrent(token) && speechGen == speechGeneration) {
                         reportSpeechFailure(result.failure, isReply = false)
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } finally {
-                if (isCallCurrent(token) && _state.value == CallState.STARTING) {
+                if (greetingJob === job) greetingJob = null
+                if (isCallCurrent(token) && speechGen == speechGeneration && _state.value == CallState.STARTING) {
                     _state.value = CallState.READY
                     if (!handsFree) {
                         startMic()
@@ -357,6 +366,7 @@ class CallSessionController(
                 }
             }
         }
+        greetingJob = startedGreeting
         return true
     }
 
@@ -651,8 +661,11 @@ class CallSessionController(
         val settledRecognizer: VoiceRecording?
         synchronized(captureTransitionLock) {
             if (!isActive() || _state.value == CallState.ENDING) return
+            speechGeneration++
             handsFreeAutoListen?.cancel()
             handsFreeAutoListen = null
+            greetingJob?.cancel()
+            greetingJob = null
             narrationJob?.cancel()
             narrationJob = null
             retrySpeechJob?.cancel()
@@ -708,6 +721,7 @@ class CallSessionController(
         val endingEngine: AgentEngine
         synchronized(captureTransitionLock) {
             callToken++
+            speechGeneration++
             handsFree = false
             handsFreeAutoListen?.cancel()
             handsFreeAutoListen = null
@@ -718,6 +732,8 @@ class CallSessionController(
             callCapture = null
             callRecognizerRecording = null
         }
+        greetingJob?.cancel()
+        greetingJob = null
         narrationJob?.cancel()
         narrationJob = null
         retrySpeechJob?.cancel()
@@ -1077,6 +1093,7 @@ class CallSessionController(
         narrationJob?.cancel()
         narrationJob = null
         val token = callToken
+        val speechGen = speechGeneration
         val language = currentLanguage()
         retrySpeechJob = scope.launch {
             val previousState = _state.value
@@ -1084,19 +1101,19 @@ class CallSessionController(
                 _state.value = CallState.SPEAKING
             }
             try {
-                when (val result = speakImportant(failure.text, language, token)) {
-                    is TtsResult.Success -> if (isCallCurrent(token)) {
+                when (val result = speakImportant(failure.text, language, token, speechGen)) {
+                    is TtsResult.Success -> if (isCallCurrent(token) && speechGen == speechGeneration) {
                         triggerEndVibration()
                     }
                     is TtsResult.Cancelled -> Unit
-                    is TtsResult.Failure -> if (isCallCurrent(token)) {
+                    is TtsResult.Failure -> if (isCallCurrent(token) && speechGen == speechGeneration) {
                         reportSpeechFailure(result.failure, isReply = true, failedText = failure.text)
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } finally {
-                if (isCallCurrent(token) && _state.value == CallState.SPEAKING) {
+                if (isCallCurrent(token) && speechGen == speechGeneration && _state.value == CallState.SPEAKING) {
                     _state.value = previousState.takeIf { it == CallState.WAITING_USER } ?: CallState.READY
                 }
                 retrySpeechJob = null
@@ -1525,8 +1542,13 @@ class CallSessionController(
      * Speak high-priority call audio (greeting, reply, question, confirmation),
      * preempting any auxiliary narration and enforcing a bounded timeout.
      */
-    private suspend fun speakImportant(text: String, language: Language, token: Long): TtsResult {
-        if (!isCallCurrent(token)) return TtsResult.Cancelled
+    private suspend fun speakImportant(
+        text: String,
+        language: Language,
+        token: Long,
+        speechGen: Long = speechGeneration
+    ): TtsResult {
+        if (!isSpeechOwned(token, speechGen)) return TtsResult.Cancelled
         narrationJob?.cancel()
         narrationJob = null
         activeImportantSpeech = true
@@ -1534,10 +1556,10 @@ class CallSessionController(
             .coerceIn(shortSpeechTimeoutMs, replySpeechTimeoutMaxMs)
         return try {
             val bounded = withTimeoutOrNull(timeoutMs) {
-                speakTextResult(text, language)
+                speakTextResult(text, language, token, speechGen)
             }
             bounded ?: run {
-                ttsEngine.stop()
+                if (isSpeechOwned(token, speechGen)) ttsEngine.stop()
                 TtsResult.Failure(
                     TtsFailures.of(
                         TtsFailureType.TIMEOUT,
@@ -1552,8 +1574,19 @@ class CallSessionController(
         }
     }
 
+    private fun isSpeechOwned(token: Long, speechGen: Long): Boolean =
+        isCallCurrent(token) && speechGen == speechGeneration
+
     /** Speak with the configured TTS provider and return its structured [TtsResult]. */
-    private suspend fun speakTextResult(text: String, language: Language): TtsResult {
+    private suspend fun speakTextResult(
+        text: String,
+        language: Language,
+        token: Long? = null,
+        speechGen: Long? = null
+    ): TtsResult {
+        fun stillOwned(): Boolean =
+            (token == null || isCallCurrent(token)) && (speechGen == null || speechGen == speechGeneration)
+        if (!stillOwned()) return TtsResult.Cancelled
         val s = settingsRepository.load()
         if (s.ttsProvider == AudioProvider.NONE) {
             return TtsResult.Failure(
@@ -1569,12 +1602,17 @@ class CallSessionController(
                     } catch (e: CancellationException) {
                         throw e
                     }
+                    currentCoroutineContext().ensureActive()
+                    // Stop/End may have fired while model discovery suspended, before
+                    // TtsEngine claimed a request. Never start speaking afterward.
+                    if (!stillOwned()) return TtsResult.Cancelled
                 }
                 ttsEngine.apiTtsModels.firstOrNull { it.id == s.ttsApiModel }?.defaultVoiceFor(language) ?: "af_heart"
             }
         } else {
             ""
         }
+        if (!stillOwned()) return TtsResult.Cancelled
         return ttsEngine.speakResult(
             text = text,
             provider = s.ttsProvider,
@@ -1645,13 +1683,14 @@ class CallSessionController(
             return
         }
         val token = callToken
+        val speechGen = speechGeneration
         ttsEngine.configureApi(s.effectiveTtsBaseUrl, s.effectiveTtsApiKey, s.ttsProvider)
         narrationJob?.cancel()
         narrationJob = scope.launch {
             val result = withTimeoutOrNull(shortSpeechTimeoutMs) {
-                speakTextResult(text, language)
+                speakTextResult(text, language, token, speechGen)
             } ?: run {
-                ttsEngine.stop()
+                if (isSpeechOwned(token, speechGen)) ttsEngine.stop()
                 TtsResult.Failure(
                     TtsFailures.of(
                         TtsFailureType.TIMEOUT,
@@ -1661,7 +1700,7 @@ class CallSessionController(
                     )
                 )
             }
-            if (!isCallCurrent(token)) return@launch
+            if (!isSpeechOwned(token, speechGen)) return@launch
             when (result) {
                 is TtsResult.Success -> Unit
                 is TtsResult.Cancelled -> Unit

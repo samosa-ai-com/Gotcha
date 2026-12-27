@@ -174,8 +174,14 @@ fun VoiceLanguageSection(
                     when (val result = onTestVoice(lang)) {
                         is VoiceTestResult.Success -> {
                             voiceDataMissing = null
-                            testVoiceIsError = false
-                            testVoiceStatus = localContext.getString(R.string.tts_test_succeeded, providerLabel)
+                            val fallback = result.fallbackNotice
+                            if (fallback != null) {
+                                testVoiceIsError = true
+                                testVoiceStatus = fallback
+                            } else {
+                                testVoiceIsError = false
+                                testVoiceStatus = localContext.getString(R.string.tts_test_succeeded, providerLabel)
+                            }
                         }
                         is VoiceTestResult.Cancelled -> {
                             voiceDataMissing = null

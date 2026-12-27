@@ -282,4 +282,57 @@ class CallSessionTtsFailureTest {
         assertEquals(CallState.READY, controller.state.value)
         assertEquals(errorCountBeforeCancel, errors.size)
     }
+
+    @Test
+    fun `stopAgent during greeting API model discovery prevents late greeting speech and leaves call READY`() {
+        settingsRepo.save(validApiSettings().copy(ttsVoice = ""))
+        val discoveryStarted = CompletableDeferred<Unit>()
+        val releaseDiscovery = CompletableDeferred<Unit>()
+        var speakCalls = 0
+        coEvery { ttsEngine.refreshApiModelsResult() } coAnswers {
+            discoveryStarted.complete(Unit)
+            releaseDiscovery.await()
+            Result.success(emptyList())
+        }
+        coEvery { ttsEngine.speakResult(any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+            speakCalls++
+            TtsResult.Success
+        }
+
+        assertTrue(controller.startCall())
+        assertTrue(await { discoveryStarted.isCompleted })
+        controller.stopAgent()
+        releaseDiscovery.complete(Unit)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+
+        assertEquals("late greeting must not speak after stopAgent", 0, speakCalls)
+        assertEquals(CallState.READY, controller.state.value)
+    }
+
+    @Test
+    fun `endCall during greeting API model discovery prevents late greeting speech and ends call cleanly`() {
+        settingsRepo.save(validApiSettings().copy(ttsVoice = ""))
+        val discoveryStarted = CompletableDeferred<Unit>()
+        val releaseDiscovery = CompletableDeferred<Unit>()
+        var speakCalls = 0
+        coEvery { ttsEngine.refreshApiModelsResult() } coAnswers {
+            discoveryStarted.complete(Unit)
+            releaseDiscovery.await()
+            Result.success(emptyList())
+        }
+        coEvery { ttsEngine.speakResult(any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+            speakCalls++
+            TtsResult.Success
+        }
+
+        assertTrue(controller.startCall())
+        assertTrue(await { discoveryStarted.isCompleted })
+        controller.endCall()
+        releaseDiscovery.complete(Unit)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+
+        assertEquals("late greeting must not speak after endCall", 0, speakCalls)
+        assertFalse(controller.isActive())
+        assertEquals(CallState.IDLE, controller.state.value)
+    }
 }

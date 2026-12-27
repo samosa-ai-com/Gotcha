@@ -104,7 +104,7 @@ sealed class TtsResult {
 
 /** Outcome of the Settings "Test voice" button. */
 sealed class VoiceTestResult {
-    data object Success : VoiceTestResult()
+    data class Success(val fallbackNotice: String? = null) : VoiceTestResult()
     data object Cancelled : VoiceTestResult()
     data class Failure(val failure: TtsFailure) : VoiceTestResult()
 }
@@ -117,6 +117,7 @@ data class TtsFailureUi(
     val canRetry: Boolean = type != TtsFailureType.EMPTY_TEXT && text.isNotBlank(),
     val showSettings: Boolean = type.openSettingsSuggested,
     val missingLanguage: Language? = null,
+    val sessionId: String? = null,
     val attemptId: Long = 0L
 )
 

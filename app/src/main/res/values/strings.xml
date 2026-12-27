@@ -2206,6 +2206,11 @@
     <string name="tts_action_voice_settings">Voice settings</string>
     <string name="tts_test_provider_hint">Tests %1$s</string>
     <string name="tts_test_succeeded">Voice test finished using %1$s.</string>
+    <string name="tts_test_voice_fallback">Played using a fallback Android voice instead of \"%1$s\" (%2$s).</string>
+    <string name="tts_test_fallback_not_found">voice not found</string>
+    <string name="tts_test_fallback_wrong_language">doesn\'t match %1$s</string>
+    <string name="tts_test_fallback_load_failed">engine couldn\'t load it</string>
+    <string name="tts_test_engine_fallback">Played using fallback Android TTS engine \"%1$s\" because the selected engine lacks %2$s.</string>
     <string name="tts_reply_unread_notice">Couldn\'t read the reply aloud: %1$s\n\nReply: %2$s</string>
     <string name="tts_panel_read_aloud">Read aloud</string>
     <string name="tts_panel_stop_reading">Stop reading aloud</string>

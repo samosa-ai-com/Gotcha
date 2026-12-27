@@ -446,7 +446,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
                 pendingPermission = run.pendingPermission,
                 isConfigured = run.isConfigured,
                 isSpeaking = run.isSpeaking,
-                ttsFailure = run.ttsFailure,
+                ttsFailure = run.ttsFailure?.takeIf { f -> f.sessionId == null || f.sessionId == it.activeSessionId },
                 protectionsSkippedSessionId = run.protectionsSkippedSessionId,
                 upsell = run.upsell?.takeIf { u -> u.sessionId == it.activeSessionId },
                 messages = if (viewing && (initial || old?.transcript !== run.transcript)) {
@@ -480,6 +480,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
                 messages = run.transcript,
                 viewingSample = _sessions.value.firstOrNull { s -> s.id == id }?.isSample
                     ?: runner.engine.sessionIsSample,
+                ttsFailure = run.ttsFailure?.takeIf { f -> f.sessionId == null || f.sessionId == id },
                 activity = run.activity,
                 subAgentRunning = run.subAgentRunning,
                 subAgentCurrentAction = run.subAgentCurrentAction
@@ -875,10 +876,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
     }
 
     /** Speak the given text aloud using the configured TTS provider. */
-    fun speak(text: String) = runner.speak(text, isAutoRead = false)
+    fun speak(text: String) = runner.speak(text, isAutoRead = false, sessionId = _uiState.value.activeSessionId)
 
     /** Retry speaking the text from the currently shown TTS failure banner. */
-    fun retrySpeaking() = runner.retrySpeaking()
+    fun retrySpeaking() {
+        if (_uiState.value.ttsFailure == null) return
+        runner.retrySpeaking()
+    }
 
     /** Dismiss the inline TTS failure banner. */
     fun dismissTtsFailure() = runner.dismissTtsFailure()
@@ -927,7 +931,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
             apiOverride = apiOverride
         )
         return when (result) {
-            is TtsResult.Success -> VoiceTestResult.Success
+            is TtsResult.Success -> VoiceTestResult.Success(fallbackNotice = ttsEngine.lastVoiceFallbackNotice)
             is TtsResult.Cancelled -> VoiceTestResult.Cancelled
             is TtsResult.Failure -> VoiceTestResult.Failure(result.failure)
         }
@@ -1410,6 +1414,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
                 activeAgent = defaultAgent,
                 activePersonaId = null,
                 viewingSample = false,
+                ttsFailure = runner.state.value.ttsFailure?.takeIf { f -> f.sessionId == null || f.sessionId == newId },
                 activity = null,
                 subAgentRunning = null,
                 subAgentCurrentAction = null
@@ -1458,6 +1463,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
                     activePersonaId = session.personaId,
                     viewingSample = session.isSample,
                     messages = shown,
+                    ttsFailure = runner.state.value.ttsFailure?.takeIf { f ->
+                        f.sessionId == null || f.sessionId == session.id
+                    },
                     // Clear engine-scoped transient UI for the viewed (non-running) chat.
                     activity = null,
                     subAgentRunning = null,

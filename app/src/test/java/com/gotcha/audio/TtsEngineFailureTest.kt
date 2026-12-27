@@ -1,11 +1,13 @@
 package com.gotcha.audio
 
 import android.app.Application
+import android.media.AudioTrack
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.test.core.app.ApplicationProvider
 import com.gotcha.i18n.Language
 import com.gotcha.i18n.StringLookup
+import com.gotcha.i18n.stringLookup
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -326,5 +328,271 @@ class TtsEngineFailureTest {
         val err = ttsEngine.refreshApiModelsResult().exceptionOrNull()
         assertTrue(err is AudioHttpException)
         assertEquals(502, (err as AudioHttpException).code)
+    }
+
+    // ---- BLOCKER: MODE_STATIC AudioTrack initial state & post-write readiness ----
+
+    private class FakeStaticAudioTrack(
+        initialState: Int,
+        private val writeResult: Int? = null,
+        private val postWriteState: Int = AudioTrack.STATE_INITIALIZED,
+        private val markerStatus: Int = AudioTrack.SUCCESS,
+        private val releaseThrows: Boolean = false
+    ) : StaticAudioTrackHandle {
+        override var state: Int = initialState
+        var listener: AudioTrack.OnPlaybackPositionUpdateListener? = null
+        var writeCalls = 0
+        var playCalls = 0
+        var pauseCalls = 0
+        var flushCalls = 0
+        var releaseCalls = 0
+        var markerFrames = -1
+
+        override fun setNotificationMarkerPosition(markerInFrames: Int): Int {
+            markerFrames = markerInFrames
+            return markerStatus
+        }
+
+        override fun setPlaybackPositionUpdateListener(listener: AudioTrack.OnPlaybackPositionUpdateListener?) {
+            this.listener = listener
+        }
+
+        override fun write(audioData: ByteArray, offsetInBytes: Int, sizeInBytes: Int): Int {
+            writeCalls++
+            val res = writeResult ?: sizeInBytes
+            if (res == sizeInBytes) state = postWriteState
+            return res
+        }
+
+        override fun play() {
+            playCalls++
+        }
+
+        override fun pause() {
+            pauseCalls++
+        }
+
+        override fun flush() {
+            flushCalls++
+        }
+
+        override fun release() {
+            releaseCalls++
+            if (releaseThrows) throw IllegalStateException("release boom")
+        }
+    }
+
+    private fun testPcmAudio(bytes: Int = 4800): ParsedPcmAudio =
+        (TtsAudioParser.parseWav(TtsFailureTest.buildWav(ByteArray(bytes))) as AudioParseResult.Valid).audio
+
+    @Test
+    fun `AndroidTtsAudioPlayer accepts MODE_STATIC initial STATE_NO_STATIC_DATA and plays after write`() = runBlocking {
+        assertTrue(isStaticTrackInitialState(AudioTrack.STATE_NO_STATIC_DATA))
+        assertTrue(isStaticTrackInitialState(AudioTrack.STATE_INITIALIZED))
+        assertFalse(isStaticTrackInitialState(AudioTrack.STATE_UNINITIALIZED))
+
+        val player = AndroidTtsAudioPlayer(app)
+        player.minBufferSizeProvider = { _, _, _ -> 1024 }
+        val track = FakeStaticAudioTrack(initialState = AudioTrack.STATE_NO_STATIC_DATA)
+        player.staticTrackFactory = { _, _, _ -> track }
+        val request = ActiveTtsRequest(1L)
+        val audio = testPcmAudio(4800)
+
+        val playback = async { player.play(audio, request, app.stringLookup(), timeoutSlackMs = 1_500L) }
+        assertTrue(awaitCondition { track.playCalls == 1 && track.listener != null })
+        assertEquals(1, track.writeCalls)
+        assertEquals(AudioTrack.STATE_INITIALIZED, track.state)
+        assertEquals(audio.frameCount, track.markerFrames)
+
+        track.listener!!.onMarkerReached(null)
+        assertEquals(TtsResult.Success, playback.await())
+        assertEquals(1, track.releaseCalls)
+    }
+
+    @Test
+    fun `AndroidTtsAudioPlayer rejects uninitialized track, post-write unready state, short write, negative write, marker timeout, and release failure`() =
+        runBlocking {
+            val audio = testPcmAudio(4800)
+            val strings = app.stringLookup()
+
+            // Initial STATE_UNINITIALIZED fails without writing or playing.
+            run {
+                val player = AndroidTtsAudioPlayer(app).apply { minBufferSizeProvider = { _, _, _ -> 1024 } }
+                val track = FakeStaticAudioTrack(initialState = AudioTrack.STATE_UNINITIALIZED)
+                player.staticTrackFactory = { _, _, _ -> track }
+                val res = player.play(audio, ActiveTtsRequest(10L), strings, 200L)
+                assertEquals(TtsFailureType.PLAYBACK, res.failureOrNull?.type)
+                assertEquals(0, track.writeCalls)
+                assertEquals(0, track.playCalls)
+                assertEquals(1, track.releaseCalls)
+            }
+
+            // Staying in STATE_NO_STATIC_DATA after write fails without playing.
+            run {
+                val player = AndroidTtsAudioPlayer(app).apply { minBufferSizeProvider = { _, _, _ -> 1024 } }
+                val track = FakeStaticAudioTrack(
+                    initialState = AudioTrack.STATE_NO_STATIC_DATA,
+                    postWriteState = AudioTrack.STATE_NO_STATIC_DATA
+                )
+                player.staticTrackFactory = { _, _, _ -> track }
+                val res = player.play(audio, ActiveTtsRequest(11L), strings, 200L)
+                assertEquals(TtsFailureType.PLAYBACK, res.failureOrNull?.type)
+                assertEquals(1, track.writeCalls)
+                assertEquals(0, track.playCalls)
+                assertEquals(1, track.releaseCalls)
+            }
+
+            // Short write fails without playing.
+            run {
+                val player = AndroidTtsAudioPlayer(app).apply { minBufferSizeProvider = { _, _, _ -> 1024 } }
+                val track = FakeStaticAudioTrack(
+                    initialState = AudioTrack.STATE_NO_STATIC_DATA,
+                    writeResult = 100
+                )
+                player.staticTrackFactory = { _, _, _ -> track }
+                val res = player.play(audio, ActiveTtsRequest(12L), strings, 200L)
+                assertEquals(TtsFailureType.PLAYBACK, res.failureOrNull?.type)
+                assertEquals(0, track.playCalls)
+            }
+
+            // Negative write fails without playing.
+            run {
+                val player = AndroidTtsAudioPlayer(app).apply { minBufferSizeProvider = { _, _, _ -> 1024 } }
+                val track = FakeStaticAudioTrack(
+                    initialState = AudioTrack.STATE_NO_STATIC_DATA,
+                    writeResult = AudioTrack.ERROR_BAD_VALUE
+                )
+                player.staticTrackFactory = { _, _, _ -> track }
+                val res = player.play(audio, ActiveTtsRequest(13L), strings, 200L)
+                assertEquals(TtsFailureType.PLAYBACK, res.failureOrNull?.type)
+                assertEquals(0, track.playCalls)
+            }
+
+            // Missing marker callback returns TIMEOUT.
+            run {
+                val player = AndroidTtsAudioPlayer(app).apply { minBufferSizeProvider = { _, _, _ -> 1024 } }
+                val track = FakeStaticAudioTrack(initialState = AudioTrack.STATE_NO_STATIC_DATA)
+                player.staticTrackFactory = { _, _, _ -> track }
+                val res = player.play(testPcmAudio(240), ActiveTtsRequest(14L), strings, 50L)
+                assertEquals(TtsFailureType.TIMEOUT, res.failureOrNull?.type)
+                assertEquals(1, track.releaseCalls)
+            }
+
+            // Release failure after completed playback surfaces PLAYBACK failure.
+            run {
+                val player = AndroidTtsAudioPlayer(app).apply { minBufferSizeProvider = { _, _, _ -> 1024 } }
+                val track = FakeStaticAudioTrack(
+                    initialState = AudioTrack.STATE_NO_STATIC_DATA,
+                    releaseThrows = true
+                )
+                player.staticTrackFactory = { _, _, _ -> track }
+                val job = async { player.play(audio, ActiveTtsRequest(15L), strings, 1_500L) }
+                assertTrue(awaitCondition { track.listener != null })
+                track.listener!!.onMarkerReached(null)
+                assertEquals(TtsFailureType.PLAYBACK, job.await().failureOrNull?.type)
+            }
+        }
+
+    @Test
+    fun `stale request cancel hook never pauses or flushes newer AudioTrack`() = runBlocking {
+        val player = AndroidTtsAudioPlayer(app).apply { minBufferSizeProvider = { _, _, _ -> 1024 } }
+        val track1 = FakeStaticAudioTrack(initialState = AudioTrack.STATE_NO_STATIC_DATA)
+        val track2 = FakeStaticAudioTrack(initialState = AudioTrack.STATE_NO_STATIC_DATA)
+        val tracks = ArrayDeque(listOf(track1, track2))
+        player.staticTrackFactory = { _, _, _ -> tracks.removeFirst() }
+
+        val req1 = ActiveTtsRequest(100L)
+        val req2 = ActiveTtsRequest(101L)
+        val audio = testPcmAudio(4800)
+
+        val play1 = async { player.play(audio, req1, app.stringLookup(), 1_500L) }
+        assertTrue(awaitCondition { track1.playCalls == 1 })
+        req1.cancel()
+        assertEquals(TtsResult.Cancelled, play1.await())
+        assertEquals(1, track1.pauseCalls)
+        assertEquals(1, track1.flushCalls)
+
+        val play2 = async { player.play(audio, req2, app.stringLookup(), 1_500L) }
+        assertTrue(awaitCondition { track2.playCalls == 1 })
+        // Repeating cancel on req1 must not touch track2.
+        req1.cancel()
+        assertEquals(0, track2.pauseCalls)
+        assertEquals(0, track2.flushCalls)
+
+        track2.listener!!.onMarkerReached(null)
+        assertEquals(TtsResult.Success, play2.await())
+    }
+
+    // ---- MAJOR 1: Overall OkHttp callTimeout maps to TIMEOUT, not Cancelled ----
+
+    @Test
+    fun `TtsEngine maps overall callTimeout to TIMEOUT failure while explicit stop returns Cancelled`() = runBlocking {
+        val mock = MockWebServer().apply { start() }
+        server = mock
+        ttsEngine.speechCallTimeoutSeconds = 1L
+        ttsEngine.configureApi(mock.url("/v1").toString(), "key", AudioProvider.API)
+
+        val wav = TtsFailureTest.buildWav(ByteArray(4800))
+        mock.enqueue(MockResponse().setResponseCode(200).setBodyDelay(3, TimeUnit.SECONDS).setBody(okio.Buffer().write(wav)))
+        val timeoutResult = ttsEngine.speakResult("Slow speech", AudioProvider.API, apiModel = "kokoro")
+        assertEquals(TtsFailureType.TIMEOUT, timeoutResult.failureOrNull?.type)
+        assertFalse(ttsEngine.isSpeaking.value)
+
+        // Explicit stop during slow speech still returns quiet Cancelled.
+        ttsEngine.speechCallTimeoutSeconds = 10L
+        ttsEngine.configureApi(mock.url("/v1").toString(), "key", AudioProvider.API)
+        mock.enqueue(MockResponse().setResponseCode(200).setBodyDelay(5, TimeUnit.SECONDS).setBody(okio.Buffer().write(wav)))
+        val cancelledDeferred = async { ttsEngine.speakResult("Cancel me", AudioProvider.API, apiModel = "kokoro") }
+        delay(80)
+        ttsEngine.stop()
+        assertEquals(TtsResult.Cancelled, cancelledDeferred.await())
+        assertFalse(ttsEngine.isSpeaking.value)
+    }
+
+    // ---- MAJOR 3: Android stop/start interleaving & stale stop isolation ----
+
+    @Test
+    fun `stop winning before Android init finishes prevents tts speak from ever being queued`() = runBlocking {
+        val speakJob = async { ttsEngine.speakResult("Must not speak", AudioProvider.ANDROID) }
+        delay(40)
+        ttsEngine.stop()
+        // Now release init — the cancelled request must never queue tts.speak().
+        initAndroid()
+        assertEquals(TtsResult.Cancelled, speakJob.await())
+        assertNull(shadowTts.lastSpokenText)
+        assertFalse(ttsEngine.isSpeaking.value)
+    }
+
+    @Test
+    fun `superseded Android request cleanup and timeout never stop newer utterance or clear isSpeaking`() = runBlocking {
+        initAndroid()
+        ttsEngine.utteranceStartTimeoutMs = 120L
+
+        val first = async { ttsEngine.speakResult("First utterance", AudioProvider.ANDROID) }
+        assertTrue(awaitCondition { shadowTts.lastSpokenText == "First utterance" && ttsEngine.lastUtteranceId != null })
+        val firstId = captureLastUtteranceId()
+
+        // Launch a second utterance while the first is still pending.
+        val second = async { ttsEngine.speakResult("Second utterance", AudioProvider.ANDROID) }
+        assertEquals(TtsResult.Cancelled, first.await())
+        assertTrue(awaitCondition { shadowTts.lastSpokenText == "Second utterance" && ttsEngine.lastUtteranceId != firstId })
+        val secondId = captureLastUtteranceId()
+
+        // Give the first request's former timeout window a chance to expire — must not harm second.
+        delay(60)
+        assertFalse(second.isCompleted)
+        assertTrue(ttsEngine.isSpeaking.value)
+
+        // Stale callbacks for firstId must not finish second.
+        val listener = captureListener()
+        listener.onDone(firstId)
+        listener.onError(firstId, TextToSpeech.ERROR_OUTPUT)
+        assertFalse(second.isCompleted)
+        assertTrue(ttsEngine.isSpeaking.value)
+
+        listener.onStart(secondId)
+        listener.onDone(secondId)
+        assertEquals(TtsResult.Success, second.await())
+        assertFalse(ttsEngine.isSpeaking.value)
     }
 }
