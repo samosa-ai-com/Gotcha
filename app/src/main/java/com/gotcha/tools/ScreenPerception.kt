@@ -1,5 +1,6 @@
 package com.gotcha.tools
 
+import android.accessibilityservice.AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -17,7 +18,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicReference
 
 object ScreenPerception {
@@ -49,9 +49,6 @@ object ScreenPerception {
     private fun consumeMediaProjectionResultData(): android.content.Intent? =
         mediaProjectionToken.getAndSet(null)
 
-    @Volatile
-    private var lastElementsCache: List<UiElement>? = null
-
     /** Application context — set by ChatViewModel.init(). Used by captureRawBytes. */
     @Volatile
     var appContext: android.content.Context? = null
@@ -72,7 +69,11 @@ object ScreenPerception {
         val clickable: Boolean,
         val scrollable: Boolean,
         val checked: Boolean?,
-        val enabled: Boolean
+        val enabled: Boolean,
+        val editable: Boolean = false,
+        val focused: Boolean = false,
+        val selected: Boolean = false,
+        val resourceId: String? = null
     )
 
     suspend fun compressScreenshot(
@@ -80,63 +81,46 @@ object ScreenPerception {
         format: Bitmap.CompressFormat = Bitmap.CompressFormat.JPEG,
         quality: Int = 50,
         drawGrid: Boolean = false,
-        saveDir: File? = null
+        observation: Observation? = null,
+        allowFallback: Boolean = true,
+        onCaptureFailure: (Int) -> Unit = {}
     ): CompressedScreenshot? {
         return try {
             GotchaLog.d("ScreenCapture") { "compressScreenshot: starting capture..." }
-            val bytes = captureRawBytes()
-            if (bytes == null) {
-                Log.e("ScreenCapture", "compressScreenshot: captureRawBytes returned null — all paths failed")
-                return null
+            var secureWindow = false
+            val direct = GotchaAccessibilityService.instance?.takeScreenshotBitmap(mutable = drawGrid) { code ->
+                secureWindow = code == ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
+                onCaptureFailure(code)
             }
-            GotchaLog.d("ScreenCapture") { "compressScreenshot: got ${bytes.size} raw bytes" }
-            val originalSize = bytes.size.toLong()
-            val options = BitmapFactory.Options().apply {
-                inMutable = true
-                inScaled = false
-            }
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-            if (bitmap == null) {
-                Log.e(
-                    "ScreenCapture",
-                    "compressScreenshot: BitmapFactory.decodeByteArray returned null — invalid image data"
-                )
-                return null
-            }
-            GotchaLog.d("ScreenCapture") { "compressScreenshot: decoded bitmap ${bitmap.width}x${bitmap.height}" }
-            val annotated = if (drawGrid) {
-                val elements = lastElementsCache ?: emptyList()
-                if (elements.isNotEmpty()) {
-                    drawElementOverlays(bitmap, elements)
-                } else {
-                    drawCoordinateGrid(bitmap)
-                }
+            val bytes = if (direct == null && allowFallback && !secureWindow) {
+                captureRawBytes(useAccessibility = false)
             } else {
-                bitmap
+                null
             }
-
-            val forEncoding = if (maxDimension > 0) downscale(annotated, maxDimension) else annotated
-
-            val sw = forEncoding.width
-            val sh = forEncoding.height
-            val output = ByteArrayOutputStream()
-            forEncoding.compress(format, quality, output)
-
-            if (saveDir != null) {
-                try {
-                    if (!saveDir.exists()) saveDir.mkdirs()
-                    val debugFile = File(saveDir, "screenshot_overlay_${System.currentTimeMillis()}.png")
-                    FileOutputStream(debugFile).use { fos ->
-                        forEncoding.compress(Bitmap.CompressFormat.PNG, 100, fos)
+            val bitmap = direct ?: bytes?.let {
+                BitmapFactory.decodeByteArray(
+                    it, 0, it.size,
+                    BitmapFactory.Options().apply {
+                        inMutable = drawGrid
+                        inScaled = false
                     }
-                } catch (e: Throwable) {
-                    Log.e("ScreenCapture", "Failed to save debug screenshot: ${e.message}")
+                )
+            } ?: return null
+            val originalSize = bytes?.size?.toLong() ?: bitmap.byteCount.toLong()
+            val output = ByteArrayOutputStream()
+            var encoded = bitmap
+            val (sw, sh) = try {
+                if (drawGrid) {
+                    val elements = observation?.elements.orEmpty()
+                    if (elements.isEmpty()) drawCoordinateGrid(bitmap) else drawElementOverlays(bitmap, elements)
                 }
+                if (maxDimension > 0) encoded = downscale(bitmap, maxDimension)
+                if (!encoded.compress(format, quality, output)) return null
+                encoded.width to encoded.height
+            } finally {
+                if (encoded !== bitmap) encoded.recycle()
+                bitmap.recycle()
             }
-
-            if (forEncoding !== annotated) forEncoding.recycle()
-            if (annotated !== bitmap) annotated.recycle()
-            bitmap.recycle()
             val base64 = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
             // WEBP_LOSSY/WEBP_LOSSLESS enum fields need API 30 — match by name instead.
             val fmtName = when {
@@ -154,50 +138,136 @@ object ScreenPerception {
         }
     }
 
-    fun buildUiHierarchyText(maxElements: Int = 100): String {
-        return try {
-            val service = GotchaAccessibilityService.instance ?: return "(accessibility service not available)"
-            val root = service.rootInActiveWindow ?: return "(no active window)"
-            val elements = mutableListOf<UiElement>()
-            collectElements(root, elements, maxElements)
-            lastElementsCache = elements.toList()
-            root.recycle()
-            if (elements.isEmpty()) return "(no UI elements found)"
-            elements.joinToString("\n") { el ->
-                val props = buildString {
-                    if (el.clickable) append(" clickable")
-                    if (el.scrollable) append(" scrollable")
-                    el.checked?.let { if (it) append(" checked") }
-                    if (!el.enabled) append(" disabled")
-                }
-                val text = if (el.text.isNotBlank()) "\"${el.text}\"" else ""
-                "${el.index}. ${el.className} $text (${el.bounds})$props"
+    internal suspend fun saveNavigationDebugFrame(context: android.content.Context, screenshot: CompressedScreenshot) {
+        withContext(Dispatchers.IO) {
+            try {
+                writeNavigationDebugFrame(
+                    navigationDebugDirectory(context),
+                    Base64.decode(screenshot.base64, Base64.NO_WRAP)
+                )
+            } catch (e: Exception) {
+                Log.w("ScreenCapture", "Failed to save navigation diagnostics", e)
             }
-        } catch (e: Throwable) {
-            Log.e("ScreenCapture", "buildUiHierarchyText failed with throwable: ${e.message}", e)
-            "(error reading UI: ${e.message})"
         }
     }
 
-    fun buildObservationText(screenshot: CompressedScreenshot, uiTree: String): String {
-        return buildString {
-            appendLine("[Screen State]")
-            appendLine("── Screenshot ──")
-            appendLine("(image attached, ${screenshot.width} x ${screenshot.height} px, ${screenshot.format})")
-            appendLine("── UI Elements ──")
-            appendLine(uiTree)
-            appendLine("── Coordinate Contract ──")
-            appendLine("Screenshot is ${screenshot.width} x ${screenshot.height} pixels.")
-            appendLine("A coordinate grid is overlaid on the screenshot (10x10 divisions).")
-            appendLine("UI element bounds below are in native pixel coordinates.")
-            appendLine("For coordinate-based actions, use [0, 1000] normalized space:")
-            appendLine("  actual_x = (model_x / 1000) * ${screenshot.width}")
-            appendLine("  actual_y = (model_y / 1000) * ${screenshot.height}")
+    private fun navigationDebugDirectory(context: android.content.Context): File =
+        File(context.cacheDir, "navigation_debug")
+
+    @Synchronized
+    internal fun clearNavigationDebugFrames(context: android.content.Context) {
+        navigationDebugDirectory(context).deleteRecursively()
+    }
+
+    @Synchronized
+    internal fun writeNavigationDebugFrame(directory: File, jpeg: ByteArray) {
+        if (!directory.isDirectory && !directory.mkdirs()) return
+        val frame = File.createTempFile("navigation_frame_", ".jpg", directory)
+        try {
+            frame.writeBytes(jpeg)
+        } catch (e: java.io.IOException) {
+            frame.delete()
+            throw e
+        }
+        directory.listFiles { file -> file != frame && file.name.startsWith("navigation_frame_") }
+            ?.sortedByDescending { it.lastModified() }?.drop(7)?.forEach { it.delete() }
+    }
+
+    internal data class WindowIdentity(
+        val connection: Long,
+        val windowId: Int,
+        val packageName: String,
+        val width: Int,
+        val height: Int,
+        val windowGeneration: Long = 0
+    )
+
+    class Observation internal constructor(
+        val id: Long,
+        internal val window: WindowIdentity,
+        elements: List<UiElement>
+    ) {
+        val elements: List<UiElement> = java.util.Collections.unmodifiableList(elements.toList())
+        val width: Int get() = window.width
+        val height: Int get() = window.height
+        val packageName: String get() = window.packageName
+
+        internal fun matches(current: Observation?): Boolean =
+            current != null && window == current.window && elements == current.elements
+
+        internal fun sameContent(current: Observation?): Boolean = current != null &&
+            window.copy(windowGeneration = 0) == current.window.copy(windowGeneration = 0) && elements == current.elements
+
+        internal fun sameControls(current: Observation): Boolean =
+            packageName == current.packageName && width == current.width && height == current.height &&
+                elements == current.elements
+
+        internal fun resolve(index: Int): UiElement? =
+            elements.firstOrNull { it.index == index && it.enabled }
+
+        internal fun hierarchy(): String = elements.joinToString("\n") { element ->
+            val properties = buildString {
+                if (element.clickable) append(" clickable")
+                if (element.scrollable) append(" scrollable")
+                if (element.editable) append(" editable")
+                if (element.focused) append(" focused")
+                if (element.selected) append(" selected")
+                element.checked?.let { append(if (it) " checked" else " unchecked") }
+                if (!element.enabled) append(" disabled")
+            }
+            "${element.index}. ${element.className} ${element.text} (${element.bounds})$properties"
+        }.ifEmpty { "(no UI elements found)" }
+    }
+
+    internal fun observe(id: Long, maxElements: Int = 100): Observation? {
+        val service = GotchaAccessibilityService.instance ?: return null
+        return try {
+            val revision = service.windowGeneration.get()
+            val root = service.rootInActiveWindow ?: return null
+            try {
+                val pkg = root.packageName?.toString() ?: return null
+                val window = root.window
+                val displayId = try { window?.displayId } finally { window?.recycle() }
+                if (displayId != null && displayId != android.view.Display.DEFAULT_DISPLAY) return null
+                val (width, height) = service.displaySize()
+                val elements = mutableListOf<UiElement>()
+                collectElements(root, elements, maxElements)
+                if (revision != service.windowGeneration.get() || service !== GotchaAccessibilityService.instance) return null
+                Observation(
+                    id,
+                    WindowIdentity(service.connectionId, root.windowId, pkg, width, height, revision),
+                    elements
+                )
+            } finally {
+                root.recycle()
+            }
+        } catch (e: Exception) {
+            Log.w("ScreenCapture", "Unable to read active window", e)
+            null
         }
     }
 
-    fun resolveElementByIndex(targetIndex: Int): UiElement? {
-        return lastElementsCache?.firstOrNull { it.index == targetIndex }
+    fun buildObservationText(screenshot: CompressedScreenshot?, observation: Observation): String =
+        buildString {
+            appendLine("[Screen State] observation_id=${observation.id}, package=${observation.packageName}")
+            appendLine("Display: ${observation.width} x ${observation.height} native pixels.")
+            if (screenshot != null) {
+                appendLine(
+                    "Image: ${screenshot.width} x ${screenshot.height}. " +
+                        if (observation.elements.isEmpty()) "Coordinate grid." else "Numbered element boxes."
+                )
+            } else {
+                appendLine("Image unavailable. Use the hierarchy.")
+            }
+            appendLine(
+                "UI element bounds are in native pixels. Coordinates default to [0, 1000] normalized to the full display."
+            )
+            appendLine(observation.hierarchy())
+        }
+
+    internal fun resolveElementByIndex(targetIndex: Int, observation: Observation?): UiElement? {
+        if (observation == null || !observation.matches(observe(observation.id))) return null
+        return observation.resolve(targetIndex)
     }
 
     fun normalizeToPixel(modelX: Int, modelY: Int, displayW: Int, displayH: Int): Pair<Int, Int> {
@@ -212,19 +282,9 @@ object ScreenPerception {
         return Pair(modelX, modelY)
     }
 
-    fun getScreenDimensions(): Pair<Int, Int> {
-        val service = GotchaAccessibilityService.instance
-        if (service != null) {
-            val root = service.rootInActiveWindow ?: return Pair(1080, 2340)
-            val bounds = Rect()
-            root.getBoundsInScreen(bounds)
-            root.recycle()
-            val w = bounds.right
-            val h = bounds.bottom
-            if (w > 0 && h > 0) return Pair(w, h)
-        }
-        return Pair(1080, 2340)
-    }
+    fun getScreenDimensions(): Pair<Int, Int> =
+        GotchaAccessibilityService.instance?.displaySize()
+            ?: (appContext?.resources?.displayMetrics?.let { it.widthPixels to it.heightPixels } ?: (1080 to 2340))
 
     fun getCurrentPackageName(): String? {
         val service = GotchaAccessibilityService.instance ?: return null
@@ -234,110 +294,12 @@ object ScreenPerception {
         return pkg
     }
 
-    private fun drawCoordinateGrid(bitmap: Bitmap): Bitmap {
-        val canvas = Canvas(bitmap)
-        val w = bitmap.width.toFloat()
-        val h = bitmap.height.toFloat()
-        val divisions = 10
-
-        val linePaint = Paint().apply {
-            color = Color.argb(60, 180, 180, 200)
-            strokeWidth = 1.5f
-            isAntiAlias = true
-        }
-        val labelPaint = Paint().apply {
-            color = Color.argb(160, 255, 255, 255)
-            textSize = 20f
-            isAntiAlias = true
-            setShadowLayer(2f, 1f, 1f, Color.argb(128, 0, 0, 0))
-        }
-
-        for (i in 0..divisions) {
-            val x = w * i / divisions
-            val y = h * i / divisions
-            canvas.drawLine(x, 0f, x, h, linePaint)
-            canvas.drawLine(0f, y, w, y, linePaint)
-
-            val labelX = (i * 100).toString()
-            val labelY = (i * 100).toString()
-            if (i > 0 && i < divisions) {
-                canvas.drawText(labelX, x - 10f, h - 6f, labelPaint)
-                canvas.drawText(labelY, 4f, y - 6f, labelPaint)
-            }
-            canvas.drawText("0", 4f, h - 6f, labelPaint)
-            canvas.drawText("1000", w - 42f, h - 6f, labelPaint)
-            canvas.drawText("1000", 4f, 16f, labelPaint)
-        }
-
-        val centerPaint = Paint().apply {
-            color = Color.argb(100, 255, 200, 50)
-            strokeWidth = 2f
-        }
-        val cx = w / 2
-        val cy = h / 2
-        canvas.drawCircle(cx, cy, 8f, centerPaint)
-
-        return bitmap
-    }
-
-    private fun drawElementOverlays(bitmap: Bitmap, elements: List<UiElement>): Bitmap {
-        val canvas = Canvas(bitmap)
-
-        val boxPaint = Paint().apply {
-            color = Color.argb(120, 255, 50, 50)
-            style = Paint.Style.STROKE
-            strokeWidth = 3f
-        }
-        val labelBgPaint = Paint().apply {
-            color = Color.argb(220, 0, 0, 0)
-            style = Paint.Style.FILL
-        }
-        val textPaint = Paint().apply {
-            color = Color.WHITE
-            textSize = 28f
-            isAntiAlias = true
-            setShadowLayer(2f, 1f, 1f, Color.argb(255, 0, 0, 0))
-        }
-
-        // Draw boxes and tags
-        for (el in elements) {
-            val parts = el.bounds.split(",").mapNotNull { it.trim().toIntOrNull() }
-            if (parts.size == 4) {
-                val left = parts[0].toFloat()
-                val top = parts[1].toFloat()
-                val right = parts[2].toFloat()
-                val bottom = parts[3].toFloat()
-
-                // Draw bounding box
-                canvas.drawRect(left, top, right, bottom, boxPaint)
-
-                // Draw label [Index] at the top-left of the box
-                val label = "[${el.index}]"
-                val textWidth = textPaint.measureText(label)
-                val fontMetrics = textPaint.fontMetrics
-                val textHeight = fontMetrics.descent - fontMetrics.ascent
-
-                // Keep label within bounds
-                val bgLeft = left
-                var bgTop = top - textHeight - 4f
-                if (bgTop < 0) bgTop = top // If goes off top edge, push inside the box
-
-                val bgRight = bgLeft + textWidth + 8f
-                val bgBottom = bgTop + textHeight + 8f
-
-                canvas.drawRect(bgLeft, bgTop, bgRight, bgBottom, labelBgPaint)
-                canvas.drawText(label, bgLeft + 4f, bgBottom - fontMetrics.descent - 4f, textPaint)
-            }
-        }
-        return bitmap
-    }
-
     /** Public entry point: capture raw screenshot PNG bytes. */
     suspend fun captureRawScreenshotBytes(): ByteArray? = captureRawBytes()
 
-    private suspend fun captureRawBytes(): ByteArray? {
+    private suspend fun captureRawBytes(useAccessibility: Boolean = true): ByteArray? {
         // Path 1: AccessibilityService.takeScreenshot() — API 30+, no special perms.
-        val service = GotchaAccessibilityService.instance
+        val service = GotchaAccessibilityService.instance.takeIf { useAccessibility }
         GotchaLog.d("ScreenCapture") { "Path1: service=${service != null}" }
         if (service != null) {
             for (attempt in 1..2) {
@@ -442,11 +404,11 @@ object ScreenPerception {
         if (!node.isVisibleToUser) return
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
-        if (bounds.width() < 5 && bounds.height() < 5) return
+        if (bounds.width() < 1 || bounds.height() < 1) return
 
-        val text = node.text?.toString()?.trim() ?: ""
+        val text = if (node.isPassword) "(password field)" else node.text?.toString()?.trim().orEmpty()
         val desc = node.contentDescription?.toString()?.trim() ?: ""
-        val label = text.ifBlank { desc }
+        val label = text.ifBlank { desc }.take(240)
 
         val isInteractable = node.isClickable || node.isScrollable || node.isEditable || node.isCheckable
         val hasMeaningfulContent = label.isNotEmpty()
@@ -462,7 +424,11 @@ object ScreenPerception {
                     clickable = node.isClickable,
                     scrollable = node.isScrollable,
                     checked = if (node.isCheckable) node.isChecked else null,
-                    enabled = node.isEnabled
+                    enabled = node.isEnabled,
+                    editable = node.isEditable,
+                    focused = node.isFocused,
+                    selected = node.isSelected,
+                    resourceId = node.viewIdResourceName
                 )
             )
         }
@@ -476,4 +442,102 @@ object ScreenPerception {
             }
         }
     }
+}
+
+private fun drawCoordinateGrid(bitmap: Bitmap): Bitmap {
+    val canvas = Canvas(bitmap)
+    val w = bitmap.width.toFloat()
+    val h = bitmap.height.toFloat()
+    val divisions = 10
+
+    val linePaint = Paint().apply {
+        color = Color.argb(60, 180, 180, 200)
+        strokeWidth = 1.5f
+        isAntiAlias = true
+    }
+    val labelPaint = Paint().apply {
+        color = Color.argb(160, 255, 255, 255)
+        textSize = 20f
+        isAntiAlias = true
+        setShadowLayer(2f, 1f, 1f, Color.argb(128, 0, 0, 0))
+    }
+
+    for (i in 0..divisions) {
+        val x = w * i / divisions
+        val y = h * i / divisions
+        canvas.drawLine(x, 0f, x, h, linePaint)
+        canvas.drawLine(0f, y, w, y, linePaint)
+
+        val labelX = (i * 100).toString()
+        val labelY = (i * 100).toString()
+        if (i > 0 && i < divisions) {
+            canvas.drawText(labelX, x - 10f, h - 6f, labelPaint)
+            canvas.drawText(labelY, 4f, y - 6f, labelPaint)
+        }
+        canvas.drawText("0", 4f, h - 6f, labelPaint)
+        canvas.drawText("1000", w - 42f, h - 6f, labelPaint)
+        canvas.drawText("1000", 4f, 16f, labelPaint)
+    }
+
+    val centerPaint = Paint().apply {
+        color = Color.argb(100, 255, 200, 50)
+        strokeWidth = 2f
+    }
+    val cx = w / 2
+    val cy = h / 2
+    canvas.drawCircle(cx, cy, 8f, centerPaint)
+
+    return bitmap
+}
+
+private fun drawElementOverlays(bitmap: Bitmap, elements: List<ScreenPerception.UiElement>): Bitmap {
+    val canvas = Canvas(bitmap)
+
+    val boxPaint = Paint().apply {
+        color = Color.argb(120, 255, 50, 50)
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+    }
+    val labelBgPaint = Paint().apply {
+        color = Color.argb(220, 0, 0, 0)
+        style = Paint.Style.FILL
+    }
+    val textPaint = Paint().apply {
+        color = Color.WHITE
+        textSize = 28f
+        isAntiAlias = true
+        setShadowLayer(2f, 1f, 1f, Color.argb(255, 0, 0, 0))
+    }
+
+    // Draw boxes and tags
+    for (el in elements) {
+        val parts = el.bounds.split(",").mapNotNull { it.trim().toIntOrNull() }
+        if (parts.size == 4) {
+            val left = parts[0].toFloat()
+            val top = parts[1].toFloat()
+            val right = parts[2].toFloat()
+            val bottom = parts[3].toFloat()
+
+            // Draw bounding box
+            canvas.drawRect(left, top, right, bottom, boxPaint)
+
+            // Draw label [Index] at the top-left of the box
+            val label = "[${el.index}]"
+            val textWidth = textPaint.measureText(label)
+            val fontMetrics = textPaint.fontMetrics
+            val textHeight = fontMetrics.descent - fontMetrics.ascent
+
+            // Keep label within bounds
+            val bgLeft = left
+            var bgTop = top - textHeight - 4f
+            if (bgTop < 0) bgTop = top // If goes off top edge, push inside the box
+
+            val bgRight = bgLeft + textWidth + 8f
+            val bgBottom = bgTop + textHeight + 8f
+
+            canvas.drawRect(bgLeft, bgTop, bgRight, bgBottom, labelBgPaint)
+            canvas.drawText(label, bgLeft + 4f, bgBottom - fontMetrics.descent - 4f, textPaint)
+        }
+    }
+    return bitmap
 }

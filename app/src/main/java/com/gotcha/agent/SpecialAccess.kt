@@ -11,6 +11,7 @@ import android.provider.Settings
 import com.gotcha.tools.DeviceCapabilities
 import com.gotcha.tools.ToolResult
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -41,7 +42,8 @@ internal object SpecialAccessCheck {
                 Process.myUid(),
                 context.packageName
             ) == AppOpsManager.MODE_ALLOWED
-            ToolResult.ACCESSIBILITY_ACCESS -> DeviceCapabilities.accessibilityEnabled(context)
+            ToolResult.ACCESSIBILITY_ACCESS ->
+                DeviceCapabilities.accessibilityState(context) == com.gotcha.tools.AccessibilityState.AVAILABLE
             ToolResult.NOTIFICATION_LISTENER_ACCESS -> DeviceCapabilities.notificationListenerEnabled(context)
             ToolResult.DEVICE_ADMIN -> DeviceCapabilities.deviceAdminActive(context)
             // prepare() returns no consent Intent once the user has agreed.
@@ -71,16 +73,19 @@ internal class SpecialAccessWait(
     private val settleMs: Long
 ) {
     /** Whether [marker] ended up granted. A marker that can't be checked is not waited on. */
-    suspend fun await(marker: String): Boolean {
+    suspend fun await(marker: String, request: () -> Unit = {}): Boolean {
         when (isGranted(marker)) {
             true -> return true
-            null -> return false
+            null -> {
+                request()
+                return false
+            }
             false -> Unit
         }
         return withTimeoutOrNull(timeoutMs) {
             coroutineScope {
                 val cameBack = CompletableDeferred<Unit>()
-                val watcher = launch {
+                val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
                     var seenInFront = false
                     var leftAfter = false
                     visible.collect { shown ->
@@ -92,6 +97,7 @@ internal class SpecialAccessWait(
                     }
                 }
                 try {
+                    request()
                     while (!cameBack.isCompleted) {
                         if (isGranted(marker) == true) return@coroutineScope true
                         delay(pollMs)

@@ -44,11 +44,11 @@ import com.gotcha.ui.theme.SkinAlertDialog
 
 /**
  * First-launch / re-acceptance gate. Non-dismissable: the only way out is the
- * "I agree" button. All four legal documents (Terms, Disclaimer, Data
- * Retention, and the Samosa AIR Terms that bind Samosa AI sign-ins) are shown
- * inline up front, and the "I have read and accept…" checkbox sits at the
- * very end, after the documents, since it attests to
- * having read them, followed by an "I am at least 18" checkbox and an optional
+ * "I agree" button. The three documents that apply to everyone (Terms, Disclaimer
+ * and Data Retention) are shown inline up front. The Samosa AIR Terms are not
+ * here: they bind only people who sign in to Samosa AI, and are agreed to there. The
+ * "I have read and accept…" checkbox sits at the very end, after the documents,
+ * since it attests to having read them, followed by an "I am at least 18" checkbox and an optional
  * usage-data choice. The button stays disabled until both required boxes are
  * ticked; the usage-data box never gates it. The age checkbox reaches new
  * installs only: it came without a [com.gotcha.data.LEGAL_VERSION] bump, so
@@ -76,13 +76,11 @@ internal fun LegalConsentDialogContent(onAgree: () -> Unit, region: String?) {
     var termsText by remember { mutableStateOf<String?>(null) }
     var disclaimerText by remember { mutableStateOf<String?>(null) }
     var privacyText by remember { mutableStateOf<String?>(null) }
-    var airTermsText by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         termsText = readAsset(context, "legal/terms.md")
         disclaimerText = readAsset(context, "legal/disclaimer.md")
         privacyText = readAsset(context, "legal/privacy-data-retention.md")
-        airTermsText = readAsset(context, "legal/samosa-air-terms.md")
     }
 
     val bullets = stringArrayResource(R.array.legal_consent_bullets)
@@ -148,11 +146,6 @@ internal fun LegalConsentDialogContent(onAgree: () -> Unit, region: String?) {
                 DocumentBlock(
                     title = stringResource(R.string.legal_consent_section_privacy),
                     body = privacyText,
-                    loadingLabel = loadingLabel
-                )
-                DocumentBlock(
-                    title = stringResource(R.string.legal_consent_section_air_terms),
-                    body = airTermsText,
                     loadingLabel = loadingLabel
                 )
 
@@ -260,12 +253,12 @@ private fun ConsentToggleRow(
 /**
  * One legal document inline: a tappable header (title + chevron) that
  * expands to reveal the rendered Markdown body. Starts collapsed — these
- * documents are long, and showing all three fully expanded by default would
+ * documents are long, and showing them fully expanded by default would
  * turn the dialog into a wall of text the user has to scroll past rather
  * than one they can selectively dig into.
  */
 @Composable
-private fun DocumentBlock(title: String, body: String?, loadingLabel: String) {
+internal fun DocumentBlock(title: String, body: String?, loadingLabel: String) {
     var expanded by remember { mutableStateOf(false) }
 
     Surface(

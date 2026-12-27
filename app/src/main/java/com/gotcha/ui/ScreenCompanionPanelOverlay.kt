@@ -15,6 +15,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -22,6 +23,7 @@ import com.gotcha.R
 import com.gotcha.data.SettingsRepository
 import com.gotcha.ui.theme.OverlaySkin
 import com.gotcha.ui.theme.Skins
+import com.gotcha.ui.theme.animationsEnabled
 import com.gotcha.ui.theme.overlaySkin
 import io.noties.markwon.Markwon
 
@@ -36,10 +38,22 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
     private var panelView: View? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var panelShadowPad: Int = 0
+    private var nextSessionId = 0L
+
+    @Volatile
+    private var activeSessionId = 0L
+    private var shownSessionId = 0L
+
+    /** Identifier for the currently open panel session, or `0L` when closed. */
+    val currentSessionId: Long
+        get() = activeSessionId
     private var responseTextView: TextView? = null
     private var inputEditText: EditText? = null
     private var micButton: TextView? = null
+    private var micRingView: View? = null
+    private var micRingDrawable: TranscribingRingDrawable? = null
     private var speakerButton: TextView? = null
+    private val cards = ScreenCompanionPanelCards(appContext) { value -> dpPx(appContext, value) }
 
     var onDismiss: () -> Unit = {}
     var onSendInput: (text: String) -> Unit = {}
@@ -53,6 +67,7 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
     var onStopReadAloud: () -> Unit = {}
 
     private var isListening = false
+    private var isTranscribing = false
     private var isSpeaking = false
 
     /**
@@ -62,18 +77,7 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
      */
     private var currentColors: OverlaySkin? = null
 
-    private fun dp(value: Int): Int = (value * appContext.resources.displayMetrics.density).toInt()
-
-    /**
-     * The active skin, in View form. This panel used to paint itself `#CC1E1E1E`
-     * with a `Color.CYAN` stroke — Deep Space, hardcoded, from before there was
-     * more than one theme.
-     */
-    private fun skin(): OverlaySkin = overlaySkin(
-        appContext,
-        runCatching { SettingsRepository(appContext).load().skinId }
-            .getOrDefault(Skins.OVERLAY_FALLBACK_ID)
-    )
+    private fun dp(value: Int): Int = dpPx(appContext, value)
 
     fun setVisibleForCapture(visible: Boolean) {
         mainHandler.post {
@@ -90,8 +94,11 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             } catch (_: Exception) {}
             panelView = null
         }
+        val sessionId = ++nextSessionId
+        activeSessionId = sessionId
+        shownSessionId = sessionId
 
-        val colors = skin()
+        val colors = overlaySkinFor(appContext)
         currentColors = colors
         val container = LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
@@ -115,17 +122,15 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             text = "🔊"
             setTextColor(colors.onSurfaceVariant)
             textSize = colors.titleSp
+            contentDescription = appContext.getString(R.string.tts_panel_read_aloud)
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener {
+                // Speaking state is owned by the host service so a disabled/failed
+                // request never flips the icon into a fake "speaking" state.
                 if (isSpeaking) {
                     onStopReadAloud()
-                    setSpeaking(false)
                 } else {
-                    val text = responseTextView?.text?.toString()
-                    if (!text.isNullOrBlank()) {
-                        onReadAloud(text)
-                        setSpeaking(true)
-                    }
+                    onReadAloud(responseTextView?.text?.toString().orEmpty())
                 }
             }
         }
@@ -212,6 +217,8 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         chipsLayout.addView(shareChip)
         container.addView(chipsLayout)
 
+        cards.attachTo(container, colors)
+
         val inputLayout = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -234,12 +241,42 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         }
         inputEditText = editText
 
+        val micContainer = FrameLayout(appContext).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(MIC_SLOT_DP), dp(MIC_SLOT_DP))
+        }
+        val ringDrawable = TranscribingRingDrawable(
+            color = colors.accent,
+            animationsEnabled = { animationsEnabled(appContext) }
+        )
+        val ringView = View(appContext).apply {
+            background = ringDrawable
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ).apply {
+                val margin = dp(3)
+                setMargins(margin, margin, margin, margin)
+            }
+        }
+        micRingDrawable = ringDrawable
+        micRingView = ringView
+
         val micBtn = TextView(appContext).apply {
             text = "🎤"
             setTextColor(colors.onSurfaceVariant)
             textSize = colors.titleSp
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            gravity = Gravity.CENTER
+            contentDescription = appContext.getString(R.string.chat_voice_input)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
             setOnClickListener {
+                if (isTranscribing) return@setOnClickListener
                 if (isListening) {
                     onStopVoiceInput()
                     setListening(false)
@@ -250,6 +287,9 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             }
         }
         micButton = micBtn
+        micContainer.addView(ringView)
+        micContainer.addView(micBtn)
+        applyMicState()
 
         val sendButton = Button(appContext).apply {
             text = context.getString(R.string.companion_panel_send)
@@ -266,7 +306,7 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             }
         }
         inputLayout.addView(editText)
-        inputLayout.addView(micBtn)
+        inputLayout.addView(micContainer)
         inputLayout.addView(sendButton)
         container.addView(inputLayout)
 
@@ -351,27 +391,8 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         } catch (_: Exception) {}
     }
 
-    private fun createChip(label: String): TextView {
-        val colors = currentColors ?: skin()
-        return TextView(appContext).apply {
-            text = label
-            setTextColor(colors.buttonText)
-            textSize = colors.bodySp
-            typeface = colors.sans
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(colors.buttonRadiusDp.toInt()).toFloat()
-                setColor(colors.buttonBg)
-                setStroke(dp(1), colors.outline)
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                setMargins(0, 0, dp(8), 0)
-            }
-        }
-    }
+    private fun createChip(label: String): TextView =
+        createPanelChip(appContext, currentColors ?: overlaySkinFor(appContext), label)
 
     fun updateResponse(markdownText: String) {
         mainHandler.post {
@@ -381,16 +402,27 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         }
     }
 
-    /** Append recognised speech to the follow-up input field (voice typing). */
-    fun appendVoiceInput(text: String) {
-        if (text.isBlank()) return
+    /**
+     * Append recognised speech to the follow-up input field only if [sessionId]
+     * is still the open panel session. Always invokes [onAck] with `true` when
+     * the text was inserted and `false` if the panel closed or changed session.
+     */
+    fun appendVoiceInputForSession(sessionId: Long, text: String, onAck: (delivered: Boolean) -> Unit) {
+        if (text.isBlank() || sessionId == 0L || activeSessionId != sessionId) {
+            onAck(false)
+            return
+        }
         mainHandler.post {
-            inputEditText?.let { et ->
-                val existing = et.text?.toString().orEmpty()
-                val joined = if (existing.isBlank()) text else "$existing $text"
-                et.setText(joined)
-                et.setSelection(joined.length)
+            val et = inputEditText
+            if (panelView == null || activeSessionId != sessionId || et == null) {
+                onAck(false)
+                return@post
             }
+            val existing = et.text?.toString().orEmpty()
+            val joined = if (existing.isBlank()) text else "$existing $text"
+            et.setText(joined)
+            et.setSelection(joined.length)
+            onAck(true)
         }
     }
 
@@ -403,10 +435,62 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
      */
     fun setListening(listening: Boolean) {
         isListening = listening
-        mainHandler.post {
-            micButton?.apply {
-                text = if (listening) "⏺" else "🎤"
-                setTextColor(if (listening) RECORDING_RED else currentColors?.onSurfaceVariant ?: Color.WHITE)
+        mainHandler.post { applyMicState() }
+    }
+
+    /** Reflect STT transcription-in-progress state with a spinning ring and disabled button. */
+    fun setTranscribing(transcribing: Boolean) {
+        isTranscribing = transcribing
+        mainHandler.post { applyMicState() }
+    }
+
+    private fun applyMicState() {
+        val btn = micButton ?: return
+        val colors = currentColors
+        val accent = colors?.accent ?: Color.WHITE
+        val resting = colors?.onSurfaceVariant ?: Color.WHITE
+        when {
+            isTranscribing -> {
+                btn.text = "🎤"
+                btn.setTextColor(accent)
+                btn.scaleX = 0.78f
+                btn.scaleY = 0.78f
+                btn.isEnabled = false
+                btn.isClickable = false
+                btn.contentDescription = appContext.getString(R.string.chat_voice_input)
+                btn.stateDescription = appContext.getString(R.string.chat_transcribing)
+                btn.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                micRingView?.visibility = View.VISIBLE
+                micRingDrawable?.apply {
+                    color = accent
+                    active = true
+                }
+            }
+            isListening -> {
+                micRingDrawable?.active = false
+                micRingView?.visibility = View.GONE
+                btn.text = "⏺"
+                btn.setTextColor(RECORDING_RED)
+                btn.scaleX = 1f
+                btn.scaleY = 1f
+                btn.isEnabled = true
+                btn.isClickable = true
+                btn.contentDescription = appContext.getString(R.string.chat_stop_recording)
+                btn.stateDescription = null
+                btn.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
+            }
+            else -> {
+                micRingDrawable?.active = false
+                micRingView?.visibility = View.GONE
+                btn.text = "🎤"
+                btn.setTextColor(resting)
+                btn.scaleX = 1f
+                btn.scaleY = 1f
+                btn.isEnabled = true
+                btn.isClickable = true
+                btn.contentDescription = appContext.getString(R.string.chat_voice_input)
+                btn.stateDescription = null
+                btn.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
             }
         }
     }
@@ -417,14 +501,72 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         mainHandler.post {
             speakerButton?.apply {
                 text = if (speaking) "⏹" else "🔊"
+                contentDescription = appContext.getString(
+                    if (speaking) R.string.tts_panel_stop_reading else R.string.tts_panel_read_aloud
+                )
                 val resting = currentColors?.onSurfaceVariant ?: Color.WHITE
                 setTextColor(if (speaking) currentColors?.accent ?: Color.WHITE else resting)
             }
         }
     }
 
+    /** Shows a sticky TTS failure card inside the panel with Retry, optional Voice settings, and Dismiss. */
+    fun showTtsFailure(
+        message: String,
+        canRetry: Boolean,
+        onRetry: () -> Unit,
+        onDismiss: () -> Unit,
+        onOpenSettings: (() -> Unit)? = null
+    ) {
+        mainHandler.post { cards.showTtsFailure(message, canRetry, onRetry, onDismiss, onOpenSettings) }
+    }
+
+    /** Removes the sticky TTS failure card. */
+    fun hideTtsFailure() {
+        mainHandler.post { cards.hideTtsFailure() }
+    }
+
+    /**
+     * Shows the panel's sticky transcription failure. Unlike [com.gotcha.ui.AssistiveBallOverlay.showError]
+     * this has no timeout: the recording is still on disk, so the card stays
+     * until the user taps Retry or Cancel.
+     */
+    fun showVoiceFailure(
+        message: String,
+        canRetry: Boolean,
+        onRetry: () -> Unit,
+        onCancel: () -> Unit,
+        onUsePartial: (() -> Unit)? = null
+    ) {
+        mainHandler.post { cards.showVoiceFailure(message, canRetry, onRetry, onCancel, onUsePartial) }
+    }
+
+    /** Shows a sticky recoverable voice note saved from a closed panel session. */
+    fun showPendingTranscript(
+        text: String,
+        onInsert: () -> Unit,
+        onDismiss: () -> Unit
+    ) {
+        mainHandler.post { cards.showPendingTranscript(text, onInsert, onDismiss) }
+    }
+
+    /** Removes the sticky recoverable voice note card. */
+    fun hidePendingTranscript() {
+        mainHandler.post { cards.hidePendingTranscript() }
+    }
+
+    /** Removes the sticky voice card: a successful retry or an explicit cancel. */
+    fun hideVoiceFailure() {
+        mainHandler.post { cards.hideVoiceFailure() }
+    }
+
     fun dismiss() {
+        val closingSession = shownSessionId
+        activeSessionId = 0L
         mainHandler.post {
+            if (closingSession != 0L && shownSessionId != closingSession) {
+                return@post
+            }
             rotationWatcher.stop()
             panelView?.let {
                 try {
@@ -433,6 +575,12 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             }
             panelView = null
             panelParams = null
+            shownSessionId = 0L
+            cards.detachViews()
+            // voiceFailure, pendingTranscript, and isTranscribing are deliberately kept across dismiss/show.
+            micRingDrawable?.stop()
+            micRingDrawable = null
+            micRingView = null
             inputEditText = null
             micButton = null
             speakerButton = null
@@ -449,8 +597,45 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
 
         const val PANEL_WIDTH_DP = 320
         const val PANEL_HEIGHT_DP = 400
+        const val MIC_SLOT_DP = 40
 
         /** Breathing room so the card never runs into the display edge. */
         const val SCREEN_MARGIN_DP = 16
+    }
+}
+
+private fun dpPx(context: Context, value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
+
+/**
+ * The active skin, in View form. This panel used to paint itself `#CC1E1E1E`
+ * with a `Color.CYAN` stroke — Deep Space, hardcoded, from before there was
+ * more than one theme.
+ */
+private fun overlaySkinFor(context: Context): OverlaySkin = overlaySkin(
+    context,
+    runCatching { SettingsRepository(context).load().skinId }
+        .getOrDefault(Skins.OVERLAY_FALLBACK_ID)
+)
+
+private fun createPanelChip(context: Context, colors: OverlaySkin, label: String): TextView {
+    val density = context.resources.displayMetrics.density
+    fun px(value: Int): Int = (value * density).toInt()
+    return TextView(context).apply {
+        text = label
+        setTextColor(colors.buttonText)
+        textSize = colors.bodySp
+        typeface = colors.sans
+        setPadding(px(12), px(6), px(12), px(6))
+        background = GradientDrawable().apply {
+            cornerRadius = px(colors.buttonRadiusDp.toInt()).toFloat()
+            setColor(colors.buttonBg)
+            setStroke(px(1), colors.outline)
+        }
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            setMargins(0, 0, px(8), 0)
+        }
     }
 }

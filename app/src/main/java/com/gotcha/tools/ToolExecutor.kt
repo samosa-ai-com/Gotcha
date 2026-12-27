@@ -30,7 +30,7 @@ import kotlinx.serialization.json.longOrNull
 class ToolExecutor(
     context: Context,
     val onTask: (suspend (description: String, prompt: String) -> ToolResult)? = null,
-    val onNavigateApp: (suspend (task: String) -> ToolResult)? = null,
+    val onNavigateApp: (suspend (task: String, leaveOnScreen: Boolean) -> ToolResult)? = null,
     val onUpdateUserProfile: (suspend (update: ProfileUpdate) -> ToolResult)? = null,
     /**
      * Called with the saved file after `generate_image` writes an image, so the
@@ -71,6 +71,9 @@ class ToolExecutor(
     private val wallpaperTool = WallpaperTool(appContext)
     private val contactsTool = ContactsTool(appContext)
     private val smsTool = SmsTool(appContext)
+
+    /** `call_number` and `send_sms`. The engine asks the user and goes ahead through it. */
+    internal val callOrText = CallOrTextTool(appContext, phoneTool, smsTool)
     private val calendarTool = CalendarTool(appContext)
     private val alarmTool = AlarmTool(appContext)
 
@@ -151,8 +154,13 @@ class ToolExecutor(
          * model path pass these so a hallucinated call is refused with an
          * actionable message instead of reaching a router that cannot serve it.
          */
-        hiddenTools: Set<String> = emptySet()
+        hiddenTools: Set<String> = emptySet(),
+        observation: ScreenPerception.Observation? = null,
+        navigator: Boolean = false
     ): ToolResult {
+        if (navigator && name !in ToolRegistry.navigatorTools - "ask_final_answer") {
+            return ToolResult.error("Tool '$name' is not a navigator action.")
+        }
         // A chat or scheduled task saved before the shell tools were renamed still calls the old names.
         val tool = ShellTools.canonical(name)
         if (!ToolRegistry.contains(tool)) {
@@ -177,11 +185,17 @@ class ToolExecutor(
             return refused
         }
         val result = try {
-            withContext(Dispatchers.IO) { shellOutputGuard.label(tool, dispatch(tool, args, hiddenTools)) }
+            withContext(Dispatchers.IO) {
+                if (navigator && (observation == null || !observation.matches(ScreenPerception.observe(observation.id)))) {
+                    ToolResult.error("The observed screen changed. Re-observe before acting.")
+                } else {
+                    shellOutputGuard.label(tool, dispatch(tool, args, hiddenTools, observation, navigator))
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            ToolResult.error("Tool '$tool' failed: ${e.message}")
+            ToolResult.error("Tool '$tool' failed: ${e.message}").copy(effectUncertain = navigator)
         }
         // Do not log result.message — tool payloads can contain sensitive user data
         // (SMS bodies, clipboard text, file contents, location, etc.).
@@ -203,10 +217,10 @@ class ToolExecutor(
      */
     private fun JsonObject.redactedForAudit(tool: String): String {
         // An MCP server's token, headers and address (which may hold a key) never reach the log.
-        val redacted = if (tool == McpServerTool.MANAGE) {
-            REDACTED_AUDIT_KEYS + McpServerTool.AUDIT_REDACTED_KEYS
-        } else {
-            REDACTED_AUDIT_KEYS
+        val redacted = when (tool) {
+            McpServerTool.MANAGE -> REDACTED_AUDIT_KEYS + McpServerTool.AUDIT_REDACTED_KEYS
+            "input_text" -> REDACTED_AUDIT_KEYS + "text"
+            else -> REDACTED_AUDIT_KEYS
         }
         return if (keys.none { it in redacted }) {
             toString()
@@ -251,15 +265,20 @@ class ToolExecutor(
         return result
     }
 
-    /** Human-readable description of a pending send, for the confirmation dialog. */
-    fun describeSendEmail(argsBase64: String): String =
-        com.gotcha.connectors.ConnectorRegistry.email()?.describeSend(argsBase64)
-            ?: "Send an email (details unavailable)."
+    /** The pending send in full, for the confirmation dialog; null when it can't be shown. */
+    fun describeSendEmail(argsBase64: String): String? =
+        com.gotcha.connectors.ConnectorRegistry.email()?.describeSend(argsBase64, appContext.stringLookup())
 
     // Single when-dispatch over the entire fixed tool catalog; size and branch count are
     // inherent to the design.
     @Suppress("CyclomaticComplexMethod", "LongMethod")
-    private suspend fun dispatch(name: String, args: JsonObject, hidden: Set<String>): ToolResult {
+    private suspend fun dispatch(
+        name: String,
+        args: JsonObject,
+        hidden: Set<String>,
+        observation: ScreenPerception.Observation?,
+        navigator: Boolean
+    ): ToolResult {
         com.gotcha.connectors.ConnectorRegistry.toolHandler(name)?.let { return it.invoke(name, args) }
         return when (name) {
             "dial_number" -> phoneTool.dialNumber(args.requireString("number") ?: return missing("number"))
@@ -393,11 +412,7 @@ class ToolExecutor(
                 workingDir = args.requireString("working_dir"),
                 timeoutSeconds = args.requireInt("timeout_seconds") ?: 15
             )
-            "call_number" -> phoneTool.callNumber(
-                args.requireString("number") ?: return missing("number"),
-                speakerphone = args["speakerphone"]?.jsonPrimitive?.booleanOrNull,
-                simSlot = args.requireString("sim_slot")
-            )
+            "call_number" -> callOrText.request(name, args) ?: return missing("number")
             "read_call_log" -> phoneTool.readCallLog(
                 limit = args.requireInt("limit") ?: 10,
                 callTypeFilter = args.requireString("type"),
@@ -416,12 +431,7 @@ class ToolExecutor(
                 email = args.requireString("email"),
                 organization = args.requireString("organization")
             )
-            "send_sms" -> smsTool.sendSms(
-                number = args.requireString("number") ?: return missing("number"),
-                message = args.requireString("message") ?: return missing("message"),
-                deliveryReport = args["delivery_report"]?.jsonPrimitive?.booleanOrNull,
-                sendAt = args.requireString("send_at")
-            )
+            "send_sms" -> callOrText.request(name, args) ?: return missing("number and message")
             "read_recent_sms" -> smsTool.readRecentSms(
                 limit = args.requireInt("limit") ?: 10,
                 fromAddress = args.requireString("from_address"),
@@ -626,12 +636,12 @@ class ToolExecutor(
                 var y = args.requireInt("y")
                 val normalized = args.requireBoolean("normalized") ?: true
                 if (normalized && x != null && y != null) {
-                    val (w, h) = ScreenPerception.getScreenDimensions()
+                    val (w, h) = observation?.let { it.width to it.height } ?: ScreenPerception.getScreenDimensions()
                     val (nx, ny) = ScreenPerception.normalizeToPixel(x, y, w, h)
                     x = nx
                     y = ny
                 }
-                accessibilityTool.tap(text = args.requireString("text"), x = x, y = y)
+                accessibilityTool.tap(args.requireString("text"), x, y, observation, navigator)
             }
             "swipe" -> accessibilityTool.swipe(
                 direction = args.requireString("direction"),
@@ -640,18 +650,20 @@ class ToolExecutor(
                 x2 = args.requireInt("x2"),
                 y2 = args.requireInt("y2"),
                 normalized = args.requireBoolean("normalized") ?: true,
-                index = args.requireInt("index")
+                index = args.requireInt("index"),
+                distance = args.requireInt("distance"),
+                observation = observation
             )
             "tap_index" -> {
                 val index = args.requireInt("index") ?: return missing("index")
-                accessibilityTool.tapByIndex(index)
+                accessibilityTool.tapByIndex(index, observation)
             }
             "long_press" -> {
                 var x = args.requireInt("x")
                 var y = args.requireInt("y")
                 val normalized = args.requireBoolean("normalized") ?: true
                 if (normalized && x != null && y != null) {
-                    val (w, h) = ScreenPerception.getScreenDimensions()
+                    val (w, h) = observation?.let { it.width to it.height } ?: ScreenPerception.getScreenDimensions()
                     val pixelCoords = ScreenPerception.normalizeToPixel(x, y, w, h)
                     x = pixelCoords.first
                     y = pixelCoords.second
@@ -659,12 +671,14 @@ class ToolExecutor(
                 accessibilityTool.longPress(
                     text = args.requireString("text"),
                     x = x,
-                    y = y
+                    y = y,
+                    observation = observation,
+                    navigator = navigator
                 )
             }
             "long_press_index" -> {
                 val index = args.requireInt("index") ?: return missing("index")
-                accessibilityTool.longPressByIndex(index)
+                accessibilityTool.longPressByIndex(index, observation)
             }
             "press_key" -> {
                 val key = args.requireString("key") ?: return missing("key")
@@ -676,12 +690,13 @@ class ToolExecutor(
                     ToolResult.error("App navigation is not configured.")
                 } else {
                     val task = args.requireString("task") ?: return missing("task")
-                    handler(task)
+                    handler(task, args.requireBoolean("leave_on_screen") ?: false)
                 }
             }
             "input_text" -> accessibilityTool.inputText(
                 text = args.requireString("text") ?: return missing("text"),
-                index = args.requireInt("index")
+                index = args.requireInt("index"),
+                observation = observation
             )
             "global_action" -> accessibilityTool.globalAction(args.requireString("action") ?: return missing("action"))
             "read_notifications" -> notificationTool.readNotifications(

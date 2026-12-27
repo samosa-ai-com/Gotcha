@@ -49,7 +49,8 @@ import com.gotcha.Channel
 import com.gotcha.R
 import com.gotcha.audio.AndroidSpeechQuery
 import com.gotcha.audio.AndroidSpeechStatus
-import com.gotcha.audio.AudioModel
+import com.gotcha.audio.AudioModelDiscoveryResult
+import com.gotcha.audio.VoiceTestResult
 import com.gotcha.data.FeedbackChannel
 import com.gotcha.data.Settings
 import com.gotcha.i18n.Language
@@ -85,8 +86,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     /** Applies appearance changes to the running activity, without a restart. */
     onAppearanceChange: (Settings) -> Unit = {},
-    onRefreshAudioModels: suspend (Settings) -> Pair<List<AudioModel>, List<AudioModel>> = {
-        Pair(emptyList(), emptyList())
+    onRefreshAudioModels: suspend (Settings) -> AudioModelDiscoveryResult = {
+        AudioModelDiscoveryResult()
     },
     onRefreshImageModels: suspend (Settings) -> Result<List<String>> = {
         Result.failure(Exception("Not available"))
@@ -117,7 +118,8 @@ fun SettingsScreen(
      * TTS isn't configured and the button should be a no-op. The default
      * (synchronous, always-true) lets callers ignore voice testing.
      */
-    onTestVoice: suspend (Language) -> Boolean? = { null },
+    /** Speaks a test phrase using the selected provider/draft settings and reports its actual outcome. */
+    onTestVoice: suspend (Language, Settings) -> VoiceTestResult = { _, _ -> VoiceTestResult.Cancelled },
     /** Android Built-in's engines and what they can do for a language, for the Language and Speech pages. */
     onCheckAndroidSpeech: suspend (AndroidSpeechQuery) -> AndroidSpeechStatus = { AndroidSpeechStatus() },
     packageName: String = "",

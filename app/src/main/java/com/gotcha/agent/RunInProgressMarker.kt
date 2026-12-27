@@ -55,7 +55,10 @@ internal fun closeOrphanedToolCalls(history: List<ChatMessage>): List<ChatMessag
     return history + missing.map {
         ChatMessage(
             role = "tool",
-            content = JsonPrimitive("Cancelled: Gotcha was closed by Android before this tool completed."),
+            content = JsonPrimitive(
+                "Cancelled: Gotcha was closed by Android before this tool completed. " +
+                    "An action may already have taken effect. Verify the current state before retrying."
+            ),
             toolCallId = it.id
         )
     }

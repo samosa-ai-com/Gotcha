@@ -105,7 +105,8 @@ object ToolRegistry {
 
     // Empty by design: AgentEngine.requestConfirmation() auto-approves, so an
     // entry here would imply a gate that does not exist. send_email has its own
-    // confirmation via the CONFIRM_SEND_EMAIL flow in EmailTools.
+    // confirmation via the CONFIRM_SEND_EMAIL flow in EmailTools, call_number and
+    // send_sms have theirs in CallOrTextTool.
     val sensitiveTools: Set<String> = emptySet()
 
     val destructiveTools: Set<String> = setOf(
@@ -161,6 +162,9 @@ object ToolRegistry {
         "navigate_app",
         "finish_task",
         "update_user_profile",
+        // Both ask the user first, which a delegated run can't do.
+        "call_number",
+        "send_sms",
         "update_gotcha_settings",
         McpServerTool.MANAGE,
         "schedule_agent_task",
@@ -173,8 +177,8 @@ object ToolRegistry {
      * further), minus finish_task, which ends the *top-level* run — a sub-agent
      * reports back with ask_final_answer instead — minus update_user_profile,
      * whose modify-and-extend directive lives only in the top-level Operator prompt,
-     * and minus update_gotcha_settings, manage_mcp_servers and the scheduled-task writes, whose approval
-     * prompts belong to the run the user is watching, not to a delegated one.
+     * and minus call_number, send_sms, update_gotcha_settings, manage_mcp_servers and the scheduled-task
+     * writes, whose approval prompts belong to the run the user is watching, not to a delegated one.
      * Dynamic tools are included while registered; they are hidden by the
      * hidden-tools mechanism when their connector is not active.
      */
@@ -211,17 +215,17 @@ object ToolRegistry {
         "tap" to ToolDefinition(
             function = FunctionDefinition(
                 "tap",
-                "Tap at coordinates. Use normalized=true and x,y in [0,1000] space.",
+                "Tap a unique label by text, or pass x and y. Normalized coordinates default to [0,1000].",
                 buildJsonObject {
                     put("type", "object")
                     putJsonObject("properties") {
                         putJsonObject("x") {
                             put("type", "integer")
-                            put("description", "X in [0,1000]")
+                            put("description", "X in [0,1000], or native pixels if normalized=false")
                         }
                         putJsonObject("y") {
                             put("type", "integer")
-                            put("description", "Y in [0,1000]")
+                            put("description", "Y in [0,1000], or native pixels if normalized=false")
                         }
                         putJsonObject("normalized") {
                             put("type", "boolean")
@@ -254,17 +258,17 @@ object ToolRegistry {
         "long_press" to ToolDefinition(
             function = FunctionDefinition(
                 "long_press",
-                "Long press at coordinates. Use normalized=true and x,y in [0,1000] space.",
+                "Long press a unique label by text, or pass x and y. Normalized coordinates default to [0,1000].",
                 buildJsonObject {
                     put("type", "object")
                     putJsonObject("properties") {
                         putJsonObject("x") {
                             put("type", "integer")
-                            put("description", "X in [0,1000]")
+                            put("description", "X in [0,1000], or native pixels if normalized=false")
                         }
                         putJsonObject("y") {
                             put("type", "integer")
-                            put("description", "Y in [0,1000]")
+                            put("description", "Y in [0,1000], or native pixels if normalized=false")
                         }
                         putJsonObject("normalized") {
                             put("type", "boolean")
@@ -363,7 +367,7 @@ object ToolRegistry {
                     putJsonObject("properties") {
                         putJsonObject("duration_seconds") {
                             put("type", "integer")
-                            put("description", "Seconds to wait (1-30)")
+                            put("description", "Maximum seconds to wait for a screen change (1-30)")
                         }
                     }
                     putJsonArray("required") { add("duration_seconds") }
@@ -373,16 +377,36 @@ object ToolRegistry {
         "ask_final_answer" to ToolDefinition(
             function = FunctionDefinition(
                 "ask_final_answer",
-                "Task complete — provide the final answer summary.",
+                "Report a verified outcome, a blocker, or that no matching action exists.",
                 buildJsonObject {
                     put("type", "object")
                     putJsonObject("properties") {
+                        putJsonObject("status") {
+                            put("type", "string")
+                            putJsonArray("enum") {
+                                add("success")
+                                add("blocked")
+                                add("no_match")
+                            }
+                        }
                         putJsonObject("answer") {
                             put("type", "string")
-                            put("description", "Final summary")
+                            put("description", "What was verified or why the task stopped")
+                        }
+                        putJsonObject("observation_id") {
+                            put("type", "integer")
+                            put("description", "Current observation ID")
+                        }
+                        putJsonObject("evidence_index") {
+                            put("type", "integer")
+                            put("description", "Labeled element confirming success. Required for success.")
                         }
                     }
-                    putJsonArray("required") { add("answer") }
+                    putJsonArray("required") {
+                        add("status")
+                        add("answer")
+                        add("observation_id")
+                    }
                 }
             )
         ),

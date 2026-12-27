@@ -3,13 +3,17 @@ package com.gotcha.agent
 import android.app.Application
 import android.app.Notification
 import android.os.SystemClock
-import android.widget.Toast
 import com.gotcha.GotchaApp
 import com.gotcha.R
 import com.gotcha.audio.AudioModel
 import com.gotcha.audio.AudioProvider
 import com.gotcha.audio.CompletionFeedback
 import com.gotcha.audio.TtsEngine
+import com.gotcha.audio.TtsFailure
+import com.gotcha.audio.TtsFailureType
+import com.gotcha.audio.TtsFailureUi
+import com.gotcha.audio.TtsFailures
+import com.gotcha.audio.TtsResult
 import com.gotcha.data.ChatHistoryRepository
 import com.gotcha.data.ChatSession
 import com.gotcha.data.LlmProvider
@@ -41,7 +45,6 @@ import com.gotcha.tools.ToolResult
 import com.gotcha.tools.mergeProfileUpdate
 import com.gotcha.ui.ConfirmationOverlay
 import com.gotcha.ui.ForegroundControlIndicator
-import com.gotcha.ui.nameRes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -88,6 +91,8 @@ data class RunState(
     val tokenCount: Int = 0,
     val isConfigured: Boolean = false,
     val isSpeaking: Boolean = false,
+    /** Sticky inline TTS failure banner, independent of the chat transcript. */
+    val ttsFailure: TtsFailureUi? = null,
     /**
      * The chat whose protections are skipped (issue #155), or null. Shown
      * whichever chat is viewed; the banner lights up when it is the open one.
@@ -703,7 +708,12 @@ class ChatRunner(private val app: Application) : AgentEvents {
             engine.run(agent)
         } catch (_: CancellationException) {
             stopped = true
-            appendTranscript(MessageKind.ERROR, app.getString(R.string.runner_interrupted_by_user))
+            val warning = if (engine.navigationStartedThisRun) {
+                " " + app.getString(R.string.runner_interrupted_effects)
+            } else {
+                ""
+            }
+            appendTranscript(MessageKind.ERROR, app.getString(R.string.runner_interrupted_by_user) + warning)
             // The interrupt may have orphaned an assistant with tool_calls but no
             // matching tool results. Repair it in NonCancellable before the next
             // turn is built — otherwise the provider 400s every later request.
@@ -716,7 +726,7 @@ class ChatRunner(private val app: Application) : AgentEvents {
                 // Belt-and-suspenders: an interrupt that slipped past the engine's
                 // own sanitize still gets repaired here before persisting.
                 engine.sanitizeLastOrphanedAssistant()
-                engine.saveCurrentSession()
+                engine.saveCurrentSession(generateTitle = !stopped)
                 // A chat deleted mid-run gets no notification or inbox entry.
                 val finished = if (engine.isDiscarded(runningId)) {
                     null
@@ -861,7 +871,21 @@ class ChatRunner(private val app: Application) : AgentEvents {
         } else {
             null
         }
-        ttsEngine.configureApi(settings.effectiveTtsBaseUrl, settings.effectiveTtsApiKey)
+        ttsEngine.configureApi(settings.effectiveTtsBaseUrl, settings.effectiveTtsApiKey, settings.ttsProvider)
+        val ttsSignature = listOf(
+            settings.ttsProvider.name,
+            settings.effectiveTtsBaseUrl,
+            settings.effectiveTtsApiKey,
+            settings.ttsApiModel,
+            settings.ttsVoice,
+            settings.androidTtsEngine,
+            settings.androidTtsVoice,
+            settings.effectiveVoiceLanguage.bcp47
+        ).joinToString("|")
+        if (ttsSignature != lastTtsConfigSignature) {
+            lastTtsConfigSignature = ttsSignature
+            lastAutoTtsFailureKey = null
+        }
         setState { it.copy(isConfigured = settings.isConfigured) }
         observers.forEach { it.onSettingsChanged() }
     }
@@ -879,47 +903,150 @@ class ChatRunner(private val app: Application) : AgentEvents {
         setState { it.copy(isConfigured = false) }
     }
 
-    /** The last language whose missing Android voice was toasted, so auto-read doesn't repeat it every reply. */
-    private var voiceMissingToasted: Language? = null
+    private var speakJob: Job? = null
+    private var speakGeneration = 0L
+    private var ttsFailureAttemptId = 0L
+    private var lastAutoTtsFailureKey: TtsAutoFailureKey? = null
+    private var lastTtsConfigSignature: String? = null
+
+    private data class TtsAutoFailureKey(
+        val sessionId: String?,
+        val type: TtsFailureType,
+        val provider: AudioProvider,
+        val httpCode: Int?,
+        val ttsCode: Int?,
+        val missingLanguage: Language?,
+        val model: String,
+        val baseUrl: String,
+        val androidEngine: String,
+        val androidVoice: String,
+        val voice: String
+    )
 
     /** Speak the given text aloud using the configured TTS provider. */
-    fun speak(text: String) {
-        if (settings.ttsProvider == AudioProvider.NONE) return
-        scope.launch {
-            ttsEngine.stop()
+    fun speak(
+        text: String,
+        isAutoRead: Boolean = false,
+        sessionId: String? = _state.value.boundSessionId
+    ) {
+        val originSessionId = sessionId ?: _state.value.boundSessionId
+        val gen = ++speakGeneration
+        speakJob?.cancel()
+        speakJob = null
+        ttsEngine.stop()
+        val currentSettings = settings
+        val language = currentSettings.effectiveVoiceLanguage
+        if (currentSettings.ttsProvider == AudioProvider.NONE) {
+            setState { it.copy(isSpeaking = false) }
+            val failure = TtsFailures.of(
+                TtsFailureType.DISABLED,
+                app.stringLookup(),
+                provider = AudioProvider.NONE
+            )
+            publishTtsFailure(failure, text, currentSettings, isAutoRead, originSessionId)
+            return
+        }
+        // Clear any old failure banner as soon as the user retries or starts a new read.
+        if (!isAutoRead) {
+            setState { it.copy(ttsFailure = null) }
+        }
+        speakJob = scope.launch {
             setState { it.copy(isSpeaking = true) }
             try {
-                val language = settings.effectiveVoiceLanguage
                 val defaultVoice = ttsModels
-                    .firstOrNull { it.id == settings.ttsApiModel }
+                    .firstOrNull { it.id == currentSettings.ttsApiModel }
                     ?.defaultVoiceFor(language) ?: "af_heart"
-                val voice = settings.ttsVoice.ifBlank { defaultVoice }
-                val spoke = ttsEngine.speak(
-                    text = text,
-                    provider = settings.ttsProvider,
-                    apiModel = settings.ttsApiModel,
-                    voice = voice,
-                    language = language,
-                    androidEngine = settings.androidTtsEngine,
-                    androidVoice = settings.androidTtsVoice
-                )
-                val missing = ttsEngine.lastLanguageUnavailable
-                if (!spoke && missing != null && missing != voiceMissingToasted) {
-                    voiceMissingToasted = missing
-                    Toast.makeText(
-                        app,
-                        app.getString(R.string.speech_voice_not_installed, app.getString(missing.nameRes)),
-                        Toast.LENGTH_LONG
-                    ).show()
+                val voice = currentSettings.ttsVoice.ifBlank { defaultVoice }
+                when (
+                    val result = ttsEngine.speakResult(
+                        text = text,
+                        provider = currentSettings.ttsProvider,
+                        apiModel = currentSettings.ttsApiModel,
+                        voice = voice,
+                        language = language,
+                        androidEngine = currentSettings.androidTtsEngine,
+                        androidVoice = currentSettings.androidTtsVoice
+                    )
+                ) {
+                    is TtsResult.Success -> {
+                        if (gen == speakGeneration) {
+                            lastAutoTtsFailureKey = null
+                            setState { s ->
+                                if (!isAutoRead || s.ttsFailure?.sessionId == originSessionId) {
+                                    s.copy(ttsFailure = null)
+                                } else {
+                                    s
+                                }
+                            }
+                        }
+                    }
+                    is TtsResult.Cancelled -> Unit
+                    is TtsResult.Failure -> {
+                        if (gen == speakGeneration) {
+                            publishTtsFailure(result.failure, text, currentSettings, isAutoRead, originSessionId)
+                        }
+                    }
                 }
             } finally {
-                setState { it.copy(isSpeaking = false) }
+                if (gen == speakGeneration) {
+                    setState { it.copy(isSpeaking = false) }
+                    speakJob = null
+                }
             }
         }
     }
 
-    /** Stop any ongoing TTS speech output. */
+    /** Retry the text from the currently displayed TTS failure banner. */
+    fun retrySpeaking() {
+        val failure = _state.value.ttsFailure ?: return
+        speak(failure.text, isAutoRead = false, sessionId = failure.sessionId)
+    }
+
+    /** Dismiss the inline TTS failure banner without modifying the transcript. */
+    fun dismissTtsFailure() {
+        setState { it.copy(ttsFailure = null) }
+    }
+
+    private fun publishTtsFailure(
+        failure: TtsFailure,
+        text: String,
+        currentSettings: Settings,
+        isAutoRead: Boolean,
+        sessionId: String?
+    ) {
+        val key = TtsAutoFailureKey(
+            sessionId = sessionId,
+            type = failure.type,
+            provider = currentSettings.ttsProvider,
+            httpCode = failure.httpCode,
+            ttsCode = failure.ttsCode,
+            missingLanguage = failure.missingLanguage,
+            model = currentSettings.ttsApiModel,
+            baseUrl = currentSettings.effectiveTtsBaseUrl,
+            androidEngine = currentSettings.androidTtsEngine,
+            androidVoice = currentSettings.androidTtsVoice,
+            voice = currentSettings.ttsVoice
+        )
+        if (isAutoRead && key == lastAutoTtsFailureKey) return
+        if (isAutoRead) lastAutoTtsFailureKey = key
+        val ui = TtsFailureUi(
+            message = failure.message,
+            text = text,
+            type = failure.type,
+            canRetry = failure.type != TtsFailureType.EMPTY_TEXT && text.isNotBlank(),
+            showSettings = failure.type.openSettingsSuggested,
+            missingLanguage = failure.missingLanguage,
+            attemptId = ++ttsFailureAttemptId,
+            sessionId = sessionId
+        )
+        setState { it.copy(ttsFailure = ui) }
+    }
+
+    /** Stop any ongoing TTS speech output and cancel pending synthesis. */
     fun stopSpeaking() {
+        speakGeneration++
+        speakJob?.cancel()
+        speakJob = null
         ttsEngine.stop()
         setState { it.copy(isSpeaking = false) }
     }
@@ -964,10 +1091,9 @@ class ChatRunner(private val app: Application) : AgentEvents {
 
     override fun onAssistantReply(text: String) {
         signalReplyArrived()
-        val shouldRead = settings.ttsProvider != AudioProvider.NONE &&
-            (settings.autoReadReplies || (currentRunIsVoice && settings.autoReadVoiceReplies))
+        val shouldRead = settings.autoReadReplies || (currentRunIsVoice && settings.autoReadVoiceReplies)
         if (shouldRead) {
-            speak(text)
+            speak(text, isAutoRead = true, sessionId = engine.sessionId ?: _state.value.boundSessionId)
         }
         currentRunIsVoice = false
     }
@@ -1029,6 +1155,13 @@ class ChatRunner(private val app: Application) : AgentEvents {
      * Returns whether the grant is in place.
      */
     override suspend fun awaitSpecialAccessGrant(marker: String): Boolean = specialAccessWait.await(marker)
+
+    override suspend fun requestSpecialAccess(marker: String): Boolean = try {
+        specialAccessWait.await(marker) { onPermissionRequest(marker) }
+    } finally {
+        // A cancelled or expired request must never launch Settings on a later onStart.
+        heldSpecialAccess.updateAndGet { pending -> pending?.takeUnless { it.first == marker } }
+    }
 
     /** Whether [marker] is granted right now; null when it can't be told. */
     override fun isSpecialAccessGranted(marker: String): Boolean? = SpecialAccessCheck.isGranted(app, marker)
@@ -1283,13 +1416,19 @@ class ChatRunner(private val app: Application) : AgentEvents {
     private suspend fun reportInterruptedRun() {
         val sessionId = runMarker.interruptedSession() ?: return
         historyRepository.loadSession(sessionId)?.let { session ->
+            val pendingNavigation = session.messages.lastOrNull { it.role == "assistant" }
+                ?.toolCalls.orEmpty().any { it.function.name == "navigate_app" }
+            val warning = if (pendingNavigation) " " + app.getString(R.string.runner_interrupted_effects) else ""
             // A legacy chat without a saved transcript is rebuilt from its history on
             // open; a lone notice would replace all of it.
             val shown = if (session.displayMessages.isEmpty()) {
                 session.displayMessages
             } else {
                 val nextId = session.displayMessages.maxOf { it.id } + 1
-                session.displayMessages + UiMessage(nextId, MessageKind.ERROR, app.getString(R.string.runner_interrupted_notice))
+                session.displayMessages + UiMessage(
+                    nextId, MessageKind.ERROR,
+                    app.getString(R.string.runner_interrupted_notice) + warning
+                )
             }
             historyRepository.saveSession(
                 session.copy(messages = closeOrphanedToolCalls(session.messages), displayMessages = shown),

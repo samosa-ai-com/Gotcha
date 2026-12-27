@@ -4,8 +4,15 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -64,6 +71,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,15 +82,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,9 +121,11 @@ import com.gotcha.data.loadFeatureUsage
 import com.gotcha.i18n.stringLookup
 import com.gotcha.tools.AgentMode
 import com.gotcha.ui.theme.GotchaMono
+import com.gotcha.ui.theme.LocalAnimationsEnabled
 import com.gotcha.ui.theme.LocalSkin
 import com.gotcha.ui.theme.SkinAlertDialog
 import com.gotcha.ui.theme.SkinDropdownMenu
+import com.gotcha.ui.theme.fade
 import com.gotcha.ui.theme.motionSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -128,8 +152,15 @@ fun ChatScreen(
     onSetPersona: (Persona?) -> Unit = {},
     onSpeak: (String) -> Unit = {},
     onStopSpeaking: () -> Unit = {},
+    onRetrySpeaking: () -> Unit = {},
+    onDismissTtsFailure: () -> Unit = {},
+    onOpenVoiceSettings: () -> Unit = onOpenSettings,
     onStartListening: () -> Unit = {},
-    onStopRecording: ((String) -> Unit) -> Unit = {},
+    onStopRecording: () -> Unit = {},
+    onRetryVoice: () -> Unit = {},
+    onCancelVoice: () -> Unit = {},
+    onUsePartialVoice: () -> Unit = {},
+    onVoiceTranscriptConsumed: () -> Unit = {},
     onExportChat: () -> Unit = {},
     onBackupChat: () -> Unit = {},
     onOpenChatAssets: () -> Unit = {},
@@ -196,6 +227,26 @@ fun ChatScreen(
             inputWasVoice = false
             editingMessageId = null
             onComposerDraftConsumed()
+        }
+    }
+    // Dictation can run for many minutes, and Android cuts the microphone when
+    // the screen sleeps. Keep it awake while the mic is open; the recording
+    // itself is on disk, so even a kill loses nothing already captured.
+    val screenView = LocalView.current
+    DisposableEffect(state.isRecording || state.isListening) {
+        val window = (screenView.context as? android.app.Activity)?.window
+        if (state.isRecording || state.isListening) {
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+    // A transcript handed over by the view model: a finished dictation or a
+    // retry of a saved recording. Appended, so typed text is never overwritten.
+    LaunchedEffect(state.voiceTranscript) {
+        state.voiceTranscript?.let { transcript ->
+            input = if (input.isBlank()) transcript else "$input $transcript"
+            inputWasVoice = true
+            onVoiceTranscriptConsumed()
         }
     }
     val listState = rememberLazyListState()
@@ -797,6 +848,108 @@ fun ChatScreen(
                 }
             }
 
+            state.ttsFailure?.let { failure ->
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    shape = RoundedCornerShape(skin.cornerSmall),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("tts_failure_card")
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(
+                            stringResource(R.string.tts_error_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(failure.message, style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            if (failure.showSettings) {
+                                TextButton(onClick = onOpenVoiceSettings) {
+                                    Text(stringResource(R.string.tts_action_voice_settings))
+                                }
+                            }
+                            TextButton(onClick = onDismissTtsFailure) {
+                                Text(stringResource(R.string.tts_action_dismiss))
+                            }
+                            if (failure.canRetry) {
+                                TextButton(onClick = onRetrySpeaking) {
+                                    Text(stringResource(R.string.tts_action_retry))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Voice failure: sticky above the composer until the user retries
+            // or cancels. The recording is still on disk, so nothing here
+            // auto-dismisses — a dismissed failure is a lost recording.
+            state.voiceFailure?.let { failure ->
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    shape = RoundedCornerShape(skin.cornerSmall),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("voice_failure_card")
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(
+                            stringResource(R.string.voice_error_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(failure.message, style = MaterialTheme.typography.bodySmall)
+                        if (failure.partialTranscript.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                stringResource(R.string.voice_error_partial),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                            Text(
+                                stringResource(R.string.voice_partial_quote, failure.partialTranscript),
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            if (failure.partialTranscript.isNotBlank()) {
+                                TextButton(onClick = onUsePartialVoice) {
+                                    Text(stringResource(R.string.voice_use_partial))
+                                }
+                            }
+                            TextButton(onClick = onCancelVoice) {
+                                Text(stringResource(R.string.voice_cancel))
+                            }
+                            TextButton(onClick = onRetryVoice) {
+                                Text(
+                                    stringResource(
+                                        if (failure.canRetry) {
+                                            R.string.voice_retry
+                                        } else {
+                                            R.string.voice_try_again
+                                        }
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // One pill rather than a docked row: it floats clear of the bottom
             // edge, and the send button is the only saturated fill on the screen.
             Surface(
@@ -853,9 +1006,15 @@ fun ChatScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     // All action buttons use the same 40dp box so the layout never resizes
+                    val actionMode = composerActionMode(
+                        state = state,
+                        input = input,
+                        hasAttachments = pendingAttachments.isNotEmpty(),
+                        isEditing = editingMessageId != null
+                    )
                     Box(modifier = Modifier.size(40.dp)) {
-                        when {
-                            state.isBusy -> {
+                        when (actionMode) {
+                            ComposerActionMode.STOP_AGENT -> {
                                 Button(
                                     onClick = onStop,
                                     modifier = Modifier.size(40.dp),
@@ -869,21 +1028,10 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                            state.isRecording || state.isListening -> {
+                            ComposerActionMode.STOP_RECORDING -> {
                                 // Recording in progress — show red stop button for both providers
                                 Button(
-                                    onClick = {
-                                        onStopRecording { text ->
-                                            if (text.isNotBlank()) {
-                                                inputWasVoice = true
-                                                if (input.isNotEmpty()) {
-                                                    input += " " + text
-                                                } else {
-                                                    input = text
-                                                }
-                                            }
-                                        }
-                                    },
+                                    onClick = onStopRecording,
                                     modifier = Modifier.size(40.dp),
                                     contentPadding = ButtonDefaults.TextButtonContentPadding,
                                     shape = CircleShape,
@@ -899,16 +1047,13 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                            state.isTranscribing -> {
-                                // Recording has stopped but STT hasn't returned text yet —
-                                // without this the button would blink back to the mic icon
-                                // and look like the recording was dropped.
-                                Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(20.dp))
-                                }
+                            ComposerActionMode.TRANSCRIBING -> {
+                                // Recording has stopped (or Retry is running) and STT hasn't
+                                // returned text yet — animate the mic slot so the user sees
+                                // active work and cannot trigger a duplicate recording.
+                                TranscribingMicIndicator()
                             }
-                            input.isBlank() && pendingAttachments.isEmpty() &&
-                                editingMessageId == null -> {
+                            ComposerActionMode.MIC -> {
                                 IconButton(
                                     onClick = onStartListening,
                                     modifier = Modifier.size(40.dp),
@@ -920,7 +1065,7 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                            else -> {
+                            ComposerActionMode.SEND -> {
                                 IconButton(
                                     onClick = {
                                         val editTarget = editingMessageId
@@ -952,22 +1097,7 @@ fun ChatScreen(
     }
 
     state.pendingConfirmation?.let { pending ->
-        SkinAlertDialog(
-            onDismissRequest = { onConfirm(false) },
-            title = { Text(stringResource(R.string.chat_allow_these_actions)) },
-            text = {
-                Text(
-                    stringResource(R.string.chat_wants_to_run, pending.description),
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            },
-            confirmButton = {
-                Button(onClick = { onConfirm(true) }) { Text(stringResource(R.string.chat_allow)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { onConfirm(false) }) { Text(stringResource(R.string.chat_deny)) }
-            }
-        )
+        ConfirmationDialog(pending, onConfirm)
     }
 
     state.pendingForegroundControl?.let { pending ->
@@ -1394,5 +1524,143 @@ private fun SampleChatNotice() {
             style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
         )
+    }
+}
+
+internal enum class ComposerActionMode {
+    STOP_AGENT,
+    STOP_RECORDING,
+    TRANSCRIBING,
+    MIC,
+    SEND
+}
+
+internal fun composerActionMode(
+    state: ChatUiState,
+    input: String,
+    hasAttachments: Boolean,
+    isEditing: Boolean
+): ComposerActionMode = when {
+    state.isBusy -> ComposerActionMode.STOP_AGENT
+    state.isRecording || state.isListening -> ComposerActionMode.STOP_RECORDING
+    state.isTranscribing -> ComposerActionMode.TRANSCRIBING
+    input.isBlank() && !hasAttachments && !isEditing -> ComposerActionMode.MIC
+    else -> ComposerActionMode.SEND
+}
+
+/**
+ * Busy microphone slot shown while dictation is finalizing, uploading, or
+ * retrying. Uses the theme's opaque `primaryContainer`/`onPrimaryContainer`
+ * pair so contrast holds on every skin, and skips infinite transitions when
+ * [LocalAnimationsEnabled] is false (reduced motion, previews, and tests).
+ */
+@Composable
+internal fun TranscribingMicIndicator(modifier: Modifier = Modifier) {
+    val animationsEnabled = LocalAnimationsEnabled.current
+    val containerColor = MaterialTheme.colorScheme.primaryContainer
+    val contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+    val trackColor = contentColor.fade(0.22f)
+    val voiceInputLabel = stringResource(R.string.chat_voice_input)
+    val transcribingLabel = stringResource(R.string.chat_transcribing)
+
+    val rotationDeg: Float
+    val pulse: Float
+    if (animationsEnabled) {
+        val transition = rememberInfiniteTransition(label = "voice_transcribing")
+        rotationDeg = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1100, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "voice_transcribing_rotation"
+        ).value
+        pulse = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 700),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "voice_transcribing_pulse"
+        ).value
+    } else {
+        rotationDeg = -90f
+        pulse = 0.5f
+    }
+
+    val haloScale = if (animationsEnabled) 0.88f + 0.12f * pulse else 0.94f
+    val haloAlpha = if (animationsEnabled) 0.25f + 0.25f * pulse else 0.30f
+    val iconScale = if (animationsEnabled) 0.90f + 0.14f * pulse else 1f
+    val iconAlpha = if (animationsEnabled) 0.72f + 0.28f * pulse else 1f
+
+    Box(
+        modifier = modifier
+            .size(40.dp)
+            .testTag("voice_transcribing_indicator")
+            .semantics(mergeDescendants = true) {
+                contentDescription = voiceInputLabel
+                stateDescription = transcribingLabel
+                progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+                liveRegion = LiveRegionMode.Polite
+                disabled()
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .graphicsLayer {
+                    scaleX = haloScale
+                    scaleY = haloScale
+                    alpha = haloAlpha
+                }
+                .background(containerColor, CircleShape)
+        )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .background(containerColor, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokePx = 2.5.dp.toPx()
+                val diameter = size.minDimension - strokePx
+                val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
+                val arcSize = Size(diameter, diameter)
+                val stroke = Stroke(width = strokePx, cap = StrokeCap.Round)
+                drawArc(
+                    color = trackColor,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = stroke
+                )
+                drawArc(
+                    color = contentColor,
+                    startAngle = rotationDeg,
+                    sweepAngle = 220f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = stroke
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.Mic,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                        alpha = iconAlpha
+                    }
+            )
+        }
     }
 }

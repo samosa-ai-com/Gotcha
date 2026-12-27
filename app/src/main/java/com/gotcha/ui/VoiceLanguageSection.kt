@@ -27,9 +27,12 @@ import androidx.compose.ui.text.font.FontWeight
 import com.gotcha.R
 import com.gotcha.audio.AudioModel
 import com.gotcha.audio.AudioProvider
+import com.gotcha.audio.TtsFailureType
+import com.gotcha.audio.VoiceTestResult
 import com.gotcha.i18n.Language
 import com.gotcha.ui.theme.SkinAlertDialog
 import com.gotcha.ui.theme.SkinExposedDropdownMenu
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -57,11 +60,14 @@ fun VoiceLanguageSection(
     sttProvider: AudioProvider,
     sttModel: String,
     sttModels: List<AudioModel>,
-    onTestVoice: suspend (Language) -> Boolean?
+    onTestVoice: suspend (Language) -> VoiceTestResult,
+    ttsProvider: AudioProvider = AudioProvider.ANDROID
 ) {
     var voiceExpanded by rememberSaveable { mutableStateOf(false) }
     var sttLanguageExpanded by rememberSaveable { mutableStateOf(false) }
     var testingVoice by remember { mutableStateOf(false) }
+    var testVoiceStatus by remember { mutableStateOf<String?>(null) }
+    var testVoiceIsError by remember { mutableStateOf(false) }
 
     /** Last [Language] whose voice data was reported missing, or null when not shown. */
     var voiceDataMissing by remember { mutableStateOf<Language?>(null) }
@@ -157,13 +163,52 @@ fun VoiceLanguageSection(
     OutlinedButton(
         onClick = {
             testingVoice = true
+            testVoiceStatus = null
+            testVoiceIsError = false
             scope.launch {
-                // Track which language triggered the missing-data state so
-                // rapid language-switch clicks don't surface a stale dialog.
-                val lang = resolvedVoiceLanguage
-                val ok = onTestVoice(lang)
-                voiceDataMissing = if (ok == false) lang else null
-                testingVoice = false
+                try {
+                    // Track which language triggered the missing-data state so
+                    // rapid language-switch clicks don't surface a stale dialog.
+                    val lang = resolvedVoiceLanguage
+                    val providerLabel = localContext.getString(ttsProvider.nameRes)
+                    when (val result = onTestVoice(lang)) {
+                        is VoiceTestResult.Success -> {
+                            voiceDataMissing = null
+                            val fallback = result.fallbackNotice
+                            if (fallback != null) {
+                                testVoiceIsError = true
+                                testVoiceStatus = fallback
+                            } else {
+                                testVoiceIsError = false
+                                testVoiceStatus = localContext.getString(R.string.tts_test_succeeded, providerLabel)
+                            }
+                        }
+                        is VoiceTestResult.Cancelled -> {
+                            voiceDataMissing = null
+                            testVoiceIsError = false
+                            testVoiceStatus = null
+                        }
+                        is VoiceTestResult.Failure -> {
+                            voiceDataMissing = if (result.failure.type == TtsFailureType.VOICE_MISSING) {
+                                lang
+                            } else {
+                                null
+                            }
+                            testVoiceIsError = true
+                            testVoiceStatus = result.failure.message
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    voiceDataMissing = null
+                    testVoiceIsError = true
+                    testVoiceStatus = e.message?.takeIf { it.isNotBlank() }
+                        ?.let { localContext.getString(R.string.tts_error_with_detail, it) }
+                        ?: localContext.getString(R.string.tts_error_unknown)
+                } finally {
+                    testingVoice = false
+                }
             }
         },
         enabled = !testingVoice,
@@ -173,6 +218,22 @@ fun VoiceLanguageSection(
             stringResource(
                 if (testingVoice) R.string.language_test_voice_playing else R.string.language_test_voice
             )
+        )
+    }
+    Text(
+        stringResource(R.string.tts_test_provider_hint, stringResource(ttsProvider.nameRes)),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    testVoiceStatus?.let { message ->
+        Text(
+            message,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (testVoiceIsError) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
         )
     }
     voiceDataMissing?.let { missingLang ->

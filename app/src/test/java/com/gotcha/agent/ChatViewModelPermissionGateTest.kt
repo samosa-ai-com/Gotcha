@@ -159,4 +159,21 @@ class ChatViewModelPermissionGateTest {
             assertEquals(1, delivered.size)
             collector.cancel()
         }
+
+    @Test
+    fun `cancelling a special access wait clears the settings request held in background`() = runTest(dispatcher) {
+        val delivered = mutableListOf<String>()
+        val collector = launch { viewModel.permissionRequests.collect { delivered += it } }
+        viewModel.setForeground(false)
+        val gate = async { viewModel.runner.requestSpecialAccess(com.gotcha.tools.ToolResult.ACCESSIBILITY_ACCESS) }
+        runCurrent()
+        gate.cancel()
+        runCurrent()
+
+        viewModel.setForeground(true)
+        runCurrent()
+
+        assertTrue(delivered.isEmpty())
+        collector.cancel()
+    }
 }

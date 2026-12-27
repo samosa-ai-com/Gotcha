@@ -409,7 +409,7 @@
     <string name="about_app_version_updates">App-Version und Updates</string>
     <string name="about_checking_for_updates">Suche nach Updates...</string>
     <string name="about_allow_gotcha_to_install_updates">Erlaube Gotcha, Updates aus dieser Quelle zu installieren, und komm dann hierher zurück.</string>
-    <string name="legal_by_using_gotcha_you_accept">Mit der Nutzung von Gotcha akzeptierst du diese Dokumente.</string>
+    <string name="legal_by_using_gotcha_you_accept">Mit der Nutzung von Gotcha akzeptierst du diese Dokumente. Die Samosa-AIR-Bedingungen gelten nur, wenn du dich bei Samosa AI anmeldest.</string>
     <string name="permissions_cancel">Abbrechen</string>
     <string name="permissions_health_connect_permission_needed">Health-Connect-Berechtigung erforderlich</string>
     <string name="permissions_open_health_connect">Health Connect öffnen</string>
@@ -751,6 +751,17 @@
     <string name="confirmation_title">Gotcha – Aktion bestätigen</string>
     <string name="action_allow">Zulassen</string>
     <string name="action_deny">Ablehnen</string>
+    <string name="confirmation_more_below">Nach unten scrollen, um den Rest zu lesen</string>
+    <string name="email_confirm_heading">Eine E-Mail senden</string>
+    <string name="email_confirm_to">An: %1$s</string>
+    <string name="email_confirm_cc">Cc: %1$s</string>
+    <string name="email_confirm_bcc">Bcc (für die anderen unsichtbar): %1$s</string>
+    <string name="email_confirm_subject">Betreff: %1$s</string>
+    <string name="call_confirm_heading">Einen Anruf tätigen</string>
+    <string name="call_confirm_number">Nummer: %1$s</string>
+    <string name="sms_confirm_heading">Eine SMS senden</string>
+    <string name="sms_confirm_to">An: %1$s</string>
+    <string name="sms_confirm_time">Senden um: %1$s</string>
     <string name="question_dialog_title">Gotcha hat eine Frage</string>
     <string name="call_status_connecting">✨ Verbindung…</string>
     <string name="call_status_listening">🎙️ Hört zu…</string>

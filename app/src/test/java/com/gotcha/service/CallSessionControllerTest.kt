@@ -3,7 +3,6 @@ package com.gotcha.service
 import android.app.Application
 import android.speech.tts.TextToSpeech
 import androidx.test.core.app.ApplicationProvider
-import com.gotcha.agent.MessageKind
 import com.gotcha.audio.AudioProvider
 import com.gotcha.audio.SttEngine
 import com.gotcha.audio.TtsEngine
@@ -286,23 +285,22 @@ class CallSessionControllerTest {
     }
 
     @Test
-    fun `mic start failure surfaces an error and records it in the transcript`() {
-        val errors = mutableListOf<String>()
-        controller.onError = { errors.add(it) }
-
+    fun `mic start failure is surfaced as a sticky voice failure`() {
         controller.onMicStartFailed()
 
-        assertEquals(1, errors.size)
-        assertTrue(
-            "expected a mic-start message but got: ${errors.firstOrNull()}",
-            errors.firstOrNull()?.contains("Couldn't start the microphone") == true
+        val failure = controller.currentVoiceFailure()
+        assertTrue("expected a mic-start message but got: $failure", failure != null)
+        assertEquals(
+            application.getString(com.gotcha.R.string.voice_error_audio),
+            failure?.message
         )
         assertTrue(
-            "mic-start failure must be recorded as an error transcript entry",
-            controller.transcript.value.any {
-                it.kind == MessageKind.ERROR && it.text.contains("Couldn't start the microphone")
-            }
+            "diagnostic detail must keep the original mic-start message: ${failure?.detail}",
+            failure?.detail?.contains("Couldn't start the microphone") == true
         )
+        // Nothing was recorded, so the only offer is to try again.
+        assertFalse(failure?.canRetry == true)
+        assertTrue(failure?.requiresReRecord == true)
     }
 
     @Test

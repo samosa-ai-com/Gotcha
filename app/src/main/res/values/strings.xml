@@ -6,8 +6,8 @@
     <string name="accessibility_service_description">Lets Gotcha read on-screen content and perform taps, swipes and text input on your behalf, so the assistant can operate other apps for you.</string>
     <string name="device_admin_description">Lets Gotcha lock the screen, enforce password policy and disable the camera when you ask it to.</string>
     <string name="legal_consent_title" translatable="false">Before you continue</string>
-    <string name="legal_consent_intro" translatable="false">Gotcha is an AI assistant that can take real, sometimes irreversible actions on your device. By tapping "I agree" you accept the Terms and Conditions, the Disclaimer and Declaration, the Data Retention and Privacy Policy, and, for when you sign in to Samosa AI, the Samosa AIR Terms of Service. You must be at least 18 years old.</string>
-    <string name="legal_consent_toggle_label" translatable="false">I have read and accept the full Terms and Conditions, Disclaimer, Data Retention Policy, and Samosa AIR Terms of Service.</string>
+    <string name="legal_consent_intro" translatable="false">Gotcha is an AI assistant that can take real, sometimes irreversible actions on your device. By tapping "I agree" you accept the Terms and Conditions, the Disclaimer and Declaration, and the Data Retention and Privacy Policy. You must be at least 18 years old.</string>
+    <string name="legal_consent_toggle_label" translatable="false">I have read and accept the full Terms and Conditions, Disclaimer, and Data Retention Policy.</string>
     <string name="legal_consent_age_label" translatable="false">I confirm that I am at least 18 years old.</string>
     <string name="legal_consent_usage_data_label">Share usage data</string>
     <string name="legal_consent_usage_data_hint">Counts and outcomes only — never your messages, screen contents, files or commands. It helps keep Gotcha improving, and you can change this any time in Settings ▸ Privacy.</string>
@@ -374,6 +374,7 @@
     <string name="ai_config_same_as_main_model">Same as main model</string>
     <string name="ai_config_max_tool_rounds">Max tool rounds</string>
     <string name="ai_config_max_repeated_tool_calls">Max repeated tool calls</string>
+    <string name="ai_config_save_navigation_debug_frames">Keep the last 8 navigation screenshots for debugging</string>
     <string name="ai_config_max_navigation_tool_calls">Max navigation tool calls</string>
     <string name="ai_config_max_consecutive_delegations">Max consecutive delegations</string>
     <string name="ai_config_max_context_tokens">Max context tokens</string>
@@ -603,7 +604,7 @@
     <string name="about_allow_gotcha_to_install_updates">Allow Gotcha to install updates from this source, then return here.</string>
 
     <!-- LegalScreen -->
-    <string name="legal_by_using_gotcha_you_accept">By using Gotcha you accept these documents.</string>
+    <string name="legal_by_using_gotcha_you_accept">By using Gotcha you accept these documents. The Samosa AIR terms apply only if you sign in to Samosa AI.</string>
 
     <!-- PermissionsSection -->
     <string name="permissions_cancel">Cancel</string>
@@ -1065,6 +1066,17 @@
     <string name="confirmation_title">Gotcha — confirm action</string>
     <string name="action_allow">Allow</string>
     <string name="action_deny">Deny</string>
+    <string name="confirmation_more_below">Scroll down to read the rest</string>
+    <string name="email_confirm_heading">Send an email</string>
+    <string name="email_confirm_to">To: %1$s</string>
+    <string name="email_confirm_cc">Cc: %1$s</string>
+    <string name="email_confirm_bcc">Bcc (hidden from the others): %1$s</string>
+    <string name="email_confirm_subject">Subject: %1$s</string>
+    <string name="call_confirm_heading">Make a phone call</string>
+    <string name="call_confirm_number">Number: %1$s</string>
+    <string name="sms_confirm_heading">Send a text message</string>
+    <string name="sms_confirm_to">To: %1$s</string>
+    <string name="sms_confirm_time">Send at: %1$s</string>
     <string name="question_dialog_title">Gotcha has a question</string>
 
     <!-- Call window, attachments, tour -->
@@ -1223,7 +1235,7 @@
     <string name="chat_keep_out_of_notifications">Keep out of notifications</string>
     <string name="chat_skip_protections">Skip protections</string>
     <string name="chat_skip_protections_danger_title">Skip all protections for this chat?</string>
-    <string name="chat_skip_protections_danger_text">Gotcha will run without asking: controlling any app, sending, uninstalling, deleting and changing settings. Android\u2019s own dialogs (like the uninstall OK) still appear. Only turn this on for a task you trust, and turn it off right after.</string>
+    <string name="chat_skip_protections_danger_text">Gotcha will run without asking: controlling any app, sending messages, uninstalling, deleting and changing settings. It still asks before it calls someone or sends a text or an email, and Android\u2019s own dialogs (like the uninstall OK) still appear. Only turn this on for a task you trust, and turn it off right after.</string>
     <string name="chat_skip_protections_turn_on">Skip protections</string>
     <string name="chat_skip_protections_banner">Protections off for this chat. Gotcha runs without asking.</string>
     <string name="chat_skip_protections_turn_off">Turn back on</string>
@@ -1610,6 +1622,7 @@
 
     <!-- Chat runner and background hint -->
     <string name="runner_profile_updated">Assistant updated your profile: %1$s.</string>
+    <string name="runner_interrupted_effects">An earlier action may already have taken effect. Check before retrying.</string>
     <string name="runner_interrupted_by_user">Agent was interrupted by the user.</string>
     <string name="runner_interrupted_title">Interrupted: %1$s</string>
     <string name="runner_interrupted_title_anonymous">Task interrupted</string>
@@ -1766,6 +1779,38 @@
     <string name="stt_language_not_on_device">%1$s isn\'t downloaded for on-device speech recognition. Download it in Android\'s settings, or turn off On-device only under Settings → Voice and speech.</string>
     <string name="stt_language_unsupported">The speech recognizer can\'t recognise %1$s. Pick another one under Settings → Voice and speech.</string>
     <string name="speech_check_android_stt_not_on_device">On-device only is on, but %1$s can\'t be recognised on this phone yet, so voice input will stop with a message. Download it in Android\'s settings, or turn off On-device only.</string>
+
+    <!-- Voice recording failures (recording kept until Retry or Cancel) -->
+    <string name="voice_error_title">Voice input failed</string>
+    <string name="voice_error_config">Speech-to-text isn\'t configured.</string>
+    <string name="voice_error_timeout">Transcription timed out. Please try again.</string>
+    <string name="voice_error_too_large">Recording is too large. Record shorter.</string>
+    <string name="voice_error_storage">Not enough free space to record.</string>
+    <string name="voice_error_no_speech">No speech was detected. Please try again.</string>
+    <string name="voice_error_empty_transcript">No speech was recognized. Please try again.</string>
+    <string name="voice_error_empty_recording">The recording is empty. Please record again.</string>
+    <string name="voice_error_missing_audio">Recording not found. Please record again.</string>
+    <string name="voice_error_audio">Couldn\'t record audio. Please try again.</string>
+    <string name="voice_error_permission">Microphone permission is required.</string>
+    <string name="voice_error_cancelled">Voice input was cancelled.</string>
+    <string name="voice_error_unknown">Speech recognition failed.</string>
+    <string name="voice_error_with_detail">Speech recognition failed: %1$s</string>
+    <string name="voice_error_interrupted">Recording was interrupted.</string>
+    <string name="voice_error_server">Transcription server error.</string>
+    <string name="voice_error_recognizer_start">The speech recognizer couldn\'t start: %1$s</string>
+    <string name="voice_error_retry_or_cancel">Retry transcription or cancel</string>
+    <string name="voice_error_try_again_or_cancel">Couldn\'t transcribe. Try again or cancel.</string>
+    <string name="voice_error_partial">Partial text</string>
+    <string name="voice_partial_quote">“%1$s”</string>
+    <string name="voice_transcribing">Transcribing…</string>
+    <string name="voice_retry">Retry</string>
+    <string name="voice_try_again">Try again</string>
+    <string name="voice_cancel">Cancel</string>
+    <string name="voice_use_partial">Use the partial text</string>
+    <string name="voice_saved_transcript_title">Saved voice note</string>
+    <string name="voice_insert_transcript">Insert</string>
+    <string name="voice_mic_in_use_call">A call is using the microphone. End the call before using voice input here.</string>
+    <string name="voice_mic_in_use_panel">Finish or cancel the voice input in the side panel before starting a call.</string>
 
     <!-- Referral sharing -->
     <string name="referral_copied">Copied invite code: %1$s</string>
@@ -2143,4 +2188,51 @@
         <item quantity="one">%d day</item>
         <item quantity="other">%d days</item>
     </plurals>
+
+    <!-- Text-to-speech failure handling -->
+    <string name="tts_error_title">Couldn\'t read aloud</string>
+    <string name="tts_error_disabled">Text-to-Speech is turned off. Enable a provider in Settings → Voice and speech.</string>
+    <string name="tts_error_config">Text-to-Speech isn\'t fully configured. Check Settings → Voice and speech.</string>
+    <string name="tts_error_samosa_auth">Text-to-Speech is set to Samosa AI, but your session isn\'t active. Sign in again in Settings.</string>
+    <string name="tts_error_api_url_missing">Text-to-Speech is missing an API base URL. Add one in Settings → Voice and speech.</string>
+    <string name="tts_error_api_url_invalid">The Text-to-Speech API URL isn\'t valid. Enter a full http:// or https:// URL in Settings → Voice and speech.</string>
+    <string name="tts_error_api_model_missing">No Text-to-Speech model is selected. Pick one in Settings → Voice and speech.</string>
+    <string name="tts_error_auth_api">Text-to-Speech authentication failed (HTTP %1$d). Check your API key in Settings → Voice and speech.</string>
+    <string name="tts_error_voice_missing_generic">No voice is installed for this language in Android text-to-speech. Install it in Settings → Voice and speech.</string>
+    <string name="tts_error_network">Couldn\'t reach the Text-to-Speech service. Check your connection and try again.</string>
+    <string name="tts_error_timeout">Text-to-Speech timed out. Check your connection or engine and try again.</string>
+    <string name="tts_error_init_timeout">The Android Text-to-Speech engine took too long to start. Try again or pick another engine in Settings → Voice and speech.</string>
+    <string name="tts_error_init_failed">Couldn\'t start the Android Text-to-Speech engine. Check Settings → Voice and speech.</string>
+    <string name="tts_error_callback_timeout">The Text-to-Speech engine stopped responding during playback. Try again.</string>
+    <string name="tts_error_rate_limited">Text-to-Speech rate limit or quota exceeded (HTTP 429). Wait a moment and try again.</string>
+    <string name="tts_error_server">The Text-to-Speech server encountered an error. Try again shortly.</string>
+    <string name="tts_error_empty_text">There\'s no readable text to speak aloud.</string>
+    <string name="tts_error_audio_empty">The Text-to-Speech service returned empty audio.</string>
+    <string name="tts_error_audio_invalid">The Text-to-Speech service returned audio that couldn\'t be played (expected WAV PCM audio).</string>
+    <string name="tts_error_audio_unsupported">The returned audio format isn\'t supported for playback (expected 16-bit mono or stereo PCM WAV).</string>
+    <string name="tts_error_playback">Couldn\'t play the speech audio. Check your device volume and audio output, then try again.</string>
+    <string name="tts_error_interrupted">Speech playback was interrupted.</string>
+    <string name="tts_error_audio_focus">Couldn\'t get audio focus to play speech. Try again once other audio stops.</string>
+    <string name="tts_error_permission">Permission was denied while trying to speak aloud.</string>
+    <string name="tts_error_unknown">Text-to-Speech failed unexpectedly.</string>
+    <string name="tts_error_with_detail">Text-to-Speech failed: %1$s</string>
+    <string name="tts_action_retry">Retry</string>
+    <string name="tts_action_dismiss">Dismiss</string>
+    <string name="tts_action_voice_settings">Voice settings</string>
+    <string name="tts_test_provider_hint">Tests %1$s</string>
+    <string name="tts_test_succeeded">Voice test finished using %1$s.</string>
+    <string name="tts_test_voice_fallback">Played using a fallback Android voice instead of \"%1$s\" (%2$s).</string>
+    <string name="tts_test_fallback_not_found">voice not found</string>
+    <string name="tts_test_fallback_wrong_language">doesn\'t match %1$s</string>
+    <string name="tts_test_fallback_load_failed">engine couldn\'t load it</string>
+    <string name="tts_test_engine_fallback">Played using fallback Android TTS engine \"%1$s\" because the selected engine lacks %2$s.</string>
+    <string name="tts_reply_unread_notice">Couldn\'t read the reply aloud: %1$s\n\nReply: %2$s</string>
+    <string name="tts_panel_read_aloud">Read aloud</string>
+    <string name="tts_panel_stop_reading">Stop reading aloud</string>
+    <string name="speech_models_refresh_failed">Couldn\'t refresh audio models: %1$s</string>
+    <string name="speech_models_tts_refresh_failed">TTS models: %1$s</string>
+    <string name="speech_models_stt_refresh_failed">STT models: %1$s</string>
+    <string name="speech_api_url_invalid">Enter a full http:// or https:// URL.</string>
+    <string name="speech_api_model_missing">Select or refresh a model before using this provider.</string>
+    <string name="speech_models_config_incomplete">Complete the endpoint URL or sign in before refreshing models.</string>
 </resources>

@@ -42,16 +42,21 @@ import com.gotcha.audio.AndroidSpeechQuery
 import com.gotcha.audio.AndroidSpeechStatus
 import com.gotcha.audio.AudioLanguageLabels
 import com.gotcha.audio.AudioModel
+import com.gotcha.audio.AudioModelDiscoveryResult
 import com.gotcha.audio.AudioProvider
 import com.gotcha.audio.SpeechLanguageCheck
 import com.gotcha.audio.VoiceInfo
+import com.gotcha.audio.VoiceTestResult
 import com.gotcha.auth.ModelAccess
 import com.gotcha.data.Settings
 import com.gotcha.i18n.Language
+import com.gotcha.i18n.StringLookup
 import com.gotcha.i18n.stringLookup
 import com.gotcha.ui.theme.SkinExposedDropdownMenu
 import com.gotcha.upsell.UpsellReason
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * The Speech page: which engines synthesise and transcribe, the models and
@@ -71,8 +76,8 @@ fun SpeechScreen(
     onBack: () -> Unit,
     /** The Samosa AI plan's models, or null when nothing is locked; see [com.gotcha.auth.ModelAccess]. */
     onFetchAllowedModels: suspend () -> Set<String>? = { null },
-    onRefreshAudioModels: suspend (Settings) -> Pair<List<AudioModel>, List<AudioModel>> = {
-        Pair(emptyList(), emptyList())
+    onRefreshAudioModels: suspend (Settings) -> AudioModelDiscoveryResult = {
+        AudioModelDiscoveryResult()
     },
     onSamosaSignIn: suspend () -> Result<Pair<String, String>> = {
         Result.failure(Exception("Not available"))
@@ -84,8 +89,8 @@ fun SpeechScreen(
     onSamosaSignInWithGoogle: (suspend () -> Result<Pair<String, String>>)? = null,
     /** Fires when the Samosa session changed outside this screen; it re-reads it. */
     samosaSessionChanges: kotlinx.coroutines.flow.Flow<Unit> = kotlinx.coroutines.flow.emptyFlow(),
-    /** Speaks a test phrase in a language; false when its voice data is missing, null when TTS is off. */
-    onTestVoice: suspend (Language) -> Boolean? = { null },
+    /** Speaks a test phrase using the selected provider/draft settings and returns its real outcome. */
+    onTestVoice: suspend (Language, Settings) -> VoiceTestResult = { _, _ -> VoiceTestResult.Cancelled },
     /** Android Built-in's engines and what they can do for a language; see [AndroidSpeechStatus]. */
     onCheckAndroidSpeech: suspend (AndroidSpeechQuery) -> AndroidSpeechStatus = { AndroidSpeechStatus() }
 ) {
@@ -126,6 +131,7 @@ fun SpeechScreen(
     var showTtsKey by remember { mutableStateOf(false) }
     var showSttKey by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
     val localContext = LocalContext.current
 
     var ttsProviderExpanded by remember { mutableStateOf(false) }
@@ -214,20 +220,21 @@ fun SpeechScreen(
     /** As stored, plus the unsaved edits — audio-model discovery needs both. */
     fun draftSpeech(): Settings = applySpeech(load())
 
+    fun isValidHttpUrl(value: String): Boolean = value.trim().toHttpUrlOrNull() != null
+
     /**
      * True when the chosen TTS/STT providers have what they need. Mirrors
-     * [Settings.isSpeechConfigured] without building a full `Settings`
-     * object so recomposition doesn't allocate on every read.
+     * [Settings.isSpeechConfigured] and also rejects malformed HTTP URLs.
      */
     fun speechConfigValid(): Boolean {
         val ttsOk = when (ttsProvider) {
             AudioProvider.SAMOSA_AI -> samosaToken.isNotBlank()
-            AudioProvider.API -> ttsApiBaseUrl.trim().isNotBlank()
+            AudioProvider.API -> isValidHttpUrl(ttsApiBaseUrl)
             else -> true
         }
         val sttOk = when (sttProvider) {
             AudioProvider.SAMOSA_AI -> samosaToken.isNotBlank()
-            AudioProvider.API -> sttApiBaseUrl.trim().isNotBlank()
+            AudioProvider.API -> isValidHttpUrl(sttApiBaseUrl)
             else -> true
         }
         return ttsOk && sttOk
@@ -242,35 +249,82 @@ fun SpeechScreen(
     val refreshAudioModelsAction = {
         if (!refreshingModels) {
             refreshingModels = true
+            statusIsError = false
             status = localContext.getString(R.string.speech_refreshing_audio_models)
             scope.launch {
-                val (tts, stt) = onRefreshAudioModels(draftSpeech())
-                availableTtsModels = tts
-                availableSttModels = stt
-                status = localContext.getString(R.string.speech_models_found, tts.size, stt.size)
-                val samosa = ttsProvider == AudioProvider.SAMOSA_AI || sttProvider == AudioProvider.SAMOSA_AI
-                allowedModels = if (samosa) onFetchAllowedModels() else null
-                // A chosen Samosa AI model outside the plan would be refused on
-                // every use: switch to one the plan allows before it is saved.
-                fun replacement(current: String, models: List<AudioModel>): String? =
-                    if (ModelAccess.isLocked(current, allowedModels)) {
-                        models.firstOrNull { !ModelAccess.isLocked(it.id, allowedModels) }?.id
+                try {
+                    val result = onRefreshAudioModels(draftSpeech())
+                    if (result.ttsError == null) availableTtsModels = result.ttsModels
+                    if (result.sttError == null) availableSttModels = result.sttModels
+                    val tts = result.ttsModels
+                    val stt = result.sttModels
+                    val strings = localContext.stringLookup()
+                    val initialStatus = formatAudioModelRefreshStatus(
+                        ttsError = result.ttsError,
+                        sttError = result.sttError,
+                        ttsCount = tts.size,
+                        sttCount = stt.size,
+                        replacementNotices = emptyList(),
+                        strings = strings
+                    )
+                    status = initialStatus.first
+                    statusIsError = initialStatus.second
+                    val samosa = ttsProvider == AudioProvider.SAMOSA_AI || sttProvider == AudioProvider.SAMOSA_AI
+                    allowedModels = if (samosa) {
+                        try {
+                            onFetchAllowedModels()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            allowedModels
+                        }
                     } else {
                         null
                     }
-                if (ttsProvider == AudioProvider.SAMOSA_AI) {
-                    replacement(ttsApiModel, tts)?.let {
-                        status = localContext.getString(R.string.ai_config_model_not_in_plan, ttsApiModel, it)
-                        ttsApiModel = it
+                    // A chosen Samosa AI model outside the plan would be refused on
+                    // every use: switch to one the plan allows before it is saved.
+                    fun replacement(current: String, models: List<AudioModel>): String? =
+                        if (ModelAccess.isLocked(current, allowedModels)) {
+                            models.firstOrNull { !ModelAccess.isLocked(it.id, allowedModels) }?.id
+                        } else {
+                            null
+                        }
+                    val replacementNotices = mutableListOf<String>()
+                    if (ttsProvider == AudioProvider.SAMOSA_AI && result.ttsError == null) {
+                        replacement(ttsApiModel, tts)?.let {
+                            replacementNotices += localContext.getString(R.string.ai_config_model_not_in_plan, ttsApiModel, it)
+                            ttsApiModel = it
+                        }
                     }
-                }
-                if (sttProvider == AudioProvider.SAMOSA_AI) {
-                    replacement(sttApiModel, stt)?.let {
-                        status = localContext.getString(R.string.ai_config_model_not_in_plan, sttApiModel, it)
-                        sttApiModel = it
+                    if (sttProvider == AudioProvider.SAMOSA_AI && result.sttError == null) {
+                        replacement(sttApiModel, stt)?.let {
+                            replacementNotices += localContext.getString(R.string.ai_config_model_not_in_plan, sttApiModel, it)
+                            sttApiModel = it
+                        }
                     }
+                    if (replacementNotices.isNotEmpty()) {
+                        val finalStatus = formatAudioModelRefreshStatus(
+                            ttsError = result.ttsError,
+                            sttError = result.sttError,
+                            ttsCount = tts.size,
+                            sttCount = stt.size,
+                            replacementNotices = replacementNotices,
+                            strings = strings
+                        )
+                        status = finalStatus.first
+                        statusIsError = finalStatus.second
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    statusIsError = true
+                    status = localContext.getString(
+                        R.string.speech_models_refresh_failed,
+                        e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                    )
+                } finally {
+                    refreshingModels = false
                 }
-                refreshingModels = false
             }
         }
     }
@@ -420,6 +474,12 @@ fun SpeechScreen(
                     onValueChange = { ttsApiBaseUrl = it },
                     label = { Text(stringResource(R.string.speech_tts_api_base_url)) },
                     singleLine = true,
+                    isError = ttsApiBaseUrl.isNotBlank() && !isValidHttpUrl(ttsApiBaseUrl),
+                    supportingText = if (ttsApiBaseUrl.isNotBlank() && !isValidHttpUrl(ttsApiBaseUrl)) {
+                        { Text(stringResource(R.string.speech_api_url_invalid)) }
+                    } else {
+                        null
+                    },
                     placeholder = { Text("http://${BuildConfig.DEV_LAN_HOST}:8969/v1") },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -577,6 +637,12 @@ fun SpeechScreen(
                     onValueChange = { sttApiBaseUrl = it },
                     label = { Text(stringResource(R.string.speech_stt_api_base_url)) },
                     singleLine = true,
+                    isError = sttApiBaseUrl.isNotBlank() && !isValidHttpUrl(sttApiBaseUrl),
+                    supportingText = if (sttApiBaseUrl.isNotBlank() && !isValidHttpUrl(sttApiBaseUrl)) {
+                        { Text(stringResource(R.string.speech_api_url_invalid)) }
+                    } else {
+                        null
+                    },
                     placeholder = { Text("http://${BuildConfig.DEV_LAN_HOST}:8969/v1") },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -642,7 +708,8 @@ fun SpeechScreen(
             sttProvider = sttProvider,
             sttModel = sttApiModel,
             sttModels = availableSttModels,
-            onTestVoice = onTestVoice
+            onTestVoice = { lang -> onTestVoice(lang, draftSpeech()) },
+            ttsProvider = ttsProvider
         )
         // Android Built-in's problems are shown by its own availability lines above.
         SpeechLanguageWarnings(
@@ -691,12 +758,28 @@ fun SpeechScreen(
                 commit()
                 overlay.show(localContext.getString(R.string.settings_saved))
                 status = null
+                statusIsError = false
             },
             enabled = speechConfigValid(),
             modifier = Modifier.fillMaxWidth().testTag("settings_save_speech")
         ) { Text(stringResource(R.string.speech_save_speech_settings)) }
+        if (ttsProvider.isApiBased() && ttsApiModel.isBlank()) {
+            Text(
+                stringResource(R.string.speech_api_model_missing),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         status?.let {
-            Text(it, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                it,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (statusIsError) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+            )
         }
     }
 }
@@ -937,9 +1020,35 @@ private fun SpeechDocsLink(modifier: Modifier = Modifier) {
     )
 }
 
+/**
+ * Formats the model-refresh status line while ensuring TTS/STT errors are never
+ * overwritten or cleared by a successful counterpart or model-replacement notice.
+ */
+internal fun formatAudioModelRefreshStatus(
+    ttsError: String?,
+    sttError: String?,
+    ttsCount: Int,
+    sttCount: Int,
+    replacementNotices: List<String>,
+    strings: StringLookup
+): Pair<String, Boolean> {
+    val errors = buildList {
+        ttsError?.let { add(strings(R.string.speech_models_tts_refresh_failed, it)) }
+        sttError?.let { add(strings(R.string.speech_models_stt_refresh_failed, it)) }
+    }
+    return when {
+        errors.isNotEmpty() -> {
+            val base = strings(R.string.speech_models_refresh_failed, errors.joinToString(" · "))
+            (listOf(base) + replacementNotices).joinToString(" · ") to true
+        }
+        replacementNotices.isNotEmpty() -> replacementNotices.joinToString(" · ") to false
+        else -> strings(R.string.speech_models_found, ttsCount, sttCount) to false
+    }
+}
+
 /** The provider's name in the display language; [AudioProvider.label] is the English one tools report. */
 @get:StringRes
-private val AudioProvider.nameRes: Int
+internal val AudioProvider.nameRes: Int
     get() = when (this) {
         AudioProvider.ANDROID -> R.string.audio_provider_android
         AudioProvider.SAMOSA_AI -> R.string.audio_provider_samosa

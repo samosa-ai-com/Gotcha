@@ -183,6 +183,10 @@ class SubAgentSession(
                     )
                 )
 
+                if (result.needsPermission?.startsWith("special:") == true) {
+                    return SubAgentOutput("Task failed: ${result.message}", collectedSteps.toList())
+                }
+
                 reportReasoning(message)
             }
 
@@ -234,6 +238,7 @@ class SubAgentSession(
             val permission = resolved.needsPermission ?: return resolved
             if (!askedPermissions.add(permission)) break
             resolved = resolvePermission(resolved, retry)
+            if (permission.startsWith("special:")) return resolved
         }
         val stillMissing = resolved.needsPermission ?: return resolved
         val note = if (stillMissing.startsWith("special:")) {

@@ -135,6 +135,7 @@ class ToolArgValidationTest {
          * - the scheduled-task writes are refused to sub-agents for the same reason;
          *   `ScheduledTaskToolTest` covers their argument checks.
          * - `manage_mcp_servers` too; `McpServerToolTest` and `McpServerLoopTest` cover it.
+         * - `call_number` and `send_sms` too; `CallOrTextToolTest` covers them.
          */
         val NOT_PARAMETER_NAMED = setOf(
             "create_task",
@@ -150,7 +151,9 @@ class ToolArgValidationTest {
             "schedule_agent_task",
             "edit_scheduled_task",
             "delete_scheduled_task",
-            "manage_mcp_servers"
+            "manage_mcp_servers",
+            "call_number",
+            "send_sms"
         )
     }
 }

@@ -91,15 +91,16 @@ object PodcastAudio {
         if (bytes.size < MIN_WAV_BYTES) return null
         if (!bytes.ascii(0, "RIFF") || !bytes.ascii(8, "WAVE")) return null
 
-        var offset = RIFF_HEADER_BYTES
+        var offset = RIFF_HEADER_BYTES.toLong()
         var info: WavInfo? = null
         var dataBytes = -1L
-        while (offset + CHUNK_HEADER_BYTES <= bytes.size) {
-            val chunkSize = bytes.leInt(offset + 4).toLong() and 0xFFFFFFFFL
+        while (offset + CHUNK_HEADER_BYTES <= bytes.size.toLong()) {
+            val idx = offset.toInt()
+            val chunkSize = bytes.leInt(idx + 4).toLong() and 0xFFFFFFFFL
             when {
-                bytes.ascii(offset, "fmt ") && chunkSize >= FMT_CHUNK_MIN_BYTES &&
-                    offset + CHUNK_HEADER_BYTES + FMT_CHUNK_MIN_BYTES <= bytes.size -> {
-                    val body = offset + CHUNK_HEADER_BYTES
+                bytes.ascii(idx, "fmt ") && chunkSize >= FMT_CHUNK_MIN_BYTES &&
+                    offset + CHUNK_HEADER_BYTES + FMT_CHUNK_MIN_BYTES <= bytes.size.toLong() -> {
+                    val body = idx + CHUNK_HEADER_BYTES
                     info = WavInfo(
                         sampleRate = bytes.leInt(body + 4),
                         channels = bytes.leShort(body + 2),
@@ -108,16 +109,19 @@ object PodcastAudio {
                         dataBytes = 0L
                     )
                 }
-                bytes.ascii(offset, "data") -> {
+                bytes.ascii(idx, "data") -> {
                     // A streamed WAV may declare a bogus size (0 or 0xFFFFFFFF);
                     // what actually arrived is the honest answer.
-                    val remaining = (bytes.size - offset - CHUNK_HEADER_BYTES).toLong()
+                    val remaining = bytes.size.toLong() - offset - CHUNK_HEADER_BYTES
                     dataBytes = if (chunkSize in 1..remaining) chunkSize else remaining
+                    // For a streamed data chunk declared as 0xFFFFFFFF, stop walking
+                    // here without rejecting it as a truncated non-data chunk.
+                    if (chunkSize == STREAMED_DATA_SIZE) break
                 }
             }
-            // Chunks are word-aligned: an odd-sized chunk is padded by one byte.
-            offset += CHUNK_HEADER_BYTES + chunkSize.toInt() + (chunkSize % 2).toInt()
-            if (offset < 0) return null // overflow from a hostile size field
+            // Validate cursor advancement in Long before narrowing to Int; hostile
+            // sizes like 0xFFFFFFF8 otherwise wrap to 0 and hang forever.
+            offset = nextChunkOffset(offset, chunkSize, bytes.size) ?: return null
         }
         val fmt = info ?: return null
         if (dataBytes < 0 || fmt.byteRate <= 0 || fmt.sampleRate <= 0) return null
@@ -147,25 +151,31 @@ object PodcastAudio {
         if (durationMs <= 0) return wav
         val info = wavInfo(wav) ?: return null
 
-        var offset = RIFF_HEADER_BYTES
+        var offset = RIFF_HEADER_BYTES.toLong()
         var dataHeader = -1
-        while (offset + CHUNK_HEADER_BYTES <= wav.size) {
-            if (wav.ascii(offset, "data")) {
-                dataHeader = offset
+        while (offset + CHUNK_HEADER_BYTES <= wav.size.toLong()) {
+            val idx = offset.toInt()
+            if (wav.ascii(idx, "data")) {
+                dataHeader = idx
                 break
             }
-            val chunkSize = wav.leInt(offset + 4).toLong() and 0xFFFFFFFFL
-            offset += CHUNK_HEADER_BYTES + chunkSize.toInt() + (chunkSize % 2).toInt()
-            if (offset < 0) return null
+            val chunkSize = wav.leInt(idx + 4).toLong() and 0xFFFFFFFFL
+            offset = nextChunkOffset(offset, chunkSize, wav.size) ?: return null
         }
         if (dataHeader < 0) return null
 
         val frameBytes = info.channels * (info.bitsPerSample / BITS_PER_BYTE)
         if (frameBytes <= 0) return null
-        val extra = (durationMs * info.byteRate / MILLIS_PER_SECOND).toInt().let { it - it % frameBytes }
-        val dataEnd = dataHeader + CHUNK_HEADER_BYTES + info.dataBytes.toInt()
+        val rawExtra = durationMs * info.byteRate / MILLIS_PER_SECOND
+        if (rawExtra < 0L || rawExtra > Int.MAX_VALUE) return null
+        val extra = (rawExtra - rawExtra % frameBytes).toInt()
+        val dataEndLong = dataHeader.toLong() + CHUNK_HEADER_BYTES + info.dataBytes
+        if (dataEndLong < 0L || dataEndLong > wav.size.toLong()) return null
+        val dataEnd = dataEndLong.toInt()
+        val outSizeLong = wav.size.toLong() + extra
+        if (outSizeLong > Int.MAX_VALUE) return null
 
-        val out = ByteArray(wav.size + extra)
+        val out = ByteArray(outSizeLong.toInt())
         wav.copyInto(out, 0, 0, dataEnd)
         // The gap itself is already zeros; only the region after it needs copying.
         wav.copyInto(out, dataEnd + extra, dataEnd, wav.size)
@@ -174,11 +184,20 @@ object PodcastAudio {
         return out
     }
 
+    /** Overflow-safe word-aligned chunk step; returns null on wrap or when past EOF. */
+    private fun nextChunkOffset(offset: Long, chunkSize: Long, totalSize: Int): Long? {
+        if (chunkSize < 0L) return null
+        val padded = chunkSize + (chunkSize and 1L)
+        val next = offset + CHUNK_HEADER_BYTES + padded
+        return if (next <= offset || next > totalSize.toLong()) null else next
+    }
+
     private fun ByteArray.patchLe32(offset: Int, value: Int) {
         repeat(4) { this[offset + it] = ((value shr (BITS_PER_BYTE * it)) and 0xFF).toByte() }
     }
 
     private const val BITS_PER_BYTE = 8
+    private const val STREAMED_DATA_SIZE = 0xFFFFFFFFL
 
     private fun ByteArray.ascii(offset: Int, expected: String): Boolean {
         if (offset + expected.length > size) return false

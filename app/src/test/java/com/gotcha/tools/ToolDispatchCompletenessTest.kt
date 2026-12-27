@@ -44,6 +44,13 @@ class ToolDispatchCompletenessTest {
     }
 
     @Test
+    fun everyNavigatorActionHasAnExecutor() {
+        val actions = ToolRegistry.navigatorTools - "ask_final_answer"
+        assertTrue(actions.all { it in dispatchCaseLabels() })
+        assertTrue(actions.all { ToolRegistry.isAllowedForSubAgent(it) })
+    }
+
+    @Test
     fun connectorRouterToolNamesAreAllDeclared() {
         val declared = ToolDefinitions.all.map { it.function.name }.toSet()
         val orphans = connectorOwnedToolNames() - declared
@@ -102,7 +109,7 @@ class ToolDispatchCompletenessTest {
         }.toSet()
 
     private companion object {
-        const val DISPATCH_SIGNATURE = "private suspend fun dispatch(name: String"
+        const val DISPATCH_SIGNATURE = "private suspend fun dispatch("
         const val DISPATCH_FALLBACK = "has no executor."
         const val TOOL_NAMES_DECLARATION = "override val toolNames"
         const val TOOL_NAMES_SCAN_WINDOW = 400

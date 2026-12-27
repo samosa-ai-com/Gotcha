@@ -28,6 +28,7 @@ import com.gotcha.R
 import com.gotcha.data.SettingsRepository
 import com.gotcha.service.CallState
 import com.gotcha.ui.theme.Skins
+import com.gotcha.ui.theme.animationsEnabled
 import com.gotcha.ui.theme.overlaySkin
 import kotlin.math.abs
 
@@ -68,6 +69,48 @@ class CallChatWindow(context: Context) {
     private var buttonsRow: LinearLayout? = null
 
     /** Transient error line shown above the buttons while an in-call error is fresh. */
+    /**
+     * Sticky voice-transcription failure card. Unlike [errorLabel] it has no
+     * hide timer: it stays until the user taps Retry or Cancel, because the
+     * recording it refers to is still on disk.
+     */
+    private var voiceCard: LinearLayout? = null
+    private var voiceCardText: TextView? = null
+    private var voiceRetryBtn: TextView? = null
+    private var voiceCancelBtn: TextView? = null
+    private var voiceUsePartialBtn: TextView? = null
+    private var voiceCardOffset: Int = 0
+
+    /** Sticky TTS failure card kept independent of [voiceCard] so a voice recording is never clobbered. */
+    private var ttsCard: LinearLayout? = null
+    private var ttsCardText: TextView? = null
+    private var ttsRetryBtn: TextView? = null
+    private var ttsDismissBtn: TextView? = null
+    private var ttsCardOffset: Int = 0
+    private var ttsFailure: TtsFailureContent? = null
+
+    private data class TtsFailureContent(
+        val message: String,
+        val canRetry: Boolean,
+        val onRetry: () -> Unit,
+        val onDismiss: () -> Unit
+    )
+
+    /**
+     * The failure the card must show. Kept across [hide]/[show] — the window is
+     * torn down between calls while the recording stays on disk — so a failure
+     * raised before the buttons appear still shows when they do.
+     */
+    private var voiceFailure: VoiceFailureContent? = null
+
+    private data class VoiceFailureContent(
+        val message: String,
+        val canRetry: Boolean,
+        val onRetry: () -> Unit,
+        val onCancel: () -> Unit,
+        val onUsePartial: (() -> Unit)? = null
+    )
+
     private var errorLabel: TextView? = null
     private var errorAnimator: ViewPropertyAnimator? = null
     private val errorLabelHideRunnable = Runnable {
@@ -98,6 +141,7 @@ class CallChatWindow(context: Context) {
     // Glass backgrounds + state-driven animations
     private var glassAction: GlassButtonDrawable? = null
     private var glassEnd: GlassButtonDrawable? = null
+    private var transcribingRingDrawable: TranscribingRingDrawable? = null
     private var breatheAnimator: ValueAnimator? = null
     private var swapAnimator: ValueAnimator? = null
     private var currentActionEmoji: String = ""
@@ -109,6 +153,9 @@ class CallChatWindow(context: Context) {
 
     /** When true, the mic action button is hidden (hands-free wake-word call). */
     private var handsFreeMode = false
+
+    /** True while voice audio is being finalized or transcribed (including Retry). */
+    private var isTranscribing = false
 
     // Drag state
     private var dragging = false
@@ -136,6 +183,8 @@ class CallChatWindow(context: Context) {
                 rootParams = params
                 rotationWatcher.start()
                 renderButtons()
+                applyVoiceFailure()
+                applyTtsFailure()
             } catch (_: Exception) {
                 rootView = null
                 rootParams = null
@@ -151,6 +200,8 @@ class CallChatWindow(context: Context) {
             errorAnimator = null
             rotationWatcher.stop()
             stopBreathe()
+            transcribingRingDrawable?.stop()
+            transcribingRingDrawable = null
             swapAnimator?.cancel()
             swapAnimator = null
             removeRingOverlay()
@@ -166,6 +217,17 @@ class CallChatWindow(context: Context) {
             statusPill = null
             buttonsRow = null
             errorLabel = null
+            voiceCard = null
+            voiceCardText = null
+            voiceRetryBtn = null
+            voiceCancelBtn = null
+            voiceUsePartialBtn = null
+            voiceCardOffset = 0
+            ttsCard = null
+            ttsCardText = null
+            ttsRetryBtn = null
+            ttsDismissBtn = null
+            ttsCardOffset = 0
         }
     }
 
@@ -194,6 +256,15 @@ class CallChatWindow(context: Context) {
     fun setHandsFree(enabled: Boolean) {
         mainHandler.post {
             handsFreeMode = enabled
+            renderButtons()
+        }
+    }
+
+    /** Show an active transcribing spinner on the call mic button and disable taps while busy. */
+    fun setTranscribing(transcribing: Boolean) {
+        mainHandler.post {
+            if (isTranscribing == transcribing) return@post
+            isTranscribing = transcribing
             renderButtons()
         }
     }
@@ -252,6 +323,234 @@ class CallChatWindow(context: Context) {
         }
     }
 
+    /**
+     * Shows the sticky transcription failure above the buttons. There is no
+     * timer: the card stays until [hideVoiceFailure], which the service calls
+     * only when the recording is retried successfully or explicitly cancelled.
+     */
+    fun showVoiceFailure(
+        message: String,
+        canRetry: Boolean,
+        onRetry: () -> Unit,
+        onCancel: () -> Unit,
+        onUsePartial: (() -> Unit)? = null
+    ) {
+        voiceFailure = VoiceFailureContent(message, canRetry, onRetry, onCancel, onUsePartial)
+        mainHandler.post { applyVoiceFailure() }
+    }
+
+    /** Removes the sticky card; only a successful retry or an explicit cancel does. */
+    fun hideVoiceFailure() {
+        voiceFailure = null
+        mainHandler.post {
+            val card = voiceCard ?: return@post
+            if (card.visibility != View.VISIBLE) return@post
+            card.visibility = View.GONE
+            val root = rootView
+            val params = rootParams
+            if (root != null && params != null && voiceCardOffset > 0) {
+                params.y += voiceCardOffset
+                voiceCardOffset = 0
+                runCatching { windowManager.updateViewLayout(root, params) }
+            }
+        }
+    }
+
+    private fun applyVoiceFailure() {
+        val root = rootView ?: return
+        val params = rootParams ?: return
+        val card = voiceCard ?: return
+        val content = voiceFailure ?: return
+        voiceCardText?.text = content.message
+        voiceRetryBtn?.apply {
+            setText(if (content.canRetry) R.string.voice_retry else R.string.voice_try_again)
+            setOnClickListener { content.onRetry() }
+        }
+        voiceUsePartialBtn?.apply {
+            val usePartial = content.onUsePartial
+            visibility = if (usePartial == null) View.GONE else View.VISIBLE
+            setOnClickListener { usePartial?.invoke() }
+        }
+        voiceCancelBtn?.setOnClickListener { content.onCancel() }
+        if (card.visibility == View.VISIBLE) return
+        card.visibility = View.VISIBLE
+        card.post {
+            val height = card.height
+            if (height > 0) {
+                // Grow the window upwards so the buttons stay where the user's
+                // thumb expects them.
+                voiceCardOffset = height
+                params.y = (params.y - height).coerceAtLeast(dp(4f))
+                runCatching { windowManager.updateViewLayout(root, params) }
+            }
+        }
+    }
+
+    /** Shows a sticky TTS failure card above the call buttons with optional Retry and Dismiss. */
+    fun showTtsFailure(
+        message: String,
+        canRetry: Boolean,
+        onRetry: () -> Unit,
+        onDismiss: () -> Unit
+    ) {
+        ttsFailure = TtsFailureContent(message, canRetry, onRetry, onDismiss)
+        mainHandler.post { applyTtsFailure() }
+    }
+
+    /** Hides the sticky TTS failure card. */
+    fun hideTtsFailure() {
+        ttsFailure = null
+        mainHandler.post {
+            val card = ttsCard ?: return@post
+            if (card.visibility != View.VISIBLE) return@post
+            card.visibility = View.GONE
+            val root = rootView
+            val params = rootParams
+            if (root != null && params != null && ttsCardOffset > 0) {
+                params.y += ttsCardOffset
+                ttsCardOffset = 0
+                runCatching { windowManager.updateViewLayout(root, params) }
+            }
+        }
+    }
+
+    private fun applyTtsFailure() {
+        val root = rootView ?: return
+        val params = rootParams ?: return
+        val card = ttsCard ?: return
+        val content = ttsFailure ?: return
+        ttsCardText?.text = content.message
+        ttsRetryBtn?.apply {
+            visibility = if (content.canRetry) View.VISIBLE else View.GONE
+            setOnClickListener { content.onRetry() }
+        }
+        ttsDismissBtn?.setOnClickListener { content.onDismiss() }
+        if (card.visibility == View.VISIBLE) return
+        card.visibility = View.VISIBLE
+        card.post {
+            val height = card.height
+            if (height > 0 && card.visibility == View.VISIBLE && ttsCardOffset == 0) {
+                ttsCardOffset = height
+                params.y = (params.y - height).coerceAtLeast(dp(4f))
+                runCatching { windowManager.updateViewLayout(root, params) }
+            }
+        }
+    }
+
+    private fun buildTtsCard(): LinearLayout {
+        val density = appContext.resources.displayMetrics.density
+        val title = TextView(appContext).apply {
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#FFB4AB"))
+            setText(R.string.tts_error_title)
+            setPadding(dp(10f), dp(6f), dp(10f), 0)
+        }
+        val text = TextView(appContext).apply {
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            maxWidth = dp(240f)
+            setPadding(dp(10f), dp(2f), dp(10f), dp(2f))
+        }
+        val dismiss = TextView(appContext).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#FFB4AB"))
+            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+            setText(R.string.tts_action_dismiss)
+        }
+        val retry = TextView(appContext).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+            setText(R.string.tts_action_retry)
+        }
+        val buttons = LinearLayout(appContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            addView(dismiss)
+            addView(retry)
+        }
+        ttsCardText = text
+        ttsRetryBtn = retry
+        ttsDismissBtn = dismiss
+        return LinearLayout(appContext).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(2f), dp(2f), dp(2f), dp(2f))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 14f * density
+                setColor(Color.parseColor("#F2181820"))
+                setStroke((1f * density).toInt(), Color.parseColor("#80E5544B"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, (6 * density).toInt()) }
+            addView(title)
+            addView(text)
+            addView(buttons)
+        }
+    }
+
+    private fun buildVoiceCard(): LinearLayout {
+        val density = appContext.resources.displayMetrics.density
+        val text = TextView(appContext).apply {
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            maxWidth = dp(240f)
+            setPadding(dp(10f), dp(6f), dp(10f), dp(2f))
+        }
+        val retry = TextView(appContext).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+        }
+        val usePartial = TextView(appContext).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#FFD180"))
+            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+            setText(R.string.voice_use_partial)
+            visibility = View.GONE
+        }
+        val cancel = TextView(appContext).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#FFB4AB"))
+            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+            setText(R.string.voice_cancel)
+        }
+        val buttons = LinearLayout(appContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            addView(usePartial)
+            addView(cancel)
+            addView(retry)
+        }
+        voiceCardText = text
+        voiceRetryBtn = retry
+        voiceCancelBtn = cancel
+        voiceUsePartialBtn = usePartial
+        return LinearLayout(appContext).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(2f), dp(2f), dp(2f), dp(2f))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 14f * density
+                setColor(Color.parseColor("#F2181820"))
+                setStroke((1f * density).toInt(), Color.parseColor("#80E5544B"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, (6 * density).toInt()) }
+            addView(text)
+            addView(buttons)
+        }
+    }
+
     // ---- Rendering ----
 
     /** (emoji, glass tint) for the action button in a given call state. */
@@ -264,32 +563,44 @@ class CallChatWindow(context: Context) {
 
     private fun updateStatusPillAndRing(s: CallState) {
         val pill = statusPill as? TextView ?: return
-        val (text, ringColor) = when (s) {
-            CallState.STARTING -> appContext.getString(R.string.call_status_connecting) to Color.parseColor("#00E5FF")
-            CallState.LISTENING -> appContext.getString(R.string.call_status_listening) to Color.parseColor("#00E5FF")
-            CallState.THINKING -> appContext.getString(R.string.call_status_processing) to Color.parseColor("#7C4DFF")
-            CallState.SPEAKING -> appContext.getString(R.string.call_status_replying) to Color.parseColor("#00E676")
-            CallState.WAITING_USER -> appContext.getString(R.string.call_status_awaiting_input) to Color.parseColor("#FFD600")
+        val activeTranscription = isTranscribing && s != CallState.IDLE && s != CallState.ENDING
+        val (text, ringColor) = when {
+            activeTranscription -> appContext.getString(R.string.chat_transcribing) to null
+            s == CallState.STARTING -> appContext.getString(R.string.call_status_connecting) to Color.parseColor("#00E5FF")
+            s == CallState.LISTENING -> appContext.getString(R.string.call_status_listening) to Color.parseColor("#00E5FF")
+            s == CallState.THINKING -> appContext.getString(R.string.call_status_processing) to Color.parseColor("#7C4DFF")
+            s == CallState.SPEAKING -> appContext.getString(R.string.call_status_replying) to Color.parseColor("#00E676")
+            s == CallState.WAITING_USER -> appContext.getString(R.string.call_status_awaiting_input) to Color.parseColor("#FFD600")
             else -> null to null
         }
         if (text != null) {
             pill.text = text
             if (pill.visibility != View.VISIBLE) {
-                pill.alpha = 0f
-                pill.visibility = View.VISIBLE
-                pill.animate().alpha(1f).setDuration(200L).start()
+                if (animationsEnabled(appContext)) {
+                    pill.alpha = 0f
+                    pill.visibility = View.VISIBLE
+                    pill.animate().alpha(1f).setDuration(200L).start()
+                } else {
+                    pill.alpha = 1f
+                    pill.visibility = View.VISIBLE
+                }
             }
         } else {
             if (pill.visibility == View.VISIBLE) {
-                pill.animate().alpha(0f).setDuration(160L).withEndAction {
+                if (animationsEnabled(appContext)) {
+                    pill.animate().alpha(0f).setDuration(160L).withEndAction {
+                        pill.visibility = View.INVISIBLE
+                    }.start()
+                } else {
+                    pill.alpha = 0f
                     pill.visibility = View.INVISIBLE
-                }.start()
+                }
             }
         }
         if (ringColor != null && actionBtn?.visibility == View.VISIBLE) {
             setActionRingColor(ringColor)
             mainHandler.post { followRootWithActionRing() }
-        } else if (currentRingColor != 0 && (s == CallState.READY || s == CallState.IDLE)) {
+        } else if (currentRingColor != 0 && (activeTranscription || s == CallState.READY || s == CallState.IDLE)) {
             setActionRingColor(null)
         }
     }
@@ -297,24 +608,31 @@ class CallChatWindow(context: Context) {
     @Suppress("SetTextI18n")
     private fun renderButtons() {
         val s = currentState
+        val activeTranscription = isTranscribing && s != CallState.IDLE && s != CallState.ENDING
         updateStatusPillAndRing(s)
-        val appearance = if (handsFreeMode && (s == CallState.READY || s == CallState.WAITING_USER)) {
-            null
-        } else {
-            actionAppearance(s)
+        val appearance = when {
+            activeTranscription -> "\uD83C\uDFA4" to readyTint()
+            handsFreeMode && (s == CallState.READY || s == CallState.WAITING_USER) -> null
+            else -> actionAppearance(s)
         }
         val btn = actionBtn as? TextView
         if (appearance == null) {
             // Fade + shrink out, then hide.
             swapAnimator?.cancel()
             stopBreathe()
+            transcribingRingDrawable?.active = false
             btn?.let { v ->
+                applyActionAccessibility(v, s, activeTranscription = false)
                 if (v.visibility == View.VISIBLE) {
-                    v.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f)
-                        .setDuration(160L)
-                        .setInterpolator(AccelerateDecelerateInterpolator())
-                        .withEndAction { v.visibility = View.GONE }
-                        .start()
+                    if (animationsEnabled(appContext)) {
+                        v.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f)
+                            .setDuration(160L)
+                            .setInterpolator(AccelerateDecelerateInterpolator())
+                            .withEndAction { v.visibility = View.GONE }
+                            .start()
+                    } else {
+                        v.visibility = View.GONE
+                    }
                 }
             }
         } else {
@@ -330,19 +648,58 @@ class CallChatWindow(context: Context) {
             } else if (emoji != currentActionEmoji) {
                 animateSwap(btn, emoji, tint)
             }
-            startBreathe(s)
+            btn?.let { applyActionAccessibility(it, s, activeTranscription) }
+            if (activeTranscription) {
+                stopBreathe()
+                transcribingRingDrawable?.apply {
+                    color = readyTint()
+                    active = true
+                }
+            } else {
+                transcribingRingDrawable?.active = false
+                startBreathe(s)
+            }
         }
         // Smoothly fade the end button's active/dim state instead of snapping.
         val target = if (s != CallState.IDLE && s != CallState.ENDING) 1f else 0.28f
         endWrapper?.let { w ->
-            w.animate().alpha(target).setDuration(220L)
-                .setInterpolator(AccelerateDecelerateInterpolator()).start()
+            if (animationsEnabled(appContext)) {
+                w.animate().alpha(target).setDuration(220L)
+                    .setInterpolator(AccelerateDecelerateInterpolator()).start()
+            } else {
+                w.alpha = target
+            }
+        }
+    }
+
+    private fun applyActionAccessibility(btn: TextView, state: CallState, activeTranscription: Boolean) {
+        if (activeTranscription) {
+            btn.isEnabled = false
+            btn.contentDescription = appContext.getString(R.string.chat_voice_input)
+            btn.stateDescription = appContext.getString(R.string.chat_transcribing)
+            btn.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        } else {
+            btn.isEnabled = true
+            btn.stateDescription = null
+            btn.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
+            btn.contentDescription = when (state) {
+                CallState.LISTENING -> appContext.getString(R.string.chat_stop_recording)
+                CallState.READY, CallState.WAITING_USER -> appContext.getString(R.string.chat_voice_input)
+                else -> null
+            }
         }
     }
 
     /** Pop-in entrance: overshoot scale + fade from a small transparent state. */
     private fun animateEntrance(btn: TextView?) {
         val v = btn ?: return
+        if (!animationsEnabled(appContext)) {
+            entranceAnimating = false
+            v.alpha = 1f
+            v.scaleX = 1f
+            v.scaleY = 1f
+            return
+        }
         entranceAnimating = true
         v.alpha = 0f
         v.scaleX = 0.4f
@@ -365,6 +722,14 @@ class CallChatWindow(context: Context) {
         val fromTint = currentActionTint
         currentActionEmoji = emoji
         currentActionTint = tint
+        if (!animationsEnabled(appContext)) {
+            v.text = emoji
+            v.scaleX = 1f
+            v.scaleY = 1f
+            v.rotation = 0f
+            glassAction?.tintColor = tint
+            return
+        }
         var switched = false
         swapAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 380L
@@ -407,6 +772,10 @@ class CallChatWindow(context: Context) {
      * the agent is actively listening / thinking / speaking.
      */
     private fun startBreathe(s: CallState) {
+        if (!animationsEnabled(appContext)) {
+            stopBreathe()
+            return
+        }
         val active = s == CallState.LISTENING || s == CallState.THINKING || s == CallState.SPEAKING
         val period = if (active) 1100L else 2600L
         val peak = if (active) 1f else 0.5f
@@ -490,10 +859,17 @@ class CallChatWindow(context: Context) {
         }
         statusPill = pill
 
+        val card = buildVoiceCard()
+        voiceCard = card
+        val speechCard = buildTtsCard()
+        ttsCard = speechCard
+
         val container = LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setOnTouchListener(containerTouchListener())
+            addView(speechCard)
+            addView(card)
             addView(pill)
             (pill.layoutParams as? LinearLayout.LayoutParams)?.setMargins(0, 0, 0, (6 * density).toInt())
             addView(row)
@@ -559,10 +935,18 @@ class CallChatWindow(context: Context) {
             shape = GradientDrawable.OVAL
             setColor(Color.TRANSPARENT)
         }
-        val background = android.graphics.drawable.LayerDrawable(
+        val layers = if (isEnd) {
             arrayOf<android.graphics.drawable.Drawable>(glass, toolTint)
-        ).apply {
+        } else {
+            val transcribingRing = TranscribingRingDrawable(
+                color = readyTint(),
+                animationsEnabled = { animationsEnabled(appContext) }
+            ).also { transcribingRingDrawable = it }
+            arrayOf<android.graphics.drawable.Drawable>(glass, toolTint, transcribingRing)
+        }
+        val background = android.graphics.drawable.LayerDrawable(layers).apply {
             setLayerInset(1, inset, inset, inset, inset)
+            if (!isEnd) setLayerInset(2, inset, inset, inset, inset)
         }
 
         return TextView(appContext).apply {
@@ -888,6 +1272,7 @@ class CallChatWindow(context: Context) {
 
     /** Fire the action bound to the mic button for the current call state. */
     private fun performMicAction() {
+        if (isTranscribing) return
         when (currentState) {
             CallState.READY, CallState.WAITING_USER -> if (!handsFreeMode) onStartMic()
             CallState.LISTENING -> onStopMic()

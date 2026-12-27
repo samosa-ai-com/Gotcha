@@ -409,7 +409,7 @@
     <string name="about_app_version_updates">应用版本和更新</string>
     <string name="about_checking_for_updates">正在检查更新...</string>
     <string name="about_allow_gotcha_to_install_updates">请允许 Gotcha 安装来自此来源的更新，然后返回这里。</string>
-    <string name="legal_by_using_gotcha_you_accept">使用 Gotcha 即表示你接受这些文件。</string>
+    <string name="legal_by_using_gotcha_you_accept">使用 Gotcha 即表示你接受这些文件。只有登录 Samosa AI 时，Samosa AIR 条款才适用。</string>
     <string name="permissions_cancel">取消</string>
     <string name="permissions_health_connect_permission_needed">需要 Health Connect 权限</string>
     <string name="permissions_open_health_connect">打开 Health Connect</string>
@@ -751,6 +751,17 @@
     <string name="confirmation_title">Gotcha：确认操作</string>
     <string name="action_allow">允许</string>
     <string name="action_deny">拒绝</string>
+    <string name="confirmation_more_below">向下滚动阅读其余内容</string>
+    <string name="email_confirm_heading">发送电子邮件</string>
+    <string name="email_confirm_to">收件人：%1$s</string>
+    <string name="email_confirm_cc">抄送：%1$s</string>
+    <string name="email_confirm_bcc">密送（其他收件人看不到）：%1$s</string>
+    <string name="email_confirm_subject">主题：%1$s</string>
+    <string name="call_confirm_heading">拨打电话</string>
+    <string name="call_confirm_number">号码：%1$s</string>
+    <string name="sms_confirm_heading">发送短信</string>
+    <string name="sms_confirm_to">收件人：%1$s</string>
+    <string name="sms_confirm_time">发送时间：%1$s</string>
     <string name="question_dialog_title">Gotcha 有个问题</string>
     <string name="call_status_connecting">✨ 正在连接…</string>
     <string name="call_status_listening">🎙️ 正在聆听…</string>

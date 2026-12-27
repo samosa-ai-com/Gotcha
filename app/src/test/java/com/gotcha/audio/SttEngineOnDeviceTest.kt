@@ -24,7 +24,8 @@ class SttEngineOnDeviceTest {
         stt.configureAndroid(service = "", onDeviceOnly = true)
 
         assertFalse(stt.startAndroidListening(Language.RUSSIAN))
-        assertTrue(stt.androidFailure.orEmpty(), stt.androidFailure.orEmpty().contains("On-device only"))
+        val message = stt.androidFailure?.message.orEmpty()
+        assertTrue(message, message.contains("On-device only"))
     }
 
     @Test
