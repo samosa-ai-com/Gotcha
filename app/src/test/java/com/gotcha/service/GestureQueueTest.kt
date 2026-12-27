@@ -30,20 +30,31 @@ class GestureQueueTest {
     @Test fun `cancelling caller does not release an accepted platform gesture`() = runTest {
         val queue = GestureQueue()
         lateinit var first: (Boolean) -> Unit
-        val cancelled = async { queue.await(1000) { first = it; true } }
+        val cancelled = async {
+            queue.await(1000) {
+                first = it
+                true
+            }
+        }
         runCurrent()
         cancelled.cancelAndJoin()
         var dispatched = false
-        val next = async { queue.await(50) { dispatched = true; it(true); true } }
+        val next = async {
+            queue.await(50) {
+                dispatched = true
+                it(true)
+                true
+            }
+        }
         runCurrent()
         assertFalse(dispatched)
         first(true)
         assertTrue(next.await())
     }
+
     @Test fun `no callback times out and does not dispatch over an unknown gesture`() = runTest {
         val queue = GestureQueue()
         assertFalse(queue.await(50) { true })
         assertFalse(queue.await(50) { error("Dispatched over an unknown gesture") })
     }
-
 }

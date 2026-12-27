@@ -162,14 +162,16 @@ class AgentLoopSpecialAccessTest {
         external.parentFile?.mkdirs()
         external.writeText("test fixture")
         val sibling = File(workDir, "must-not-run.txt")
-        server.enqueue(MockResponse().setBody(
-            """{"choices":[{"message":{"role":"assistant","tool_calls":[
+        server.enqueue(
+            MockResponse().setBody(
+                """{"choices":[{"message":{"role":"assistant","tool_calls":[
                 {"id":"read","type":"function","function":{"name":"read_file","arguments":
                   ${("""{"path":"${external.absolutePath}"}""").toJsonStringLiteral()}}},
                 {"id":"write","type":"function","function":{"name":"write_file","arguments":
                   ${("""{"path":"${sibling.absolutePath}","content":"x"}""").toJsonStringLiteral()}}}
             ]}}]}"""
-        ))
+            )
+        )
 
         engine.run(AgentMode.OPERATOR)
 

@@ -220,7 +220,10 @@ class PodcastAudioTest {
         for (size in hostileSizes) {
             val badLeading = buildWavWithChunk("JUNK", size, ByteArray(16))
             assertNull("leading JUNK size=${Integer.toHexString(size)}", PodcastAudio.wavInfo(badLeading))
-            assertNull("appendSilence JUNK size=${Integer.toHexString(size)}", PodcastAudio.appendSilence(badLeading, 100))
+            assertNull(
+                "appendSilence JUNK size=${Integer.toHexString(size)}",
+                PodcastAudio.appendSilence(badLeading, 100)
+            )
 
             if (size != 0xFFFFFFFF.toInt()) {
                 val badData = buildWav(
@@ -231,7 +234,10 @@ class PodcastAudioTest {
                     declaredDataSize = size
                 )
                 assertNull("data size=${Integer.toHexString(size)}", PodcastAudio.wavInfo(badData))
-                assertNull("appendSilence data size=${Integer.toHexString(size)}", PodcastAudio.appendSilence(badData, 100))
+                assertNull(
+                    "appendSilence data size=${Integer.toHexString(size)}",
+                    PodcastAudio.appendSilence(badData, 100)
+                )
             }
         }
         // Streamed WAV declaring 0xFFFFFFFF on the data chunk remains supported.

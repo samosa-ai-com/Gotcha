@@ -480,7 +480,11 @@ class PodcastToolTest {
     @Test
     fun `an HTML HTTP 500 response is classified safely without leaking HTML`() {
         val backend = FakeBackend(
-            answer = { Result.failure(com.gotcha.audio.AudioHttpException(500, "<html><body>stack trace</body></html>")) }
+            answer = {
+                Result.failure(
+                    com.gotcha.audio.AudioHttpException(500, "<html><body>stack trace</body></html>")
+                )
+            }
         )
         val result = synthesize(tool(backend = backend))
         assertFalse(result.success)

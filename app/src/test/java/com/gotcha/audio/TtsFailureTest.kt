@@ -44,7 +44,10 @@ class TtsFailureTest {
         assertEquals(TtsFailureType.PLAYBACK, TtsFailures.fromTtsCode(TextToSpeech.ERROR_SYNTHESIS, strings).type)
         assertEquals(TtsFailureType.ENGINE_INIT, TtsFailures.fromTtsCode(TextToSpeech.ERROR_SERVICE, strings).type)
         assertEquals(TtsFailureType.CONFIG, TtsFailures.fromTtsCode(TextToSpeech.ERROR_INVALID_REQUEST, strings).type)
-        assertEquals(TtsFailureType.VOICE_MISSING, TtsFailures.fromTtsCode(TextToSpeech.ERROR_NOT_INSTALLED_YET, strings).type)
+        assertEquals(
+            TtsFailureType.VOICE_MISSING,
+            TtsFailures.fromTtsCode(TextToSpeech.ERROR_NOT_INSTALLED_YET, strings).type
+        )
         assertEquals(TtsFailureType.UNKNOWN, TtsFailures.fromTtsCode(-42, strings).type)
     }
 
@@ -63,7 +66,12 @@ class TtsFailureTest {
         assertEquals(TtsFailureType.AUTH, outOfCredits.type)
         assertTrue(outOfCredits.message.contains("402"))
 
-        val html403 = TtsFailures.fromHttpCode(403, "<html><body>Forbidden secret</body></html>", strings, AudioProvider.API)
+        val html403 = TtsFailures.fromHttpCode(
+            403,
+            "<html><body>Forbidden secret</body></html>",
+            strings,
+            AudioProvider.API
+        )
         assertEquals(TtsFailureType.AUTH, html403.type)
         assertFalse("raw HTML must never leak into user message", html403.message.contains("<html>"))
 
@@ -82,8 +90,14 @@ class TtsFailureTest {
         assertEquals(TtsFailureType.TIMEOUT, TtsFailures.fromThrowable(SocketTimeoutException("read"), strings).type)
         assertEquals(TtsFailureType.NETWORK, TtsFailures.fromThrowable(UnknownHostException("no host"), strings).type)
         assertEquals(TtsFailureType.NETWORK, TtsFailures.fromThrowable(ConnectException("refused"), strings).type)
-        assertEquals(TtsFailureType.INVALID_AUDIO, TtsFailures.fromThrowable(AudioEmptyException("empty"), strings).type)
-        assertEquals(TtsFailureType.SERVER, TtsFailures.fromThrowable(AudioInvalidResponseException("bad json"), strings).type)
+        assertEquals(
+            TtsFailureType.INVALID_AUDIO,
+            TtsFailures.fromThrowable(AudioEmptyException("empty"), strings).type
+        )
+        assertEquals(
+            TtsFailureType.SERVER,
+            TtsFailures.fromThrowable(AudioInvalidResponseException("bad json"), strings).type
+        )
         assertEquals(TtsFailureType.PERMISSION, TtsFailures.fromThrowable(SecurityException("denied"), strings).type)
 
         val wrappedHttp = TtsFailures.fromThrowable(IOException("HTTP 401: bad key"), strings, AudioProvider.API)

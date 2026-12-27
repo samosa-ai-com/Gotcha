@@ -173,7 +173,10 @@ class GotchaAccessibilityService : AccessibilityService() {
                     object : AccessibilityService.TakeScreenshotCallback {
                         override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
                             val bitmap = try {
-                                val hardware = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                                val hardware = Bitmap.wrapHardwareBuffer(
+                                    screenshot.hardwareBuffer,
+                                    screenshot.colorSpace
+                                )
                                 try {
                                     hardware?.copy(Bitmap.Config.ARGB_8888, mutable)
                                 } finally {
@@ -580,8 +583,11 @@ class GotchaAccessibilityService : AccessibilityService() {
                 val bounds = android.graphics.Rect()
                 node.getBoundsInScreen(bounds)
                 if (bounds == target) {
-                    if (match == null) match = AccessibilityNodeInfo.obtain(node)
-                    else ambiguous = true
+                    if (match == null) {
+                        match = AccessibilityNodeInfo.obtain(node)
+                    } else {
+                        ambiguous = true
+                    }
                 }
             }
             for (index in 0 until node.childCount) {
@@ -629,11 +635,21 @@ class GotchaAccessibilityService : AccessibilityService() {
         gesture(x, y, x, y, 1000, stillValid)
 
     internal suspend fun swipe(
-        x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 300, stillValid: () -> Boolean = { true }
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        durationMs: Long = 300,
+        stillValid: () -> Boolean = { true }
     ): GestureOutcome = gesture(x1, y1, x2, y2, durationMs, stillValid)
 
     private suspend fun gesture(
-        x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long, stillValid: () -> Boolean
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        durationMs: Long,
+        stillValid: () -> Boolean
     ): GestureOutcome {
         val path = Path().apply {
             moveTo(x1, y1)
@@ -644,10 +660,14 @@ class GotchaAccessibilityService : AccessibilityService() {
         var dispatched = false
         val completed = gestureQueue.await(durationMs) { finish ->
             if (instance !== this || !stillValid()) return@await false
-            dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)
-                override fun onCancelled(gestureDescription: GestureDescription?) = finish(false)
-            }, null)
+            dispatched = dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)
+                    override fun onCancelled(gestureDescription: GestureDescription?) = finish(false)
+                },
+                null
+            )
             dispatched
         }
         return when {

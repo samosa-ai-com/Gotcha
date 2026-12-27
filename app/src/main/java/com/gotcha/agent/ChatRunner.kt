@@ -8,14 +8,12 @@ import com.gotcha.R
 import com.gotcha.audio.AudioModel
 import com.gotcha.audio.AudioProvider
 import com.gotcha.audio.CompletionFeedback
-import com.gotcha.audio.TtsApiOverride
 import com.gotcha.audio.TtsEngine
 import com.gotcha.audio.TtsFailure
 import com.gotcha.audio.TtsFailureType
 import com.gotcha.audio.TtsFailureUi
 import com.gotcha.audio.TtsFailures
 import com.gotcha.audio.TtsResult
-import com.gotcha.audio.VoiceTestResult
 import com.gotcha.data.ChatHistoryRepository
 import com.gotcha.data.ChatSession
 import com.gotcha.data.LlmProvider
@@ -712,7 +710,9 @@ class ChatRunner(private val app: Application) : AgentEvents {
             stopped = true
             val warning = if (engine.navigationStartedThisRun) {
                 " " + app.getString(R.string.runner_interrupted_effects)
-            } else ""
+            } else {
+                ""
+            }
             appendTranscript(MessageKind.ERROR, app.getString(R.string.runner_interrupted_by_user) + warning)
             // The interrupt may have orphaned an assistant with tool_calls but no
             // matching tool results. Repair it in NonCancellable before the next
@@ -987,8 +987,6 @@ class ChatRunner(private val app: Application) : AgentEvents {
                         }
                     }
                 }
-            } catch (e: CancellationException) {
-                throw e
             } finally {
                 if (gen == speakGeneration) {
                     setState { it.copy(isSpeaking = false) }

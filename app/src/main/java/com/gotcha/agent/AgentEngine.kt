@@ -327,7 +327,9 @@ class AgentEngine(
     private fun returnToGotcha() {
         try {
             val intent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName) ?: return
-            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            intent.addFlags(
+                android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
             appContext.startActivity(intent)
         } catch (_: Exception) {
             // Android may restrict background starts.
@@ -2218,7 +2220,11 @@ class AgentEngine(
         observe: (Long) -> ScreenPerception.Observation? = { ScreenPerception.observe(it) },
         capture: suspend (ScreenPerception.Observation?, (Int) -> Unit) -> ScreenPerception.CompressedScreenshot? =
             { observation, onFailure ->
-                ScreenPerception.compressScreenshot(drawGrid = true, observation = observation, onCaptureFailure = onFailure)
+                ScreenPerception.compressScreenshot(
+                    drawGrid = true,
+                    observation = observation,
+                    onCaptureFailure = onFailure
+                )
             }
     ) {
         GotchaLog.d("ScreenCapture") { "Capturing a screen observation for read_screen" }
@@ -2229,7 +2235,9 @@ class AgentEngine(
         try {
             events.onScreenCaptureChrome(true)
             delay(SCREEN_CAPTURE_SETTLE_MS)
-            for (attempt in 1..2) {
+            var attempts = 0
+            while (attempts < 2) {
+                attempts++
                 val before = observe(++screenGeneration)
                 val frame = capture(before) { error ->
                     secureWindow = error == android.accessibilityservice.AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
@@ -2253,11 +2261,19 @@ class AgentEngine(
         val frame = screenshot
         val text = observed?.let { ScreenPerception.buildObservationText(frame, it) }
         if (frame != null) {
-            history += visionUserMessage(text ?: "[Screen State] Screenshot only. Indexed targets are unavailable.", frame.base64, frame.format)
+            history += visionUserMessage(
+                text ?: "[Screen State] Screenshot only. Indexed targets are unavailable.",
+                frame.base64,
+                frame.format
+            )
             events.onUi(MessageKind.ASSISTANT, "[Screenshot captured for visual context]")
         } else {
             if (text != null) history += ChatMessage("user", JsonPrimitive(text))
-            if (ScreenPerception.mediaProjectionResultData == null) events.onPermissionRequest("special:screenshot_consent")
+            if (ScreenPerception.mediaProjectionResultData == null) {
+                events.onPermissionRequest(
+                    "special:screenshot_consent"
+                )
+            }
         }
     }
 
@@ -2308,6 +2324,7 @@ class AgentEngine(
             "tap", "tap_index", "long_press", "long_press_index", "swipe", "input_text",
             "press_key", "global_action", "open_app", "open_setting", "navigate_app", "task"
         )
+
         /** Tools that run many steps of their own; see [resolveMissingPermission]. */
         private val REPLAYING_TOOLS = setOf("task", "navigate_app")
 

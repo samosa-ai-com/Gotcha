@@ -379,7 +379,11 @@ object ToolRegistry {
                     putJsonObject("properties") {
                         putJsonObject("status") {
                             put("type", "string")
-                            putJsonArray("enum") { add("success"); add("blocked"); add("no_match") }
+                            putJsonArray("enum") {
+                                add("success")
+                                add("blocked")
+                                add("no_match")
+                            }
                         }
                         putJsonObject("answer") {
                             put("type", "string")
@@ -394,7 +398,11 @@ object ToolRegistry {
                             put("description", "Labeled element confirming success. Required for success.")
                         }
                     }
-                    putJsonArray("required") { add("status"); add("answer"); add("observation_id") }
+                    putJsonArray("required") {
+                        add("status")
+                        add("answer")
+                        add("observation_id")
+                    }
                 }
             )
         ),

@@ -49,7 +49,6 @@ import com.gotcha.Channel
 import com.gotcha.R
 import com.gotcha.audio.AndroidSpeechQuery
 import com.gotcha.audio.AndroidSpeechStatus
-import com.gotcha.audio.AudioModel
 import com.gotcha.audio.AudioModelDiscoveryResult
 import com.gotcha.audio.VoiceTestResult
 import com.gotcha.data.FeedbackChannel

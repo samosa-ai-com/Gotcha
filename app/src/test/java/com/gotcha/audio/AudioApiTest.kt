@@ -357,7 +357,9 @@ class AudioApiTest {
             assert(result.isFailure)
             val err = result.exceptionOrNull()
             assert(err is java.io.InterruptedIOException) { "expected InterruptedIOException, got $err" }
-            assert(err !is kotlin.coroutines.cancellation.CancellationException) { "timeout must not map to cancellation" }
+            assert(
+                err !is kotlin.coroutines.cancellation.CancellationException
+            ) { "timeout must not map to cancellation" }
         }
 
     @Test
@@ -487,7 +489,9 @@ class AudioApiTest {
                         .setBody("""{"text":"timeout"}""")
                 )
                 val timeoutErr = shortDeadlineApi.transcribeCancellable(audioFile, "whisper-1").exceptionOrNull()
-                assert(timeoutErr is java.io.InterruptedIOException) { "expected InterruptedIOException, got $timeoutErr" }
+                assert(
+                    timeoutErr is java.io.InterruptedIOException
+                ) { "expected InterruptedIOException, got $timeoutErr" }
                 assert(timeoutErr !is kotlin.coroutines.cancellation.CancellationException)
             } finally {
                 audioFile.delete()

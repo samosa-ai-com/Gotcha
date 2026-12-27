@@ -128,7 +128,10 @@ class TtsFailureException(val failure: TtsFailure) : IOException(failure.message
 object TtsFailures {
 
     private val HTTP_CODE = Regex("""HTTP\s+(\d{3})""")
-    private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val jsonParser = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
     private const val MAX_DETAIL_CHARS = 240
 
     fun messageFor(
@@ -291,7 +294,12 @@ object TtsFailures {
             return fromHttpCode(code, raw.substringAfter(":", "").trim().ifBlank { null }, strings, provider)
         }
         if (error is IOException) {
-            return of(TtsFailureType.NETWORK, strings, detail = raw.ifBlank { error.javaClass.simpleName }, provider = provider)
+            return of(
+                TtsFailureType.NETWORK,
+                strings,
+                detail = raw.ifBlank { error.javaClass.simpleName },
+                provider = provider
+            )
         }
         val safeDetail = raw.takeIf { it.isNotBlank() && !looksLikeHtml(it) }?.take(160)
         return TtsFailure(

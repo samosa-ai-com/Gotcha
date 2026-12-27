@@ -134,8 +134,10 @@ class AccessibilityTool(private val context: Context) {
                 listOf(s.first.toFloat(), s.second.toFloat(), e.first.toFloat(), e.second.toFloat())
             } else {
                 listOf(
-                    x1.coerceIn(0, w - 1).toFloat(), y1.coerceIn(0, h - 1).toFloat(),
-                    x2.coerceIn(0, w - 1).toFloat(), y2.coerceIn(0, h - 1).toFloat()
+                    x1.coerceIn(0, w - 1).toFloat(),
+                    y1.coerceIn(0, h - 1).toFloat(),
+                    x2.coerceIn(0, w - 1).toFloat(),
+                    y2.coerceIn(0, h - 1).toFloat()
                 )
             }
             return service.swipe(sx, sy, ex, ey) { stillValid(observation) }
@@ -251,7 +253,9 @@ class AccessibilityTool(private val context: Context) {
         val cx = bounds.exactCenterX()
         val cy = bounds.exactCenterY()
         return service.longPressAt(cx, cy) { stillValid(observation) }
-            .toToolResult("Long-pressed element $index: \"${element.text.take(50)}\" at (${cx.toInt()}, ${cy.toInt()}).")
+            .toToolResult(
+                "Long-pressed element $index: \"${element.text.take(50)}\" at (${cx.toInt()}, ${cy.toInt()})."
+            )
     }
 
     fun pressKey(key: String): ToolResult {
@@ -277,7 +281,9 @@ class AccessibilityTool(private val context: Context) {
                 } finally { try { root?.recycle() } catch (_: Exception) { } }
                 if (result) return ToolResult.ok("Pressed Enter.")
             } catch (_: Exception) { }
-            return ToolResult.error("The focused field did not accept Enter. Re-observe and use a visible submit control.")
+            return ToolResult.error(
+                "The focused field did not accept Enter. Re-observe and use a visible submit control."
+            )
         }
         return ToolResult.error(
             "Unknown key '$key'. Valid: ${(globalKeys + "enter").joinToString(", ")}."

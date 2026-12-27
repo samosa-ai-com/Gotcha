@@ -42,7 +42,8 @@ internal object SpecialAccessCheck {
                 Process.myUid(),
                 context.packageName
             ) == AppOpsManager.MODE_ALLOWED
-            ToolResult.ACCESSIBILITY_ACCESS -> DeviceCapabilities.accessibilityState(context) == com.gotcha.tools.AccessibilityState.AVAILABLE
+            ToolResult.ACCESSIBILITY_ACCESS ->
+                DeviceCapabilities.accessibilityState(context) == com.gotcha.tools.AccessibilityState.AVAILABLE
             ToolResult.NOTIFICATION_LISTENER_ACCESS -> DeviceCapabilities.notificationListenerEnabled(context)
             ToolResult.DEVICE_ADMIN -> DeviceCapabilities.deviceAdminActive(context)
             // prepare() returns no consent Intent once the user has agreed.

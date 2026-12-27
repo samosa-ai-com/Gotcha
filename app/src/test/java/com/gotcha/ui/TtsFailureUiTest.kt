@@ -120,7 +120,12 @@ class TtsFailureUiTest {
         var retried = false
         var dismissed = false
         window.showVoiceFailure("Saved recording failed", true, {}, {})
-        window.showTtsFailure("Server error", canRetry = true, onRetry = { retried = true }, onDismiss = { dismissed = true })
+        window.showTtsFailure(
+            "Server error",
+            canRetry = true,
+            onRetry = { retried = true },
+            onDismiss = { dismissed = true }
+        )
         idle()
 
         val texts = views(root).filterIsInstance<TextView>()

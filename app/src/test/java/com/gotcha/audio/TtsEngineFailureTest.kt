@@ -309,7 +309,9 @@ class TtsEngineFailureTest {
 
         // Stop during HTTP synthesis cancels cleanly without starting playback.
         val slowPlayCount = calls.get()
-        mock.enqueue(MockResponse().setResponseCode(200).setBodyDelay(5, TimeUnit.SECONDS).setBody(okio.Buffer().write(wav)))
+        mock.enqueue(
+            MockResponse().setResponseCode(200).setBodyDelay(5, TimeUnit.SECONDS).setBody(okio.Buffer().write(wav))
+        )
         val stopped = async { ttsEngine.speakResult("Third", AudioProvider.API, apiModel = "kokoro") }
         delay(80)
         ttsEngine.stop()
@@ -380,7 +382,7 @@ class TtsEngineFailureTest {
 
         override fun release() {
             releaseCalls++
-            if (releaseThrows) throw IllegalStateException("release boom")
+            if (releaseThrows) error("release boom")
         }
     }
 
@@ -412,7 +414,7 @@ class TtsEngineFailureTest {
     }
 
     @Test
-    fun `AndroidTtsAudioPlayer rejects uninitialized track, post-write unready state, short write, negative write, marker timeout, and release failure`() =
+    fun `AndroidTtsAudioPlayer rejects unready track, short or negative write, marker timeout, and release failure`() =
         runBlocking {
             val audio = testPcmAudio(4800)
             val strings = app.stringLookup()
@@ -535,7 +537,9 @@ class TtsEngineFailureTest {
         ttsEngine.configureApi(mock.url("/v1").toString(), "key", AudioProvider.API)
 
         val wav = TtsFailureTest.buildWav(ByteArray(4800))
-        mock.enqueue(MockResponse().setResponseCode(200).setBodyDelay(3, TimeUnit.SECONDS).setBody(okio.Buffer().write(wav)))
+        mock.enqueue(
+            MockResponse().setResponseCode(200).setBodyDelay(3, TimeUnit.SECONDS).setBody(okio.Buffer().write(wav))
+        )
         val timeoutResult = ttsEngine.speakResult("Slow speech", AudioProvider.API, apiModel = "kokoro")
         assertEquals(TtsFailureType.TIMEOUT, timeoutResult.failureOrNull?.type)
         assertFalse(ttsEngine.isSpeaking.value)
@@ -543,7 +547,9 @@ class TtsEngineFailureTest {
         // Explicit stop during slow speech still returns quiet Cancelled.
         ttsEngine.speechCallTimeoutSeconds = 10L
         ttsEngine.configureApi(mock.url("/v1").toString(), "key", AudioProvider.API)
-        mock.enqueue(MockResponse().setResponseCode(200).setBodyDelay(5, TimeUnit.SECONDS).setBody(okio.Buffer().write(wav)))
+        mock.enqueue(
+            MockResponse().setResponseCode(200).setBodyDelay(5, TimeUnit.SECONDS).setBody(okio.Buffer().write(wav))
+        )
         val cancelledDeferred = async { ttsEngine.speakResult("Cancel me", AudioProvider.API, apiModel = "kokoro") }
         delay(80)
         ttsEngine.stop()
@@ -571,13 +577,17 @@ class TtsEngineFailureTest {
         ttsEngine.utteranceStartTimeoutMs = 120L
 
         val first = async { ttsEngine.speakResult("First utterance", AudioProvider.ANDROID) }
-        assertTrue(awaitCondition { shadowTts.lastSpokenText == "First utterance" && ttsEngine.lastUtteranceId != null })
+        assertTrue(
+            awaitCondition { shadowTts.lastSpokenText == "First utterance" && ttsEngine.lastUtteranceId != null }
+        )
         val firstId = captureLastUtteranceId()
 
         // Launch a second utterance while the first is still pending.
         val second = async { ttsEngine.speakResult("Second utterance", AudioProvider.ANDROID) }
         assertEquals(TtsResult.Cancelled, first.await())
-        assertTrue(awaitCondition { shadowTts.lastSpokenText == "Second utterance" && ttsEngine.lastUtteranceId != firstId })
+        assertTrue(
+            awaitCondition { shadowTts.lastSpokenText == "Second utterance" && ttsEngine.lastUtteranceId != firstId }
+        )
         val secondId = captureLastUtteranceId()
 
         // Give the first request's former timeout window a chance to expire — must not harm second.
@@ -651,7 +661,10 @@ class TtsEngineFailureTest {
                 val job = async(Dispatchers.Default) {
                     ttsEngine.speakResult("Burst $idx", AudioProvider.ANDROID)
                 }
-                assertTrue("speakResult did not reach mark hook on iteration $idx", reachedMark.await(1, TimeUnit.SECONDS))
+                assertTrue(
+                    "speakResult did not reach mark hook on iteration $idx",
+                    reachedMark.await(1, TimeUnit.SECONDS)
+                )
                 val stopper = async(Dispatchers.Default) { ttsEngine.stop() }
                 if (idx % 2 == 0) {
                     // Stop runs deterministically before requestLock sets _isSpeaking = true.

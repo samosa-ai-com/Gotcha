@@ -21,8 +21,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
-import org.junit.Test
 import org.junit.Rule
+import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -33,6 +33,7 @@ import org.robolectric.annotation.Config
 class NavigationExecutionTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
     private lateinit var server: MockWebServer
+
     @get:Rule val temporary = TemporaryFolder()
 
     @Before fun setUp() {
@@ -57,7 +58,10 @@ class NavigationExecutionTest {
     }
 
     @Test fun `disabled and unbound services stop before the model request`() = runTest {
-        val stateNames = listOf(AccessibilityState.OFF to "disabled", AccessibilityState.ENABLED_BUT_NOT_BOUND to "not connected")
+        val stateNames = listOf(
+            AccessibilityState.OFF to "disabled",
+            AccessibilityState.ENABLED_BUT_NOT_BOUND to "not connected"
+        )
         for ((state, text) in stateNames) {
             val output = session(state = { state }).run()
             assertEquals(NavigationOutcome.BLOCKED, output.outcome)
@@ -107,7 +111,10 @@ class NavigationExecutionTest {
 
     @Test fun `safe rejection does not warn about a possible side effect`() = runTest {
         enqueueCalls("tap_index" to """{"index":1}""")
-        val output = session(steps = 1, execute = { _, _, _ -> ToolResult.error("Gesture rejected before dispatch") }).run()
+        val output = session(
+            steps = 1,
+            execute = { _, _, _ -> ToolResult.error("Gesture rejected before dispatch") }
+        ).run()
         assertEquals(NavigationOutcome.FAILED, output.outcome)
         assertFalse(output.finalAnswer.contains("may already have taken effect"))
     }
@@ -136,8 +143,11 @@ class NavigationExecutionTest {
         enqueueCalls(complete(3))
         enqueueCalls(complete(4))
         val output = session(read = { id ->
-            if (id == 3L && ++reads == 3) navigatorObservation(id, windowId = 2)
-            else navigatorObservation(id)
+            if (id == 3L && ++reads == 3) {
+                navigatorObservation(id, windowId = 2)
+            } else {
+                navigatorObservation(id)
+            }
         }).run()
         assertTrue(output.finalAnswer, output.success)
         assertEquals(4, server.requestCount)
@@ -254,7 +264,9 @@ class NavigationExecutionTest {
                     applied++
                     label = "Wi-Fi"
                     ToolResult.ok("Opened panel")
-                } else ToolResult.permissionNeeded(ToolResult.WRITE_SETTINGS, "Grant required")
+                } else {
+                    ToolResult.permissionNeeded(ToolResult.WRITE_SETTINGS, "Grant required")
+                }
             }
         ).run()
         assertTrue(output.finalAnswer, output.success)
@@ -302,7 +314,9 @@ class NavigationExecutionTest {
     }
 
     @Test fun `executor refuses general sub-agent actions in navigator mode`() = runTest {
-        val result = ToolExecutor(context).execute("send_sms", JsonObject(emptyMap()), isSubAgent = true, navigator = true)
+        val result = ToolExecutor(
+            context
+        ).execute("send_sms", JsonObject(emptyMap()), isSubAgent = true, navigator = true)
         assertFalse(result.success)
         assertTrue(result.message.contains("not a navigator action"))
     }
@@ -310,7 +324,14 @@ class NavigationExecutionTest {
     @Test fun `model error and secured capture stop explicitly`() = runTest {
         server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"invalid model"}}"""))
         assertTrue(session().run().finalAnswer.contains("model request failed"))
-        val secured = session(capture = { _, failure -> failure(android.accessibilityservice.AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW); null }).run()
+        val secured = session(
+            capture = { _, failure ->
+                failure(
+                    android.accessibilityservice.AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
+                )
+                null
+            }
+        ).run()
         assertEquals(NavigationOutcome.BLOCKED, secured.outcome)
         assertTrue(secured.finalAnswer.contains("secure screen"))
         assertEquals(1, server.requestCount)
@@ -339,7 +360,9 @@ class NavigationExecutionTest {
     }
 
     @Test fun `a model reporting no matching action does not succeed`() = runTest {
-        enqueueCalls("ask_final_answer" to """{"status":"no_match","answer":"No matching control","observation_id":1}""")
+        enqueueCalls(
+            "ask_final_answer" to """{"status":"no_match","answer":"No matching control","observation_id":1}"""
+        )
         val result = session().run()
         assertEquals(NavigationOutcome.FAILED, result.outcome)
         assertTrue(result.finalAnswer.contains("No matching control"))
@@ -348,8 +371,14 @@ class NavigationExecutionTest {
     @Test fun `Android permission prompt waits for the user without capturing or dispatching`() = runTest {
         val permissionApp = "com.android.permissioncontroller"
         val output = session(
-            read = { navigatorObservation(it, pkg = permissionApp, label = "Allow",
-                resourceId = "$permissionApp:id/permission_allow_button") },
+            read = {
+                navigatorObservation(
+                    it,
+                    pkg = permissionApp,
+                    label = "Allow",
+                    resourceId = "$permissionApp:id/permission_allow_button"
+                )
+            },
             capture = { _, _ -> error("The permission prompt should not be captured.") }
         ).run()
         assertEquals(NavigationOutcome.BLOCKED, output.outcome)
@@ -454,7 +483,10 @@ class NavigationExecutionTest {
         grant: (suspend (String) -> Boolean)? = null,
         execute: suspend (String, JsonObject, ScreenPerception.Observation) -> ToolResult =
             { name, _, _ -> error("Unexpected dispatch: $name") },
-        capture: suspend (ScreenPerception.Observation, (Int) -> Unit) -> ScreenPerception.CompressedScreenshot? = { _, _ -> null }
+        capture: suspend (
+            ScreenPerception.Observation,
+            (Int) -> Unit
+        ) -> ScreenPerception.CompressedScreenshot? = { _, _ -> null }
     ) = AppNavigatorSession(
         context, ToolExecutor(context),
         Settings(
@@ -473,34 +505,54 @@ class NavigationExecutionTest {
 
     private fun enqueueContent(text: String) = enqueue(buildJsonObject { put("content", text) })
 
-    private fun enqueueCalls(vararg calls: Pair<String, String>) = enqueue(buildJsonObject {
-        putJsonArray("tool_calls") { addCalls(calls) }
-    })
+    private fun enqueueCalls(vararg calls: Pair<String, String>) = enqueue(
+        buildJsonObject {
+            putJsonArray("tool_calls") { addCalls(calls) }
+        }
+    )
 
-    private fun enqueueNarrated(content: String, vararg calls: Pair<String, String>) = enqueue(buildJsonObject {
-        put("content", content)
-        putJsonArray("tool_calls") { addCalls(calls) }
-    })
+    private fun enqueueNarrated(content: String, vararg calls: Pair<String, String>) = enqueue(
+        buildJsonObject {
+            put("content", content)
+            putJsonArray("tool_calls") { addCalls(calls) }
+        }
+    )
 
     private fun kotlinx.serialization.json.JsonArrayBuilder.addCalls(
         calls: Array<out Pair<String, String>>
     ) {
         calls.forEachIndexed { index, (name, args) ->
-            add(buildJsonObject {
-                put("id", "call_$index")
-                put("type", "function")
-                putJsonObject("function") { put("name", name); put("arguments", args) }
-            })
+            add(
+                buildJsonObject {
+                    put("id", "call_$index")
+                    put("type", "function")
+                    putJsonObject("function") {
+                        put("name", name)
+                        put("arguments", args)
+                    }
+                }
+            )
         }
     }
 
     private fun enqueue(message: JsonObject) {
         val payload = buildJsonObject {
-            put("choices", buildJsonArray {
-                add(buildJsonObject {
-                    put("message", buildJsonObject { put("role", "assistant"); message.forEach { (k, v) -> put(k, v) } })
-                })
-            })
+            put(
+                "choices",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put(
+                                "message",
+                                buildJsonObject {
+                                    put("role", "assistant")
+                                    message.forEach { (k, v) -> put(k, v) }
+                                }
+                            )
+                        }
+                    )
+                }
+            )
         }
         server.enqueue(MockResponse().setBody(payload.toString()))
     }

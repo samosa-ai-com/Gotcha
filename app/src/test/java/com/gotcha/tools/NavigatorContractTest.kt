@@ -1,7 +1,7 @@
 package com.gotcha.tools
 
-import com.gotcha.llm.ToolCall
 import com.gotcha.llm.FunctionCall
+import com.gotcha.llm.ToolCall
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,8 +16,11 @@ internal fun navigatorObservation(
     generation: Long = 0,
     resourceId: String? = null
 ) = ScreenPerception.Observation(
-    id, ScreenPerception.WindowIdentity(1, windowId, pkg, 1080, 2340, generation),
-    listOf(ScreenPerception.UiElement(1, "Button", label, "0, 0, 100, 100", true, false, null, true, resourceId = resourceId))
+    id,
+    ScreenPerception.WindowIdentity(1, windowId, pkg, 1080, 2340, generation),
+    listOf(
+        ScreenPerception.UiElement(1, "Button", label, "0, 0, 100, 100", true, false, null, true, resourceId = resourceId)
+    )
 )
 
 class NavigatorContractTest {
@@ -37,7 +40,11 @@ class NavigatorContractTest {
     @Test
     fun `single allowed action is accepted while mixed multiple missing and unknown calls fail`() {
         val tap = call("tap_index", """{"index":1}""")
-        val done = call("ask_final_answer", """{"status":"success","answer":"Opened Wi-Fi","observation_id":4,"evidence_index":1}""")
+        val done =
+            call(
+                "ask_final_answer",
+                """{"status":"success","answer":"Opened Wi-Fi","observation_id":4,"evidence_index":1}"""
+            )
         assertTrue(parse(tap) is NavigatorReply.Action)
         assertTrue(parse(done) is NavigatorReply.Completion)
         assertTrue(parse(tap, done) is NavigatorReply.Invalid)
@@ -58,7 +65,8 @@ class NavigatorContractTest {
             """{"status":"success","answer":true,"observation_id":4,"evidence_index":1}"""
         )
         invalid.forEach { assertTrue(it, parse(call("ask_final_answer", it)) is NavigatorReply.Invalid) }
-        val blocked = parse(call("ask_final_answer", """{"status":"blocked","answer":"Unavailable","observation_id":4}"""))
+        val blocked =
+            parse(call("ask_final_answer", """{"status":"blocked","answer":"Unavailable","observation_id":4}"""))
         assertEquals("blocked", (blocked as NavigatorReply.Completion).status)
     }
 

@@ -103,7 +103,9 @@ class CallSessionTtsFailureTest {
 
     private fun invokeFinishTurn(text: String) {
         val tokenField = CallSessionController::class.java.getDeclaredField("callToken").apply { isAccessible = true }
-        val genField = CallSessionController::class.java.getDeclaredField("turnGeneration").apply { isAccessible = true }
+        val genField = CallSessionController::class.java.getDeclaredField(
+            "turnGeneration"
+        ).apply { isAccessible = true }
         val token = tokenField.getLong(controller)
         val gen = genField.getLong(controller)
         val m: Method = CallSessionController::class.java.getDeclaredMethod(
@@ -215,8 +217,14 @@ class CallSessionTtsFailureTest {
         val failure = controller.ttsFailure.value
         assertNotNull(failure)
         assertEquals("Your package arrives at 5pm.", failure!!.text)
-        assertTrue(errors.any { it.contains("Your package arrives at 5pm.") && it.contains("server", ignoreCase = true) })
-        assertTrue(controller.transcript.value.any { it.kind == MessageKind.ERROR && it.text.contains("Your package arrives at 5pm.") })
+        assertTrue(
+            errors.any { it.contains("Your package arrives at 5pm.") && it.contains("server", ignoreCase = true) }
+        )
+        assertTrue(
+            controller.transcript.value.any {
+                it.kind == MessageKind.ERROR && it.text.contains("Your package arrives at 5pm.")
+            }
+        )
 
         // Retry replays the exact reply and clears the card on success.
         coEvery { ttsEngine.speakResult(any(), any(), any(), any(), any(), any(), any()) } returns TtsResult.Success()
@@ -246,6 +254,7 @@ class CallSessionTtsFailureTest {
         )
         // Complete the question gate directly as stopMic/finishTurn does.
         val gateField = CallSessionController::class.java.getDeclaredField("questionGate").apply { isAccessible = true }
+
         @Suppress("UNCHECKED_CAST")
         val gate = gateField.get(controller) as CompletableDeferred<String>?
         assertNotNull(gate)

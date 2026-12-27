@@ -2352,7 +2352,10 @@ object ToolDefinitions {
             putJsonObject("properties") {
                 putJsonObject("leave_on_screen") {
                     put("type", "boolean")
-                    put("description", "True when the user asks to land on the destination screen or continue there themselves.")
+                    put(
+                        "description",
+                        "True when the user asks to land on the destination screen or continue there themselves."
+                    )
                 }
                 putJsonObject("task") {
                     put("type", "string")

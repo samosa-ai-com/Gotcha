@@ -22,6 +22,7 @@ import com.gotcha.audio.SttFailure
 import com.gotcha.audio.SttFailureType
 import com.gotcha.audio.SttFailures
 import com.gotcha.audio.TtsApiOverride
+import com.gotcha.audio.TtsEngine
 import com.gotcha.audio.TtsFailureType
 import com.gotcha.audio.TtsFailureUi
 import com.gotcha.audio.TtsFailures
@@ -921,14 +922,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
             ?.defaultVoiceFor(language) ?: "af_heart"
         val voice = candidateSettings.ttsVoice.ifBlank { defaultVoice }
         val result = ttsEngine.speakResultInternal(
-            text = SpokenPhrases.callStarted(language),
-            provider = provider,
-            apiModel = candidateSettings.ttsApiModel,
-            voice = voice,
-            language = language,
-            androidEngine = candidateSettings.androidTtsEngine,
-            androidVoice = candidateSettings.androidTtsVoice,
-            apiOverride = apiOverride
+            TtsEngine.SpeakRequest(
+                text = SpokenPhrases.callStarted(language),
+                provider = provider,
+                apiModel = candidateSettings.ttsApiModel,
+                voice = voice,
+                language = language,
+                androidEngine = candidateSettings.androidTtsEngine,
+                androidVoice = candidateSettings.androidTtsVoice,
+                apiOverride = apiOverride
+            )
         )
         return when (result) {
             is TtsResult.Success -> VoiceTestResult.Success(fallbackNotice = result.fallbackNotice)

@@ -39,6 +39,7 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
     private var panelParams: WindowManager.LayoutParams? = null
     private var panelShadowPad: Int = 0
     private var nextSessionId = 0L
+
     @Volatile
     private var activeSessionId = 0L
     private var shownSessionId = 0L
@@ -52,56 +53,7 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
     private var micRingView: View? = null
     private var micRingDrawable: TranscribingRingDrawable? = null
     private var speakerButton: TextView? = null
-
-    /** Sticky voice-transcription failure card; no timer, Retry/Cancel only. */
-    private var voiceCard: LinearLayout? = null
-    private var voiceCardText: TextView? = null
-    private var voiceRetryBtn: TextView? = null
-    private var voiceCancelBtn: TextView? = null
-    private var voiceUsePartialBtn: TextView? = null
-
-    /** Sticky TTS failure card kept independent of [voiceCard] so saved audio is never clobbered. */
-    private var ttsCard: LinearLayout? = null
-    private var ttsCardText: TextView? = null
-    private var ttsRetryBtn: TextView? = null
-    private var ttsSettingsBtn: TextView? = null
-    private var ttsDismissBtn: TextView? = null
-    private var ttsFailure: TtsCardContent? = null
-
-    private data class TtsCardContent(
-        val message: String,
-        val canRetry: Boolean,
-        val onRetry: () -> Unit,
-        val onDismiss: () -> Unit,
-        val onOpenSettings: (() -> Unit)? = null
-    )
-
-    /** Sticky recoverable transcript waiting after a previous panel session closed. */
-    private var pendingTranscriptCard: LinearLayout? = null
-    private var pendingTranscriptText: TextView? = null
-    private var pendingInsertBtn: TextView? = null
-    private var pendingDismissBtn: TextView? = null
-    private var pendingTranscript: PendingTranscriptContent? = null
-
-    private data class PendingTranscriptContent(
-        val text: String,
-        val onInsert: () -> Unit,
-        val onDismiss: () -> Unit
-    )
-
-    /**
-     * The failure the card must show. Kept while the panel is closed so
-     * reopening it doesn't lose a recording that is still waiting.
-     */
-    private var voiceFailure: VoiceCardContent? = null
-
-    private data class VoiceCardContent(
-        val message: String,
-        val canRetry: Boolean,
-        val onRetry: () -> Unit,
-        val onCancel: () -> Unit,
-        val onUsePartial: (() -> Unit)? = null
-    )
+    private val cards = ScreenCompanionPanelCards(appContext) { value -> dpPx(appContext, value) }
 
     var onDismiss: () -> Unit = {}
     var onSendInput: (text: String) -> Unit = {}
@@ -125,18 +77,7 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
      */
     private var currentColors: OverlaySkin? = null
 
-    private fun dp(value: Int): Int = (value * appContext.resources.displayMetrics.density).toInt()
-
-    /**
-     * The active skin, in View form. This panel used to paint itself `#CC1E1E1E`
-     * with a `Color.CYAN` stroke — Deep Space, hardcoded, from before there was
-     * more than one theme.
-     */
-    private fun skin(): OverlaySkin = overlaySkin(
-        appContext,
-        runCatching { SettingsRepository(appContext).load().skinId }
-            .getOrDefault(Skins.OVERLAY_FALLBACK_ID)
-    )
+    private fun dp(value: Int): Int = dpPx(appContext, value)
 
     fun setVisibleForCapture(visible: Boolean) {
         mainHandler.post {
@@ -157,7 +98,7 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         activeSessionId = sessionId
         shownSessionId = sessionId
 
-        val colors = skin()
+        val colors = overlaySkinFor(appContext)
         currentColors = colors
         val container = LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
@@ -276,20 +217,7 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         chipsLayout.addView(shareChip)
         container.addView(chipsLayout)
 
-        val failureCard = buildVoiceFailureCard(colors)
-        voiceCard = failureCard
-        container.addView(failureCard)
-        voiceFailure?.let { pending -> applyVoiceFailure(failureCard, pending) }
-
-        val savedTranscriptCard = buildPendingTranscriptCard(colors)
-        pendingTranscriptCard = savedTranscriptCard
-        container.addView(savedTranscriptCard)
-        pendingTranscript?.let { pending -> applyPendingTranscript(savedTranscriptCard, pending) }
-
-        val speechFailureCard = buildTtsFailureCard(colors)
-        ttsCard = speechFailureCard
-        container.addView(speechFailureCard)
-        ttsFailure?.let { pending -> applyTtsFailure(speechFailureCard, pending) }
+        cards.attachTo(container, colors)
 
         val inputLayout = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -463,27 +391,8 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         } catch (_: Exception) {}
     }
 
-    private fun createChip(label: String): TextView {
-        val colors = currentColors ?: skin()
-        return TextView(appContext).apply {
-            text = label
-            setTextColor(colors.buttonText)
-            textSize = colors.bodySp
-            typeface = colors.sans
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(colors.buttonRadiusDp.toInt()).toFloat()
-                setColor(colors.buttonBg)
-                setStroke(dp(1), colors.outline)
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                setMargins(0, 0, dp(8), 0)
-            }
-        }
-    }
+    private fun createChip(label: String): TextView =
+        createPanelChip(appContext, currentColors ?: overlaySkinFor(appContext), label)
 
     fun updateResponse(markdownText: String) {
         mainHandler.post {
@@ -609,101 +518,12 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         onDismiss: () -> Unit,
         onOpenSettings: (() -> Unit)? = null
     ) {
-        val content = TtsCardContent(message, canRetry, onRetry, onDismiss, onOpenSettings)
-        mainHandler.post {
-            ttsFailure = content
-            val card = ttsCard ?: return@post
-            applyTtsFailure(card, content)
-        }
+        mainHandler.post { cards.showTtsFailure(message, canRetry, onRetry, onDismiss, onOpenSettings) }
     }
 
     /** Removes the sticky TTS failure card. */
     fun hideTtsFailure() {
-        mainHandler.post {
-            ttsFailure = null
-            ttsCard?.visibility = View.GONE
-        }
-    }
-
-    private fun applyTtsFailure(card: LinearLayout, content: TtsCardContent) {
-        ttsCardText?.text = content.message
-        ttsRetryBtn?.apply {
-            visibility = if (content.canRetry) View.VISIBLE else View.GONE
-            setOnClickListener { content.onRetry() }
-        }
-        ttsSettingsBtn?.apply {
-            val open = content.onOpenSettings
-            visibility = if (open == null) View.GONE else View.VISIBLE
-            setOnClickListener { open?.invoke() }
-        }
-        ttsDismissBtn?.setOnClickListener { content.onDismiss() }
-        card.visibility = View.VISIBLE
-    }
-
-    private fun buildTtsFailureCard(colors: OverlaySkin): LinearLayout {
-        val title = TextView(appContext).apply {
-            setTextColor(Color.parseColor("#FFB4AB"))
-            textSize = colors.labelSp
-            typeface = Typeface.DEFAULT_BOLD
-            setText(R.string.tts_error_title)
-            setPadding(dp(10), dp(6), dp(10), 0)
-        }
-        val text = TextView(appContext).apply {
-            setTextColor(Color.WHITE)
-            textSize = colors.labelSp
-            typeface = colors.sans
-            setPadding(dp(10), dp(2), dp(10), dp(2))
-        }
-        val settings = TextView(appContext).apply {
-            setTextColor(Color.parseColor("#FFD180"))
-            textSize = colors.labelSp
-            typeface = colors.sans
-            setText(R.string.tts_action_voice_settings)
-            visibility = View.GONE
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-        }
-        val dismiss = TextView(appContext).apply {
-            setTextColor(Color.parseColor("#FFB4AB"))
-            textSize = colors.labelSp
-            typeface = colors.sans
-            setText(R.string.tts_action_dismiss)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-        }
-        val retry = TextView(appContext).apply {
-            setTextColor(Color.WHITE)
-            textSize = colors.labelSp
-            typeface = Typeface.DEFAULT_BOLD
-            setText(R.string.tts_action_retry)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-        }
-        val buttons = LinearLayout(appContext).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            addView(settings)
-            addView(dismiss)
-            addView(retry)
-        }
-        ttsCardText = text
-        ttsRetryBtn = retry
-        ttsSettingsBtn = settings
-        ttsDismissBtn = dismiss
-        return LinearLayout(appContext).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(colors.buttonRadiusDp.toInt()).toFloat()
-                setColor(Color.parseColor("#F2181820"))
-                setStroke(dp(1), Color.parseColor("#80E5544B"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(4), 0, dp(4)) }
-            addView(title)
-            addView(text)
-            addView(buttons)
-        }
+        mainHandler.post { cards.hideTtsFailure() }
     }
 
     /**
@@ -718,12 +538,7 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         onCancel: () -> Unit,
         onUsePartial: (() -> Unit)? = null
     ) {
-        val content = VoiceCardContent(message, canRetry, onRetry, onCancel, onUsePartial)
-        mainHandler.post {
-            voiceFailure = content
-            val card = voiceCard ?: return@post
-            applyVoiceFailure(card, content)
-        }
+        mainHandler.post { cards.showVoiceFailure(message, canRetry, onRetry, onCancel, onUsePartial) }
     }
 
     /** Shows a sticky recoverable voice note saved from a closed panel session. */
@@ -732,165 +547,17 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         onInsert: () -> Unit,
         onDismiss: () -> Unit
     ) {
-        val content = PendingTranscriptContent(text, onInsert, onDismiss)
-        mainHandler.post {
-            pendingTranscript = content
-            val card = pendingTranscriptCard ?: return@post
-            applyPendingTranscript(card, content)
-        }
+        mainHandler.post { cards.showPendingTranscript(text, onInsert, onDismiss) }
     }
 
     /** Removes the sticky recoverable voice note card. */
     fun hidePendingTranscript() {
-        mainHandler.post {
-            pendingTranscript = null
-            pendingTranscriptCard?.visibility = View.GONE
-        }
-    }
-
-    private fun applyPendingTranscript(card: LinearLayout, content: PendingTranscriptContent) {
-        pendingTranscriptText?.text = content.text
-        pendingInsertBtn?.setOnClickListener { content.onInsert() }
-        pendingDismissBtn?.setOnClickListener { content.onDismiss() }
-        card.visibility = View.VISIBLE
-    }
-
-    private fun buildPendingTranscriptCard(colors: OverlaySkin): LinearLayout {
-        val title = TextView(appContext).apply {
-            setTextColor(colors.accent)
-            textSize = colors.labelSp
-            typeface = Typeface.DEFAULT_BOLD
-            setText(R.string.voice_saved_transcript_title)
-            setPadding(dp(10), dp(6), dp(10), 0)
-        }
-        val text = TextView(appContext).apply {
-            setTextColor(Color.WHITE)
-            textSize = colors.labelSp
-            typeface = colors.sans
-            maxLines = 2
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(dp(10), dp(2), dp(10), dp(2))
-        }
-        val dismiss = TextView(appContext).apply {
-            setTextColor(Color.parseColor("#FFB4AB"))
-            textSize = colors.labelSp
-            typeface = colors.sans
-            setText(R.string.tts_action_dismiss)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-        }
-        val insert = TextView(appContext).apply {
-            setTextColor(Color.WHITE)
-            textSize = colors.labelSp
-            typeface = Typeface.DEFAULT_BOLD
-            setText(R.string.voice_insert_transcript)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-        }
-        val buttons = LinearLayout(appContext).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            addView(dismiss)
-            addView(insert)
-        }
-        pendingTranscriptText = text
-        pendingInsertBtn = insert
-        pendingDismissBtn = dismiss
-        return LinearLayout(appContext).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(colors.buttonRadiusDp.toInt()).toFloat()
-                setColor(Color.parseColor("#F2181820"))
-                setStroke(dp(1), colors.outline)
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(4), 0, dp(4)) }
-            addView(title)
-            addView(text)
-            addView(buttons)
-        }
+        mainHandler.post { cards.hidePendingTranscript() }
     }
 
     /** Removes the sticky voice card: a successful retry or an explicit cancel. */
     fun hideVoiceFailure() {
-        mainHandler.post {
-            voiceFailure = null
-            voiceCard?.visibility = View.GONE
-        }
-    }
-
-    private fun applyVoiceFailure(card: LinearLayout, content: VoiceCardContent) {
-        voiceCardText?.text = content.message
-        voiceRetryBtn?.apply {
-            setText(if (content.canRetry) R.string.voice_retry else R.string.voice_try_again)
-            setOnClickListener { content.onRetry() }
-        }
-        voiceUsePartialBtn?.apply {
-            val usePartial = content.onUsePartial
-            visibility = if (usePartial == null) View.GONE else View.VISIBLE
-            setOnClickListener { usePartial?.invoke() }
-        }
-        voiceCancelBtn?.setOnClickListener { content.onCancel() }
-        card.visibility = View.VISIBLE
-    }
-
-    private fun buildVoiceFailureCard(colors: OverlaySkin): LinearLayout {
-        val text = TextView(appContext).apply {
-            setTextColor(Color.WHITE)
-            textSize = colors.labelSp
-            typeface = colors.sans
-            setPadding(dp(10), dp(6), dp(10), dp(2))
-        }
-        val retry = TextView(appContext).apply {
-            setTextColor(Color.WHITE)
-            textSize = colors.labelSp
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-        }
-        val usePartial = TextView(appContext).apply {
-            setTextColor(Color.parseColor("#FFD180"))
-            textSize = colors.labelSp
-            typeface = colors.sans
-            setText(R.string.voice_use_partial)
-            visibility = View.GONE
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-        }
-        val cancel = TextView(appContext).apply {
-            setTextColor(Color.parseColor("#FFB4AB"))
-            textSize = colors.labelSp
-            typeface = colors.sans
-            setText(R.string.voice_cancel)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-        }
-        val buttons = LinearLayout(appContext).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            addView(usePartial)
-            addView(cancel)
-            addView(retry)
-        }
-        voiceCardText = text
-        voiceRetryBtn = retry
-        voiceCancelBtn = cancel
-        voiceUsePartialBtn = usePartial
-        return LinearLayout(appContext).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(colors.buttonRadiusDp.toInt()).toFloat()
-                setColor(Color.parseColor("#F2181820"))
-                setStroke(dp(1), Color.parseColor("#80E5544B"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(4), 0, dp(4)) }
-            addView(text)
-            addView(buttons)
-        }
+        mainHandler.post { cards.hideVoiceFailure() }
     }
 
     fun dismiss() {
@@ -909,20 +576,7 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             panelView = null
             panelParams = null
             shownSessionId = 0L
-            voiceCard = null
-            voiceCardText = null
-            voiceRetryBtn = null
-            voiceCancelBtn = null
-            voiceUsePartialBtn = null
-            pendingTranscriptCard = null
-            pendingTranscriptText = null
-            pendingInsertBtn = null
-            pendingDismissBtn = null
-            ttsCard = null
-            ttsCardText = null
-            ttsRetryBtn = null
-            ttsSettingsBtn = null
-            ttsDismissBtn = null
+            cards.detachViews()
             // voiceFailure, pendingTranscript, and isTranscribing are deliberately kept across dismiss/show.
             micRingDrawable?.stop()
             micRingDrawable = null
@@ -947,5 +601,41 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
 
         /** Breathing room so the card never runs into the display edge. */
         const val SCREEN_MARGIN_DP = 16
+    }
+}
+
+private fun dpPx(context: Context, value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
+
+/**
+ * The active skin, in View form. This panel used to paint itself `#CC1E1E1E`
+ * with a `Color.CYAN` stroke — Deep Space, hardcoded, from before there was
+ * more than one theme.
+ */
+private fun overlaySkinFor(context: Context): OverlaySkin = overlaySkin(
+    context,
+    runCatching { SettingsRepository(context).load().skinId }
+        .getOrDefault(Skins.OVERLAY_FALLBACK_ID)
+)
+
+private fun createPanelChip(context: Context, colors: OverlaySkin, label: String): TextView {
+    val density = context.resources.displayMetrics.density
+    fun px(value: Int): Int = (value * density).toInt()
+    return TextView(context).apply {
+        text = label
+        setTextColor(colors.buttonText)
+        textSize = colors.bodySp
+        typeface = colors.sans
+        setPadding(px(12), px(6), px(12), px(6))
+        background = GradientDrawable().apply {
+            cornerRadius = px(colors.buttonRadiusDp.toInt()).toFloat()
+            setColor(colors.buttonBg)
+            setStroke(px(1), colors.outline)
+        }
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            setMargins(0, 0, px(8), 0)
+        }
     }
 }

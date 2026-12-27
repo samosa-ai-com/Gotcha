@@ -159,6 +159,7 @@ class ChatViewModelPermissionGateTest {
             assertEquals(1, delivered.size)
             collector.cancel()
         }
+
     @Test
     fun `cancelling a special access wait clears the settings request held in background`() = runTest(dispatcher) {
         val delivered = mutableListOf<String>()
@@ -175,5 +176,4 @@ class ChatViewModelPermissionGateTest {
         assertTrue(delivered.isEmpty())
         collector.cancel()
     }
-
 }

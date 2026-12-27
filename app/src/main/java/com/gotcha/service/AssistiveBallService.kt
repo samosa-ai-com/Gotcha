@@ -1298,8 +1298,6 @@ class AssistiveBallService : Service() {
                         showPanelTtsFailure(result.failure, text)
                     }
                 }
-            } catch (e: CancellationException) {
-                throw e
             } finally {
                 if (gen == panelReadGeneration) {
                     screenCompanionPanel.setSpeaking(false)

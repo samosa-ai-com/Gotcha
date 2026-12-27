@@ -14,6 +14,7 @@ import com.gotcha.agent.ScreenSnapshot
 import com.gotcha.agent.friendlyAgentError
 import com.gotcha.audio.AudioProvider
 import com.gotcha.audio.CompletionFeedback
+import com.gotcha.audio.ListenResult
 import com.gotcha.audio.SttEngine
 import com.gotcha.audio.SttFailure
 import com.gotcha.audio.SttFailureType
@@ -31,6 +32,7 @@ import com.gotcha.audio.VoiceInputPhase
 import com.gotcha.audio.VoiceOrigin
 import com.gotcha.audio.VoiceRecording
 import com.gotcha.data.ChatHistoryRepository
+import com.gotcha.data.Settings
 import com.gotcha.data.SettingsRepository
 import com.gotcha.i18n.Language
 import com.gotcha.i18n.SpokenPhrases
@@ -157,10 +159,13 @@ class CallSessionController(
     private var currentTurnJob: Job? = null
     private var retrySpeechJob: Job? = null
     private var nextTranscriptId = 0L
+
     @Volatile
     private var callToken = 0L
+
     @Volatile
     private var turnGeneration = 0L
+
     @Volatile
     private var speechGeneration = 0L
     private var ttsFailureAttemptId = 0L
@@ -303,6 +308,32 @@ class CallSessionController(
         sttEngine.configureAndroid(s.androidSttService, s.androidSttOnDeviceOnly)
         ttsEngine.configureApi(s.effectiveTtsBaseUrl, s.effectiveTtsApiKey, s.ttsProvider)
 
+        engine = createCallEngine()
+        callStartedAt = android.os.SystemClock.elapsedRealtime()
+        callTrigger = if (handsFree) {
+            com.gotcha.telemetry.CallTrigger.WAKE_WORD
+        } else {
+            com.gotcha.telemetry.CallTrigger.BALL
+        }
+        narrationErrorReported = false
+        voiceMissingReported = false
+        _ttsFailure.value = null
+        activeImportantSpeech = false
+        val token: Long
+        val speechGen: Long
+        synchronized(captureTransitionLock) {
+            token = ++callToken
+            turnGeneration++
+            pendingCallTranscriptionId = null
+            speechGen = ++speechGeneration
+        }
+        greetingJob?.cancel()
+        _state.value = CallState.STARTING
+        greetingJob = launchCallGreeting(token, speechGen, s.effectiveVoiceLanguage)
+        return true
+    }
+
+    private fun createCallEngine(): AgentEngine {
         val newEngine = AgentEngine(
             appContext = appContext,
             events = this,
@@ -334,52 +365,28 @@ class CallSessionController(
         // random sessionId above stays as the per-call file/working-dir identity.
         newEngine.promptCacheKey = CALL_PROMPT_CACHE_KEY
         newEngine.setupWorkingDir()
-        engine = newEngine
-        callStartedAt = android.os.SystemClock.elapsedRealtime()
-        callTrigger = if (handsFree) {
-            com.gotcha.telemetry.CallTrigger.WAKE_WORD
-        } else {
-            com.gotcha.telemetry.CallTrigger.BALL
-        }
-        narrationErrorReported = false
-        voiceMissingReported = false
-        _ttsFailure.value = null
-        activeImportantSpeech = false
-        val token: Long
-        val speechGen: Long
-        synchronized(captureTransitionLock) {
-            token = ++callToken
-            turnGeneration++
-            pendingCallTranscriptionId = null
-            speechGen = ++speechGeneration
-        }
-        greetingJob?.cancel()
-        _state.value = CallState.STARTING
-        val startedGreeting = scope.launch {
-            val job = currentCoroutineContext()[Job]
-            try {
-                val language = s.effectiveVoiceLanguage
-                when (val result = speakImportant(startGreeting(handsFree, language), language, token, speechGen)) {
-                    is TtsResult.Success -> Unit
-                    is TtsResult.Cancelled -> Unit
-                    is TtsResult.Failure -> if (isCallCurrent(token) && speechGen == speechGeneration) {
-                        reportSpeechFailure(result.failure, isReply = false)
-                    }
+        return newEngine
+    }
+
+    private fun launchCallGreeting(token: Long, speechGen: Long, language: Language): Job = scope.launch {
+        val job = currentCoroutineContext()[Job]
+        try {
+            when (val result = speakImportant(startGreeting(handsFree, language), language, token, speechGen)) {
+                is TtsResult.Success -> Unit
+                is TtsResult.Cancelled -> Unit
+                is TtsResult.Failure -> if (isCallCurrent(token) && speechGen == speechGeneration) {
+                    reportSpeechFailure(result.failure, isReply = false)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } finally {
-                if (greetingJob === job) greetingJob = null
-                if (isCallCurrent(token) && speechGen == speechGeneration && _state.value == CallState.STARTING) {
-                    _state.value = CallState.READY
-                    if (!handsFree) {
-                        startMic()
-                    }
+            }
+        } finally {
+            if (greetingJob === job) greetingJob = null
+            if (isCallCurrent(token) && speechGen == speechGeneration && _state.value == CallState.STARTING) {
+                _state.value = CallState.READY
+                if (!handsFree) {
+                    startMic()
                 }
             }
         }
-        greetingJob = startedGreeting
-        return true
     }
 
     /**
@@ -429,51 +436,12 @@ class CallSessionController(
             try {
                 var silentStrikes = 0
                 while (isActive && handsFree && this@CallSessionController.isActive() && awaitHandsFreeInput()) {
-                    // Remember why the mic opened so a blank listen can hand
-                    // control back to the same place (fresh turn vs. a pending
-                    // agent question) and the loop can listen again.
                     val listeningFrom = _state.value
                     _state.value = CallState.LISTENING
                     val s = settingsRepository.load()
                     val language = currentLanguage()
                     val provider = s.sttProvider
-                    val recording = beginCallRecording(
-                        origin = VoiceOrigin.CALL_HANDS_FREE,
-                        provider = provider,
-                        model = s.sttApiModel,
-                        language = s.sttLanguage.ifBlank { language.iso639 },
-                        baseUrl = s.effectiveSttBaseUrl
-                    )
-                    val (capture, activeRecognizer) = synchronized(captureTransitionLock) {
-                        callCapture to callRecognizerRecording
-                    }
-                    if (provider.isApiBased() && capture == null) {
-                        // The store refused the recording (no space / read failure)
-                        // and already published the reason. Don't open the mic to
-                        // write audio nowhere.
-                        if (handsFree && isActive()) {
-                            _state.value = CallState.READY
-                        }
-                        return@launch
-                    }
-                    if (provider == AudioProvider.ANDROID &&
-                        (recording == null || activeRecognizer?.id != recording.id)
-                    ) {
-                        // The store refused the recognizer session (or the call
-                        // was cancelled while creating it). Surface the failure
-                        // and leave LISTENING before opening SpeechRecognizer so
-                        // the ownership guard cannot strand the call.
-                        if (recording == null && voice.state(VoiceOrigin.CALL_HANDS_FREE).failure == null) {
-                            voice.failWithoutRecording(
-                                VoiceOrigin.CALL_HANDS_FREE,
-                                SttFailures.of(SttFailureType.STORAGE, appContext.stringLookup())
-                            )
-                        }
-                        if (handsFree && isActive()) {
-                            _state.value = CallState.READY
-                        }
-                        return@launch
-                    }
+                    val session = prepareHandsFreeCapture(s, language, provider) ?: return@launch
                     val outcome = sttEngine.listenForUtterance(
                         provider = provider,
                         model = s.sttApiModel,
@@ -483,89 +451,16 @@ class CallSessionController(
                         } else {
                             HANDS_FREE_SILENCE_MS
                         },
-                        targetWav = capture?.file,
-                        onUploadStart = {
-                            markHandsFreeUploadStarted(listenJob, capture)
-                        }
+                        targetWav = session.capture?.file,
+                        onUploadStart = { markHandsFreeUploadStarted(listenJob, session.capture) }
                     )
-                    val stillOwned = synchronized(captureTransitionLock) {
-                        val owned = listenJob?.isActive == true &&
-                            handsFree &&
-                            this@CallSessionController.isActive() &&
-                            if (capture != null) {
-                                callCapture?.recording?.id == capture.recording.id
-                            } else {
-                                recording != null && callRecognizerRecording?.id == recording.id
-                            }
-                        if (owned) {
-                            if (capture != null && callCapture?.recording?.id == capture.recording.id) {
-                                callCapture = null
-                            }
-                            if (capture == null && callRecognizerRecording?.id == recording?.id) {
-                                callRecognizerRecording = null
-                            }
-                        }
-                        owned
-                    }
-                    if (!stillOwned) return@launch
-                    val text = outcome.text
-                    if (text.isNotBlank()) {
-                        capture?.let { voice.succeed(it.recording) }
-                        recording?.takeIf { capture == null }?.let { voice.succeed(it) }
+                    if (!claimHandsFreeOutcome(listenJob, session)) return@launch
+                    if (outcome.text.isNotBlank()) {
                         silentStrikes = 0
-                        if (listeningFrom == CallState.WAITING_USER) {
-                            // The agent is awaiting an answer: complete its gate in
-                            // place without touching the running turn job.
-                            val (turnToken, turnGen) = synchronized(captureTransitionLock) {
-                                callToken to turnGeneration
-                            }
-                            finishTurn(text, expectedToken = turnToken, expectedTurnGen = turnGen)
-                        } else {
-                            // Fresh turn: run it in its own job so this loop stays
-                            // free to re-listen if the agent asks a question.
-                            questionGate = null // drop any stale gate from a timed out question
-                            val jobToStart = synchronized(captureTransitionLock) {
-                                if (!handsFree || !this@CallSessionController.isActive() || _state.value == CallState.ENDING) {
-                                    null
-                                } else {
-                                    val turnToken = callToken
-                                    val turnGen = ++turnGeneration
-                                    currentTurnJob?.cancel()
-                                    scope.launch(start = CoroutineStart.LAZY) {
-                                        finishTurn(text, expectedToken = turnToken, expectedTurnGen = turnGen)
-                                    }.also { currentTurnJob = it }
-                                }
-                            }
-                            jobToStart?.start()
-                        }
+                        handleHandsFreeTranscript(outcome.text, listeningFrom, session)
                     } else {
-                        // Distinguish a real STT failure from plain silence. Only
-                        // silence counts toward the auto-end strikes and stays
-                        // quiet; a genuine failure keeps its audio, stays on the
-                        // call window with Retry/Cancel, and stops the loop so the
-                        // mic doesn't reopen over it.
-                        val failure = outcome.failure
-                        if (failure == null || isSilence(failure)) {
-                            capture?.let { voice.cancel(it.recording.id) }
-                            recording?.takeIf { capture == null }?.let { voice.cancel(it.id) }
-                            silentStrikes++
-                            _state.value = listeningFrom
-                            if (silentStrikes >= HANDS_FREE_SILENT_STRIKES) {
-                                endCall()
-                                return@launch
-                            }
-                            continue
-                        }
-                        if (capture != null) {
-                            voice.markCaptured(capture, 0L)
-                            voice.fail(capture.recording, failure)
-                        } else if (recording != null) {
-                            voice.fail(recording, failure, sttEngine.lastPartialTranscript)
-                        } else {
-                            voice.failWithoutRecording(VoiceOrigin.CALL_HANDS_FREE, failure)
-                        }
-                        _state.value = CallState.READY
-                        return@launch
+                        silentStrikes = handleHandsFreeEmptyOutcome(outcome, session, listeningFrom, silentStrikes)
+                            ?: return@launch
                     }
                 }
             } finally {
@@ -576,6 +471,142 @@ class CallSessionController(
                 }
             }
         }
+    }
+
+    private data class HandsFreeSession(
+        val capture: VoiceCapture?,
+        val recording: VoiceRecording?
+    )
+
+    private fun prepareHandsFreeCapture(
+        s: Settings,
+        language: Language,
+        provider: AudioProvider
+    ): HandsFreeSession? {
+        val recording = beginCallRecording(
+            origin = VoiceOrigin.CALL_HANDS_FREE,
+            provider = provider,
+            model = s.sttApiModel,
+            language = s.sttLanguage.ifBlank { language.iso639 },
+            baseUrl = s.effectiveSttBaseUrl
+        )
+        val (capture, activeRecognizer) = synchronized(captureTransitionLock) {
+            callCapture to callRecognizerRecording
+        }
+        if (provider.isApiBased() && capture == null) {
+            // The store refused the recording (no space / read failure)
+            // and already published the reason. Don't open the mic to
+            // write audio nowhere.
+            if (handsFree && isActive()) _state.value = CallState.READY
+            return null
+        }
+        if (provider == AudioProvider.ANDROID && (recording == null || activeRecognizer?.id != recording.id)) {
+            // The store refused the recognizer session (or the call was cancelled
+            // while creating it). Surface the failure and leave LISTENING before
+            // opening SpeechRecognizer so the ownership guard cannot strand the call.
+            if (recording == null && voice.state(VoiceOrigin.CALL_HANDS_FREE).failure == null) {
+                voice.failWithoutRecording(
+                    VoiceOrigin.CALL_HANDS_FREE,
+                    SttFailures.of(SttFailureType.STORAGE, appContext.stringLookup())
+                )
+            }
+            if (handsFree && isActive()) _state.value = CallState.READY
+            return null
+        }
+        return HandsFreeSession(capture, recording)
+    }
+
+    private fun claimHandsFreeOutcome(listenJob: Job?, session: HandsFreeSession): Boolean =
+        synchronized(captureTransitionLock) {
+            val capture = session.capture
+            val recording = session.recording
+            val owned = listenJob?.isActive == true &&
+                handsFree &&
+                isActive() &&
+                if (capture != null) {
+                    callCapture?.recording?.id == capture.recording.id
+                } else {
+                    recording != null && callRecognizerRecording?.id == recording.id
+                }
+            if (owned) {
+                if (capture != null && callCapture?.recording?.id == capture.recording.id) {
+                    callCapture = null
+                }
+                if (capture == null && callRecognizerRecording?.id == recording?.id) {
+                    callRecognizerRecording = null
+                }
+            }
+            owned
+        }
+
+    private suspend fun handleHandsFreeTranscript(
+        text: String,
+        listeningFrom: CallState,
+        session: HandsFreeSession
+    ) {
+        session.capture?.let { voice.succeed(it.recording) }
+        session.recording?.takeIf { session.capture == null }?.let { voice.succeed(it) }
+        if (listeningFrom == CallState.WAITING_USER) {
+            // The agent is awaiting an answer: complete its gate in
+            // place without touching the running turn job.
+            val (turnToken, turnGen) = synchronized(captureTransitionLock) {
+                callToken to turnGeneration
+            }
+            finishTurn(text, expectedToken = turnToken, expectedTurnGen = turnGen)
+        } else {
+            // Fresh turn: run it in its own job so this loop stays
+            // free to re-listen if the agent asks a question.
+            questionGate = null // drop any stale gate from a timed out question
+            val jobToStart = synchronized(captureTransitionLock) {
+                if (!handsFree || !isActive() || _state.value == CallState.ENDING) {
+                    null
+                } else {
+                    val turnToken = callToken
+                    val turnGen = ++turnGeneration
+                    currentTurnJob?.cancel()
+                    scope.launch(start = CoroutineStart.LAZY) {
+                        finishTurn(text, expectedToken = turnToken, expectedTurnGen = turnGen)
+                    }.also { currentTurnJob = it }
+                }
+            }
+            jobToStart?.start()
+        }
+    }
+
+    private fun handleHandsFreeEmptyOutcome(
+        outcome: ListenResult,
+        session: HandsFreeSession,
+        listeningFrom: CallState,
+        silentStrikes: Int
+    ): Int? {
+        // Distinguish a real STT failure from plain silence. Only silence counts
+        // toward the auto-end strikes and stays quiet; a genuine failure keeps its
+        // audio, stays on the call window with Retry/Cancel, and stops the loop so
+        // the mic doesn't reopen over it.
+        val failure = outcome.failure
+        val capture = session.capture
+        val recording = session.recording
+        if (failure == null || isSilence(failure)) {
+            capture?.let { voice.cancel(it.recording.id) }
+            recording?.takeIf { capture == null }?.let { voice.cancel(it.id) }
+            val nextStrikes = silentStrikes + 1
+            _state.value = listeningFrom
+            if (nextStrikes >= HANDS_FREE_SILENT_STRIKES) {
+                endCall()
+                return null
+            }
+            return nextStrikes
+        }
+        if (capture != null) {
+            voice.markCaptured(capture, 0L)
+            voice.fail(capture.recording, failure)
+        } else if (recording != null) {
+            voice.fail(recording, failure, sttEngine.lastPartialTranscript)
+        } else {
+            voice.failWithoutRecording(VoiceOrigin.CALL_HANDS_FREE, failure)
+        }
+        _state.value = CallState.READY
+        return null
     }
 
     /** Silence is a normal hands-free outcome, not a failure to show. */
@@ -988,59 +1019,60 @@ class CallSessionController(
 
     /** Stop the mic and send the recording for transcription + agent processing. */
     fun stopMic() {
-        if (handsFree) return
-        if (_state.value != CallState.LISTENING) return
+        if (handsFree || _state.value != CallState.LISTENING) return
         val s = settingsRepository.load()
-        val provider = s.sttProvider
-        if (provider == AudioProvider.ANDROID) {
-            val recording = callRecognizerRecording
-            callRecognizerRecording = null
-            recording?.let { voice.markTranscribing(it) }
-            val jobToStart = synchronized(captureTransitionLock) {
-                currentTurnJob?.cancel()
-                val token = callToken
-                val turnGen = ++turnGeneration
-                scope.launch(start = CoroutineStart.LAZY) {
-                    _state.value = CallState.THINKING
-                    try {
-                        val result = sttEngine.stopAndroidListeningResult()
-                        if (!isTurnOwned(token, turnGen, requireActive = true)) {
-                            if (recording != null && voice.state(recording.origin).let {
-                                    it.recordingId == recording.id && it.phase == VoiceInputPhase.TRANSCRIBING
-                                }
-                            ) {
-                                if (voice.detach(recording.id, VoiceOrigin.CHAT, sttEngine.lastPartialTranscript) == null) {
-                                    voice.clearOrigin(recording.origin)
-                                }
-                            }
-                            return@launch
-                        }
-                        if (result.text.isBlank()) {
-                            _state.value = CallState.READY
-                            publishCallFailure(
-                                recording,
-                                result.failure ?: SttFailures.of(SttFailureType.NO_SPEECH, appContext.stringLookup())
-                            )
-                            return@launch
-                        }
-                        recording?.let { voice.succeed(it) }
-                        finishTurn(result.text, expectedToken = token, expectedTurnGen = turnGen)
-                    } catch (e: CancellationException) {
-                        if (recording != null && voice.state(recording.origin).let {
-                                it.recordingId == recording.id && it.phase == VoiceInputPhase.TRANSCRIBING
-                            }
-                        ) {
-                            if (voice.detach(recording.id, VoiceOrigin.CHAT, sttEngine.lastPartialTranscript) == null) {
-                                voice.clearOrigin(recording.origin)
-                            }
-                        }
-                        throw e
-                    }
-                }.also { currentTurnJob = it }
-            }
-            jobToStart.start()
-            return
+        if (s.sttProvider == AudioProvider.ANDROID) {
+            stopAndroidMic()
+        } else {
+            stopApiMic(s)
         }
+    }
+
+    private fun detachTranscribingIfCurrent(recording: VoiceRecording, partialTranscript: String = "") {
+        val stillTranscribing = voice.state(recording.origin).let {
+            it.recordingId == recording.id && it.phase == VoiceInputPhase.TRANSCRIBING
+        }
+        if (stillTranscribing && voice.detach(recording.id, VoiceOrigin.CHAT, partialTranscript) == null) {
+            voice.clearOrigin(recording.origin)
+        }
+    }
+
+    private fun stopAndroidMic() {
+        val recording = callRecognizerRecording
+        callRecognizerRecording = null
+        recording?.let { voice.markTranscribing(it) }
+        val jobToStart = synchronized(captureTransitionLock) {
+            currentTurnJob?.cancel()
+            val token = callToken
+            val turnGen = ++turnGeneration
+            scope.launch(start = CoroutineStart.LAZY) {
+                _state.value = CallState.THINKING
+                try {
+                    val result = sttEngine.stopAndroidListeningResult()
+                    if (!isTurnOwned(token, turnGen, requireActive = true)) {
+                        recording?.let { detachTranscribingIfCurrent(it, sttEngine.lastPartialTranscript) }
+                        return@launch
+                    }
+                    if (result.text.isBlank()) {
+                        _state.value = CallState.READY
+                        publishCallFailure(
+                            recording,
+                            result.failure ?: SttFailures.of(SttFailureType.NO_SPEECH, appContext.stringLookup())
+                        )
+                        return@launch
+                    }
+                    recording?.let { voice.succeed(it) }
+                    finishTurn(result.text, expectedToken = token, expectedTurnGen = turnGen)
+                } catch (e: CancellationException) {
+                    recording?.let { detachTranscribingIfCurrent(it, sttEngine.lastPartialTranscript) }
+                    throw e
+                }
+            }.also { currentTurnJob = it }
+        }
+        jobToStart.start()
+    }
+
+    private fun stopApiMic(s: Settings) {
         val capture = callCapture ?: return
         callCapture = null
         voice.markTranscribing(capture.recording)
@@ -1051,102 +1083,107 @@ class CallSessionController(
             scope.launch(start = CoroutineStart.LAZY) {
                 _state.value = CallState.THINKING
                 try {
-                    sttEngine.configureApi(s.effectiveSttBaseUrl, s.effectiveSttApiKey)
-                    val stop = sttEngine.stopRecording()
-                    if (!stop.hasAudio) {
-                        if (isTurnOwned(token, turnGen, requireActive = true)) {
-                            _state.value = CallState.READY
-                        }
-                        voice.fail(
-                            capture.recording,
-                            SttFailures.fromEmptyStop(stop, appContext.stringLookup())
-                        )
-                        return@launch
-                    }
-                    val recording = voice.markCaptured(capture, stop.durationMs, nextPhase = VoiceInputPhase.TRANSCRIBING)
-                    val stillOwned = synchronized(captureTransitionLock) {
-                        if (token == callToken && turnGen == turnGeneration && isActive() && _state.value != CallState.ENDING) {
-                            pendingCallTranscriptionId = recording.id
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    if (!stillOwned) {
-                        if (voice.detach(recording.id, VoiceOrigin.CHAT) == null) {
-                            voice.clearOrigin(recording.origin)
-                        }
-                        return@launch
-                    }
-                    voice.transcribe(
-                        recording = recording,
-                        transcriber = { file ->
-                            if (!isTurnOwned(token, turnGen, requireActive = true)) {
-                                throw CancellationException("Turn no longer active")
-                            }
-                            sttEngine.transcribeApi(
-                                audioFile = file,
-                                model = recording.model.ifBlank { s.sttApiModel },
-                                language = recording.language,
-                                contentType = recording.contentType
-                            )
-                        },
-                        onResult = { result ->
-                            if (result.isFailure) {
-                                synchronized(captureTransitionLock) {
-                                    if (pendingCallTranscriptionId == recording.id) {
-                                        pendingCallTranscriptionId = null
-                                    }
-                                    if (token == callToken &&
-                                        turnGen == turnGeneration &&
-                                        isActive() &&
-                                        _state.value != CallState.ENDING
-                                    ) {
-                                        _state.value = CallState.READY
-                                    }
-                                }
-                            }
-                        },
-                        onDeliver = { text, ack ->
-                            val turnJob = synchronized(captureTransitionLock) {
-                                if (pendingCallTranscriptionId == recording.id) {
-                                    pendingCallTranscriptionId = null
-                                }
-                                if (token == callToken &&
-                                    turnGen == turnGeneration &&
-                                    isActive() &&
-                                    _state.value != CallState.ENDING
-                                ) {
-                                    currentTurnJob?.cancel()
-                                    scope.launch(start = CoroutineStart.LAZY) {
-                                        finishTurn(text, expectedToken = token, expectedTurnGen = turnGen)
-                                    }.also { currentTurnJob = it }
-                                } else {
-                                    null
-                                }
-                            }
-                            if (turnJob != null) {
-                                ack(true)
-                                turnJob.start()
-                            } else {
-                                ack(false)
-                            }
-                        }
-                    )
+                    transcribeStoppedCapture(capture, s, token, turnGen)
                 } catch (e: CancellationException) {
-                    if (voice.state(capture.recording.origin).let {
-                            it.recordingId == capture.recording.id && it.phase == VoiceInputPhase.TRANSCRIBING
-                        }
-                    ) {
-                        if (voice.detach(capture.recording.id, VoiceOrigin.CHAT) == null) {
-                            voice.clearOrigin(capture.recording.origin)
-                        }
-                    }
+                    detachTranscribingIfCurrent(capture.recording)
                     throw e
                 }
             }.also { currentTurnJob = it }
         }
         jobToStart.start()
+    }
+
+    private suspend fun transcribeStoppedCapture(
+        capture: VoiceCapture,
+        s: Settings,
+        token: Long,
+        turnGen: Long
+    ) {
+        sttEngine.configureApi(s.effectiveSttBaseUrl, s.effectiveSttApiKey)
+        val stop = sttEngine.stopRecording()
+        if (!stop.hasAudio) {
+            if (isTurnOwned(token, turnGen, requireActive = true)) {
+                _state.value = CallState.READY
+            }
+            voice.fail(capture.recording, SttFailures.fromEmptyStop(stop, appContext.stringLookup()))
+            return
+        }
+        val recording = voice.markCaptured(capture, stop.durationMs, nextPhase = VoiceInputPhase.TRANSCRIBING)
+        val stillOwned = synchronized(captureTransitionLock) {
+            if (token == callToken && turnGen == turnGeneration && isActive() && _state.value != CallState.ENDING) {
+                pendingCallTranscriptionId = recording.id
+                true
+            } else {
+                false
+            }
+        }
+        if (!stillOwned) {
+            if (voice.detach(recording.id, VoiceOrigin.CHAT) == null) {
+                voice.clearOrigin(recording.origin)
+            }
+            return
+        }
+        voice.transcribe(
+            recording = recording,
+            transcriber = { file ->
+                if (!isTurnOwned(token, turnGen, requireActive = true)) {
+                    throw CancellationException("Turn no longer active")
+                }
+                sttEngine.transcribeApi(
+                    audioFile = file,
+                    model = recording.model.ifBlank { s.sttApiModel },
+                    language = recording.language,
+                    contentType = recording.contentType
+                )
+            },
+            onResult = { result -> onStopMicTranscriptionResult(result, recording.id, token, turnGen) },
+            onDeliver = { text, ack -> deliverStopMicTranscript(text, recording.id, token, turnGen, ack) }
+        )
+    }
+
+    private fun onStopMicTranscriptionResult(
+        result: Result<String>,
+        recordingId: String,
+        token: Long,
+        turnGen: Long
+    ) {
+        if (!result.isFailure) return
+        synchronized(captureTransitionLock) {
+            if (pendingCallTranscriptionId == recordingId) {
+                pendingCallTranscriptionId = null
+            }
+            if (token == callToken && turnGen == turnGeneration && isActive() && _state.value != CallState.ENDING) {
+                _state.value = CallState.READY
+            }
+        }
+    }
+
+    private fun deliverStopMicTranscript(
+        text: String,
+        recordingId: String,
+        token: Long,
+        turnGen: Long,
+        ack: (Boolean) -> Unit
+    ) {
+        val turnJob = synchronized(captureTransitionLock) {
+            if (pendingCallTranscriptionId == recordingId) {
+                pendingCallTranscriptionId = null
+            }
+            if (token == callToken && turnGen == turnGeneration && isActive() && _state.value != CallState.ENDING) {
+                currentTurnJob?.cancel()
+                scope.launch(start = CoroutineStart.LAZY) {
+                    finishTurn(text, expectedToken = token, expectedTurnGen = turnGen)
+                }.also { currentTurnJob = it }
+            } else {
+                null
+            }
+        }
+        if (turnJob != null) {
+            ack(true)
+            turnJob.start()
+        } else {
+            ack(false)
+        }
     }
 
     /**
@@ -1286,8 +1323,6 @@ class CallSessionController(
                         reportSpeechFailure(result.failure, isReply = true, failedText = failure.text)
                     }
                 }
-            } catch (e: CancellationException) {
-                throw e
             } finally {
                 if (isCallCurrent(token) && speechGen == speechGeneration && _state.value == CallState.SPEAKING) {
                     _state.value = previousState.takeIf { it == CallState.WAITING_USER } ?: CallState.READY
@@ -1321,13 +1356,7 @@ class CallSessionController(
 
         // API STT (Whisper-class) output is already punctuated and cased —
         // cleanText is redundant there and would cost an extra LLM round-trip.
-        val cleanedText = if (s.sttProvider == AudioProvider.ANDROID) {
-            val llmClient = buildClient()
-            val navModel = s.navigatorModel.ifEmpty { s.model }
-            llmClient?.cleanText(text, navModel, language) ?: text
-        } else {
-            text
-        }
+        val cleanedText = cleanTurnTranscript(text, s, language)
         if (!isTurnOwned(token, expectedTurnGen, requireActive = false)) return
 
         addTranscript(MessageKind.USER, cleanedText)
@@ -1353,50 +1382,10 @@ class CallSessionController(
 
         var endedCall = false
         try {
-            try {
-                eng.run(AgentMode.OPERATOR)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val msg = friendlyAgentError(e, appContext.stringLookup())
-                reportError(msg)
-                pendingReply = msg
-            }
-
+            runAgentTurn(eng)
             val reply = pendingReply ?: return
             if (!isCallCurrent(token) || expectedTurnGen != turnGeneration) return
-            _state.value = CallState.SPEAKING
-            when (val result = speakImportant(reply, language, token)) {
-                is TtsResult.Success -> {
-                    if (!isCallCurrent(token) || expectedTurnGen != turnGeneration) return
-                    _ttsFailure.value = null
-                    triggerEndVibration()
-                    if (autoEndOnReply) {
-                        endedCall = true
-                        endCall()
-                    }
-                }
-                is TtsResult.Cancelled -> Unit
-                is TtsResult.Failure -> {
-                    if (!isCallCurrent(token) || expectedTurnGen != turnGeneration) return
-                    val preserveHandsFreeFailure = autoEndOnReply
-                    if (preserveHandsFreeFailure) {
-                        // Never auto-close a wake-word call when the reply went
-                        // unread: keep the transcript + Retry card open and pause
-                        // auto-listen so the mic doesn't immediately reopen.
-                        autoEndOnReply = false
-                        handsFree = false
-                        handsFreeAutoListen?.cancel()
-                        handsFreeAutoListen = null
-                    }
-                    reportSpeechFailure(
-                        result.failure,
-                        isReply = true,
-                        failedText = reply,
-                        includeUnreadReply = preserveHandsFreeFailure
-                    )
-                }
-            }
+            endedCall = speakTurnReply(reply, language, token, expectedTurnGen)
         } finally {
             onActionRingColor(null)
             if (!endedCall && isCallCurrent(token) && expectedTurnGen == turnGeneration &&
@@ -1405,6 +1394,66 @@ class CallSessionController(
                 _state.value = CallState.READY
             }
         }
+    }
+
+    private suspend fun cleanTurnTranscript(text: String, s: Settings, language: Language): String {
+        if (s.sttProvider != AudioProvider.ANDROID) return text
+        val llmClient = buildClient()
+        val navModel = s.navigatorModel.ifEmpty { s.model }
+        return llmClient?.cleanText(text, navModel, language) ?: text
+    }
+
+    private suspend fun runAgentTurn(eng: AgentEngine) {
+        try {
+            eng.run(AgentMode.OPERATOR)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val msg = friendlyAgentError(e, appContext.stringLookup())
+            reportError(msg)
+            pendingReply = msg
+        }
+    }
+
+    private suspend fun speakTurnReply(
+        reply: String,
+        language: Language,
+        token: Long,
+        expectedTurnGen: Long
+    ): Boolean {
+        _state.value = CallState.SPEAKING
+        when (val result = speakImportant(reply, language, token)) {
+            is TtsResult.Success -> {
+                if (!isCallCurrent(token) || expectedTurnGen != turnGeneration) return false
+                _ttsFailure.value = null
+                triggerEndVibration()
+                if (autoEndOnReply) {
+                    endCall()
+                    return true
+                }
+            }
+            is TtsResult.Cancelled -> Unit
+            is TtsResult.Failure -> {
+                if (!isCallCurrent(token) || expectedTurnGen != turnGeneration) return false
+                val preserveHandsFreeFailure = autoEndOnReply
+                if (preserveHandsFreeFailure) {
+                    // Never auto-close a wake-word call when the reply went
+                    // unread: keep the transcript + Retry card open and pause
+                    // auto-listen so the mic doesn't immediately reopen.
+                    autoEndOnReply = false
+                    handsFree = false
+                    handsFreeAutoListen?.cancel()
+                    handsFreeAutoListen = null
+                }
+                reportSpeechFailure(
+                    result.failure,
+                    isReply = true,
+                    failedText = reply,
+                    includeUnreadReply = preserveHandsFreeFailure
+                )
+            }
+        }
+        return false
     }
 
     /**
@@ -1791,11 +1840,7 @@ class CallSessionController(
         val voice = if (s.ttsProvider.isApiBased()) {
             s.ttsVoice.ifBlank {
                 if (ttsEngine.apiTtsModels.isEmpty()) {
-                    try {
-                        ttsEngine.refreshApiModelsResult()
-                    } catch (e: CancellationException) {
-                        throw e
-                    }
+                    ttsEngine.refreshApiModelsResult()
                     currentCoroutineContext().ensureActive()
                     // Stop/End may have fired while model discovery suspended, before
                     // TtsEngine claimed a request. Never start speaking afterward.

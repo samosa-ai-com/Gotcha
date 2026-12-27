@@ -47,7 +47,6 @@ import com.gotcha.audio.AudioProvider
 import com.gotcha.audio.ModelCategory
 import com.gotcha.audio.SttFailures
 import com.gotcha.audio.TtsFailures
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.gotcha.auth.GoogleSignIn
 import com.gotcha.auth.ReferralClipboardHelper
 import com.gotcha.auth.SamosaAuthManager
@@ -134,6 +133,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import android.provider.Settings as AndroidSettings
 
 enum class Route { HOME, SETTINGS, CONNECTORS, ACCOUNT, INBOX, CHAT_ASSETS, SCHEDULED, SECOND_BRAIN }
@@ -1959,61 +1959,46 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun discoverAudioModels(s: Settings): AudioModelDiscoveryResult {
-        val lookup = stringLookup()
-        fun validateBase(provider: AudioProvider, base: String, isTts: Boolean): String? = when (provider) {
-            AudioProvider.SAMOSA_AI -> if (base.isBlank()) {
-                if (isTts) {
-                    getString(R.string.tts_error_samosa_auth)
-                } else {
-                    getString(R.string.speech_models_config_incomplete)
-                }
-            } else {
-                null
-            }
-            AudioProvider.API -> when {
-                base.isBlank() -> if (isTts) {
-                    getString(R.string.tts_error_api_url_missing)
-                } else {
-                    getString(R.string.speech_models_config_incomplete)
-                }
-                base.trim().toHttpUrlOrNull() == null -> getString(R.string.speech_api_url_invalid)
-                else -> null
-            }
-            else -> null
-        }
-
-        val ttsBase = if (s.ttsProvider.isApiBased()) s.effectiveTtsBaseUrl.trim() else ""
-        val sttBase = if (s.sttProvider.isApiBased()) s.effectiveSttBaseUrl.trim() else ""
-        val ttsValidation = validateBase(s.ttsProvider, ttsBase, isTts = true)
-        val sttValidation = validateBase(s.sttProvider, sttBase, isTts = false)
-        val ttsReady = s.ttsProvider.isApiBased() && ttsValidation == null
-        val sttReady = s.sttProvider.isApiBased() && sttValidation == null
-
-        fun fetch(base: String, key: String): Result<List<AudioModel>> = AudioApi(
-            baseUrl = base,
-            apiKey = key,
-            timeoutSeconds = AudioApi.DEFAULT_SPEECH_TIMEOUT_SECONDS,
-            connectTimeoutSeconds = AudioApi.DEFAULT_SPEECH_CONNECT_TIMEOUT_SECONDS,
-            callTimeoutSeconds = AudioApi.DEFAULT_SPEECH_CALL_TIMEOUT_SECONDS,
-            onUnauthorized = { this@MainActivity.runOnUiThread { onSamosaUnauthorized() } }
-        ).listAudioModelsResult()
-
-        val sharedResult = if (ttsReady && sttReady && ttsBase == sttBase) {
-            fetch(ttsBase, s.effectiveTtsApiKey)
+    private fun validateAudioBaseUrl(provider: AudioProvider, base: String, isTts: Boolean): String? = when (provider) {
+        AudioProvider.SAMOSA_AI -> if (base.isBlank()) {
+            getString(if (isTts) R.string.tts_error_samosa_auth else R.string.speech_models_config_incomplete)
         } else {
             null
         }
-        val ttsResult = when {
-            !ttsReady -> null
-            sharedResult != null -> sharedResult
-            else -> fetch(ttsBase, s.effectiveTtsApiKey)
+        AudioProvider.API -> when {
+            base.isBlank() -> getString(
+                if (isTts) R.string.tts_error_api_url_missing else R.string.speech_models_config_incomplete
+            )
+            base.trim().toHttpUrlOrNull() == null -> getString(R.string.speech_api_url_invalid)
+            else -> null
         }
-        val sttResult = when {
-            !sttReady -> null
-            sharedResult != null -> sharedResult
-            else -> fetch(sttBase, s.effectiveSttApiKey)
+        else -> null
+    }
+
+    private fun fetchAudioModels(base: String, key: String): Result<List<AudioModel>> = AudioApi(
+        baseUrl = base,
+        apiKey = key,
+        timeoutSeconds = AudioApi.DEFAULT_SPEECH_TIMEOUT_SECONDS,
+        connectTimeoutSeconds = AudioApi.DEFAULT_SPEECH_CONNECT_TIMEOUT_SECONDS,
+        callTimeoutSeconds = AudioApi.DEFAULT_SPEECH_CALL_TIMEOUT_SECONDS,
+        onUnauthorized = { runOnUiThread { onSamosaUnauthorized() } }
+    ).listAudioModelsResult()
+
+    private fun discoverAudioModels(s: Settings): AudioModelDiscoveryResult {
+        val lookup = stringLookup()
+        val ttsBase = if (s.ttsProvider.isApiBased()) s.effectiveTtsBaseUrl.trim() else ""
+        val sttBase = if (s.sttProvider.isApiBased()) s.effectiveSttBaseUrl.trim() else ""
+        val ttsValidation = validateAudioBaseUrl(s.ttsProvider, ttsBase, isTts = true)
+        val sttValidation = validateAudioBaseUrl(s.sttProvider, sttBase, isTts = false)
+        val ttsReady = s.ttsProvider.isApiBased() && ttsValidation == null
+        val sttReady = s.sttProvider.isApiBased() && sttValidation == null
+        val sharedResult = if (ttsReady && sttReady && ttsBase == sttBase) {
+            fetchAudioModels(ttsBase, s.effectiveTtsApiKey)
+        } else {
+            null
         }
+        val ttsResult = if (ttsReady) sharedResult ?: fetchAudioModels(ttsBase, s.effectiveTtsApiKey) else null
+        val sttResult = if (sttReady) sharedResult ?: fetchAudioModels(sttBase, s.effectiveSttApiKey) else null
         val ttsModels = ttsResult?.getOrNull()?.filter { it.category == ModelCategory.TTS }.orEmpty()
         val sttModels = sttResult?.getOrNull()?.filter { it.category == ModelCategory.STT }.orEmpty()
         val ttsError = ttsValidation ?: ttsResult?.exceptionOrNull()?.let { err ->

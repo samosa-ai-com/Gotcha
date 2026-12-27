@@ -3,7 +3,6 @@ package com.gotcha.agent
 import android.app.Application
 import android.os.Looper
 import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import androidx.test.core.app.ApplicationProvider
 import com.gotcha.audio.AudioProvider
@@ -34,7 +33,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowTextToSpeech
-import java.lang.reflect.Field
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -161,7 +159,9 @@ class ChatViewModelTtsFailureTest {
             it.copy(ttsProvider = AudioProvider.API, ttsApiBaseUrl = mock.url("/v1").toString(), ttsApiModel = "kokoro")
         }
         viewModel.retrySpeaking()
-        assertTrue(await { played && viewModel.uiState.value.ttsFailure == null && !viewModel.uiState.value.isSpeaking })
+        assertTrue(
+            await { played && viewModel.uiState.value.ttsFailure == null && !viewModel.uiState.value.isSpeaking }
+        )
     }
 
     @Test

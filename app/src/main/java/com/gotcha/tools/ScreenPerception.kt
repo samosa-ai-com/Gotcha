@@ -94,12 +94,17 @@ object ScreenPerception {
             }
             val bytes = if (direct == null && allowFallback && !secureWindow) {
                 captureRawBytes(useAccessibility = false)
-            } else null
+            } else {
+                null
+            }
             val bitmap = direct ?: bytes?.let {
-                BitmapFactory.decodeByteArray(it, 0, it.size, BitmapFactory.Options().apply {
-                    inMutable = drawGrid
-                    inScaled = false
-                })
+                BitmapFactory.decodeByteArray(
+                    it, 0, it.size,
+                    BitmapFactory.Options().apply {
+                        inMutable = drawGrid
+                        inScaled = false
+                    }
+                )
             } ?: return null
             val originalSize = bytes?.size?.toLong() ?: bitmap.byteCount.toLong()
             val output = ByteArrayOutputStream()
@@ -136,7 +141,10 @@ object ScreenPerception {
     internal suspend fun saveNavigationDebugFrame(context: android.content.Context, screenshot: CompressedScreenshot) {
         withContext(Dispatchers.IO) {
             try {
-                writeNavigationDebugFrame(navigationDebugDirectory(context), Base64.decode(screenshot.base64, Base64.NO_WRAP))
+                writeNavigationDebugFrame(
+                    navigationDebugDirectory(context),
+                    Base64.decode(screenshot.base64, Base64.NO_WRAP)
+                )
             } catch (e: Exception) {
                 Log.w("ScreenCapture", "Failed to save navigation diagnostics", e)
             }
@@ -225,7 +233,11 @@ object ScreenPerception {
                 val elements = mutableListOf<UiElement>()
                 collectElements(root, elements, maxElements)
                 if (revision != service.windowGeneration.get() || service !== GotchaAccessibilityService.instance) return null
-                Observation(id, WindowIdentity(service.connectionId, root.windowId, pkg, width, height, revision), elements)
+                Observation(
+                    id,
+                    WindowIdentity(service.connectionId, root.windowId, pkg, width, height, revision),
+                    elements
+                )
             } finally {
                 root.recycle()
             }
@@ -240,12 +252,16 @@ object ScreenPerception {
             appendLine("[Screen State] observation_id=${observation.id}, package=${observation.packageName}")
             appendLine("Display: ${observation.width} x ${observation.height} native pixels.")
             if (screenshot != null) {
-                appendLine("Image: ${screenshot.width} x ${screenshot.height}. " +
-                    if (observation.elements.isEmpty()) "Coordinate grid." else "Numbered element boxes.")
+                appendLine(
+                    "Image: ${screenshot.width} x ${screenshot.height}. " +
+                        if (observation.elements.isEmpty()) "Coordinate grid." else "Numbered element boxes."
+                )
             } else {
                 appendLine("Image unavailable. Use the hierarchy.")
             }
-            appendLine("UI element bounds are in native pixels. Coordinates default to [0, 1000] normalized to the full display.")
+            appendLine(
+                "UI element bounds are in native pixels. Coordinates default to [0, 1000] normalized to the full display."
+            )
             appendLine(observation.hierarchy())
         }
 
@@ -276,104 +292,6 @@ object ScreenPerception {
         val pkg = root.packageName?.toString()
         root.recycle()
         return pkg
-    }
-
-    private fun drawCoordinateGrid(bitmap: Bitmap): Bitmap {
-        val canvas = Canvas(bitmap)
-        val w = bitmap.width.toFloat()
-        val h = bitmap.height.toFloat()
-        val divisions = 10
-
-        val linePaint = Paint().apply {
-            color = Color.argb(60, 180, 180, 200)
-            strokeWidth = 1.5f
-            isAntiAlias = true
-        }
-        val labelPaint = Paint().apply {
-            color = Color.argb(160, 255, 255, 255)
-            textSize = 20f
-            isAntiAlias = true
-            setShadowLayer(2f, 1f, 1f, Color.argb(128, 0, 0, 0))
-        }
-
-        for (i in 0..divisions) {
-            val x = w * i / divisions
-            val y = h * i / divisions
-            canvas.drawLine(x, 0f, x, h, linePaint)
-            canvas.drawLine(0f, y, w, y, linePaint)
-
-            val labelX = (i * 100).toString()
-            val labelY = (i * 100).toString()
-            if (i > 0 && i < divisions) {
-                canvas.drawText(labelX, x - 10f, h - 6f, labelPaint)
-                canvas.drawText(labelY, 4f, y - 6f, labelPaint)
-            }
-            canvas.drawText("0", 4f, h - 6f, labelPaint)
-            canvas.drawText("1000", w - 42f, h - 6f, labelPaint)
-            canvas.drawText("1000", 4f, 16f, labelPaint)
-        }
-
-        val centerPaint = Paint().apply {
-            color = Color.argb(100, 255, 200, 50)
-            strokeWidth = 2f
-        }
-        val cx = w / 2
-        val cy = h / 2
-        canvas.drawCircle(cx, cy, 8f, centerPaint)
-
-        return bitmap
-    }
-
-    private fun drawElementOverlays(bitmap: Bitmap, elements: List<UiElement>): Bitmap {
-        val canvas = Canvas(bitmap)
-
-        val boxPaint = Paint().apply {
-            color = Color.argb(120, 255, 50, 50)
-            style = Paint.Style.STROKE
-            strokeWidth = 3f
-        }
-        val labelBgPaint = Paint().apply {
-            color = Color.argb(220, 0, 0, 0)
-            style = Paint.Style.FILL
-        }
-        val textPaint = Paint().apply {
-            color = Color.WHITE
-            textSize = 28f
-            isAntiAlias = true
-            setShadowLayer(2f, 1f, 1f, Color.argb(255, 0, 0, 0))
-        }
-
-        // Draw boxes and tags
-        for (el in elements) {
-            val parts = el.bounds.split(",").mapNotNull { it.trim().toIntOrNull() }
-            if (parts.size == 4) {
-                val left = parts[0].toFloat()
-                val top = parts[1].toFloat()
-                val right = parts[2].toFloat()
-                val bottom = parts[3].toFloat()
-
-                // Draw bounding box
-                canvas.drawRect(left, top, right, bottom, boxPaint)
-
-                // Draw label [Index] at the top-left of the box
-                val label = "[${el.index}]"
-                val textWidth = textPaint.measureText(label)
-                val fontMetrics = textPaint.fontMetrics
-                val textHeight = fontMetrics.descent - fontMetrics.ascent
-
-                // Keep label within bounds
-                val bgLeft = left
-                var bgTop = top - textHeight - 4f
-                if (bgTop < 0) bgTop = top // If goes off top edge, push inside the box
-
-                val bgRight = bgLeft + textWidth + 8f
-                val bgBottom = bgTop + textHeight + 8f
-
-                canvas.drawRect(bgLeft, bgTop, bgRight, bgBottom, labelBgPaint)
-                canvas.drawText(label, bgLeft + 4f, bgBottom - fontMetrics.descent - 4f, textPaint)
-            }
-        }
-        return bitmap
     }
 
     /** Public entry point: capture raw screenshot PNG bytes. */
@@ -524,4 +442,102 @@ object ScreenPerception {
             }
         }
     }
+}
+
+private fun drawCoordinateGrid(bitmap: Bitmap): Bitmap {
+    val canvas = Canvas(bitmap)
+    val w = bitmap.width.toFloat()
+    val h = bitmap.height.toFloat()
+    val divisions = 10
+
+    val linePaint = Paint().apply {
+        color = Color.argb(60, 180, 180, 200)
+        strokeWidth = 1.5f
+        isAntiAlias = true
+    }
+    val labelPaint = Paint().apply {
+        color = Color.argb(160, 255, 255, 255)
+        textSize = 20f
+        isAntiAlias = true
+        setShadowLayer(2f, 1f, 1f, Color.argb(128, 0, 0, 0))
+    }
+
+    for (i in 0..divisions) {
+        val x = w * i / divisions
+        val y = h * i / divisions
+        canvas.drawLine(x, 0f, x, h, linePaint)
+        canvas.drawLine(0f, y, w, y, linePaint)
+
+        val labelX = (i * 100).toString()
+        val labelY = (i * 100).toString()
+        if (i > 0 && i < divisions) {
+            canvas.drawText(labelX, x - 10f, h - 6f, labelPaint)
+            canvas.drawText(labelY, 4f, y - 6f, labelPaint)
+        }
+        canvas.drawText("0", 4f, h - 6f, labelPaint)
+        canvas.drawText("1000", w - 42f, h - 6f, labelPaint)
+        canvas.drawText("1000", 4f, 16f, labelPaint)
+    }
+
+    val centerPaint = Paint().apply {
+        color = Color.argb(100, 255, 200, 50)
+        strokeWidth = 2f
+    }
+    val cx = w / 2
+    val cy = h / 2
+    canvas.drawCircle(cx, cy, 8f, centerPaint)
+
+    return bitmap
+}
+
+private fun drawElementOverlays(bitmap: Bitmap, elements: List<ScreenPerception.UiElement>): Bitmap {
+    val canvas = Canvas(bitmap)
+
+    val boxPaint = Paint().apply {
+        color = Color.argb(120, 255, 50, 50)
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+    }
+    val labelBgPaint = Paint().apply {
+        color = Color.argb(220, 0, 0, 0)
+        style = Paint.Style.FILL
+    }
+    val textPaint = Paint().apply {
+        color = Color.WHITE
+        textSize = 28f
+        isAntiAlias = true
+        setShadowLayer(2f, 1f, 1f, Color.argb(255, 0, 0, 0))
+    }
+
+    // Draw boxes and tags
+    for (el in elements) {
+        val parts = el.bounds.split(",").mapNotNull { it.trim().toIntOrNull() }
+        if (parts.size == 4) {
+            val left = parts[0].toFloat()
+            val top = parts[1].toFloat()
+            val right = parts[2].toFloat()
+            val bottom = parts[3].toFloat()
+
+            // Draw bounding box
+            canvas.drawRect(left, top, right, bottom, boxPaint)
+
+            // Draw label [Index] at the top-left of the box
+            val label = "[${el.index}]"
+            val textWidth = textPaint.measureText(label)
+            val fontMetrics = textPaint.fontMetrics
+            val textHeight = fontMetrics.descent - fontMetrics.ascent
+
+            // Keep label within bounds
+            val bgLeft = left
+            var bgTop = top - textHeight - 4f
+            if (bgTop < 0) bgTop = top // If goes off top edge, push inside the box
+
+            val bgRight = bgLeft + textWidth + 8f
+            val bgBottom = bgTop + textHeight + 8f
+
+            canvas.drawRect(bgLeft, bgTop, bgRight, bgBottom, labelBgPaint)
+            canvas.drawText(label, bgLeft + 4f, bgBottom - fontMetrics.descent - 4f, textPaint)
+        }
+    }
+    return bitmap
 }

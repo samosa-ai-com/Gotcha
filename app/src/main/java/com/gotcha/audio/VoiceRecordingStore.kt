@@ -152,79 +152,12 @@ class VoiceRecordingStore(
         val sidecars = root.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray()
         val claimed = mutableSetOf<String>()
 
-        sidecars.forEach { sidecar ->
-            val recording = read(sidecar)
-            if (recording == null) {
-                // Corrupt JSON: keep the bytes for diagnosis, rebuild from audio.
-                runCatching { sidecar.renameTo(File(root, sidecar.name + ".corrupt")) }
-                return@forEach
-            }
-            val audio = audioFile(recording)
-            claimed += recording.fileName
-            when {
-                !recording.hasAudio -> write(retireRecognizerRecording(recording))
-                audio.isFile && audio.length() > 0 -> write(settle(recording))
-                recording.state == VoiceRecordingState.FAILED -> {
-                    // A failure the user has not acted on yet. It is kept even
-                    // when the file is gone or the recorder never started: the
-                    // card explains it, and only Cancel may discard it.
-                    write(
-                        if (recording.failure != null) {
-                            recording
-                        } else {
-                            // A FAILED entry with no reason on disk is still a
-                            // failure the user must see and dismiss, so give it
-                            // the honest one rather than a phantom silent card.
-                            recording.copy(
-                                failure = StoredFailure(
-                                    type = if (recording.hasAudio) {
-                                        SttFailureType.MISSING_AUDIO.name
-                                    } else {
-                                        SttFailureType.UNKNOWN.name
-                                    },
-                                    provider = recording.provider
-                                )
-                            )
-                        }
-                    )
-                }
-                recording.failure != null -> write(
-                    recording.copy(state = VoiceRecordingState.FAILED)
-                )
-                recording.state == VoiceRecordingState.TRANSCRIBED && recording.partialTranscript.isNotBlank() ->
-                    write(recording)
-                else -> {
-                    // Nothing was captured and nothing failed before the
-                    // process died: there is no audio and no transcript to
-                    // keep, so the metadata goes rather than a phantom card.
-                    runCatching { sidecar.delete() }
-                }
-            }
-        }
+        sidecars.forEach { sidecar -> recoverSidecar(sidecar, claimed) }
 
         root.listFiles { f -> f.isFile && f.extension.lowercase() in audioExtensions }
             .orEmpty()
             .filter { it.name !in claimed }
-            .forEach { orphan ->
-                if (orphan.length() == 0L) {
-                    // A file reserved by a recorder that never wrote a sample
-                    // and whose sidecar is gone: nothing to recover.
-                    runCatching { orphan.delete() }
-                    return@forEach
-                }
-                val recording = VoiceRecording(
-                    // The file name is unique in the directory, so it is the
-                    // id: two orphans with the same basename (`memo.m4a`,
-                    // `memo.wav`) can never resolve to each other's audio.
-                    id = orphan.name,
-                    origin = VoiceOrigin.RECOVERED,
-                    fileName = orphan.name,
-                    contentType = contentTypeFor(orphan.extension),
-                    createdAtMs = orphan.lastModified().takeIf { it > 0 } ?: clock(),
-                    state = VoiceRecordingState.READY
-                )
-                write(recording)
-            }
+            .forEach { orphan -> recoverOrphan(orphan) }
 
         // Bounded diagnostics: unreadable sidecars are useful for a while, but
         // they must not accumulate on the user's storage forever.
@@ -234,6 +167,53 @@ class VoiceRecordingStore(
             .orEmpty()
             .mapNotNull { read(it) }
             .sortedByDescending { it.createdAtMs }
+    }
+
+    private fun recoverSidecar(sidecar: File, claimed: MutableSet<String>) {
+        val recording = read(sidecar)
+        if (recording == null) {
+            // Corrupt JSON: keep the bytes for diagnosis, rebuild from audio.
+            runCatching { sidecar.renameTo(File(root, sidecar.name + ".corrupt")) }
+            return
+        }
+        val audio = audioFile(recording)
+        claimed += recording.fileName
+        when {
+            !recording.hasAudio -> write(retireRecognizerRecording(recording))
+            audio.isFile && audio.length() > 0 -> write(settle(recording))
+            recording.state == VoiceRecordingState.FAILED -> write(ensureFailureReason(recording))
+            recording.failure != null -> write(recording.copy(state = VoiceRecordingState.FAILED))
+            recording.state == VoiceRecordingState.TRANSCRIBED && recording.partialTranscript.isNotBlank() ->
+                write(recording)
+            else -> {
+                // Nothing was captured and nothing failed before the
+                // process died: there is no audio and no transcript to
+                // keep, so the metadata goes rather than a phantom card.
+                runCatching { sidecar.delete() }
+            }
+        }
+    }
+
+    private fun recoverOrphan(orphan: File) {
+        if (orphan.length() == 0L) {
+            // A file reserved by a recorder that never wrote a sample
+            // and whose sidecar is gone: nothing to recover.
+            runCatching { orphan.delete() }
+            return
+        }
+        write(
+            VoiceRecording(
+                // The file name is unique in the directory, so it is the id:
+                // two orphans with the same basename (`memo.m4a`, `memo.wav`)
+                // can never resolve to each other's audio.
+                id = orphan.name,
+                origin = VoiceOrigin.RECOVERED,
+                fileName = orphan.name,
+                contentType = contentTypeFor(orphan.extension),
+                createdAtMs = orphan.lastModified().takeIf { it > 0 } ?: clock(),
+                state = VoiceRecordingState.READY
+            )
+        )
     }
 
     /** Keeps the newest [MAX_CORRUPT_SIDECARS] unreadable sidecars; older ones are noise. */
@@ -295,40 +275,6 @@ class VoiceRecordingStore(
         }
     }
 
-    /** A completed or in-flight recording found at startup: recording was interrupted. */
-    private fun settle(recording: VoiceRecording): VoiceRecording = when (recording.state) {
-        VoiceRecordingState.RECORDING ->
-            recording.copy(state = VoiceRecordingState.READY)
-        VoiceRecordingState.TRANSCRIBING ->
-            recording.copy(
-                state = VoiceRecordingState.FAILED,
-                failure = StoredFailure(
-                    SttFailureType.UNKNOWN.name,
-                    detail = "interrupted",
-                    provider = recording.provider
-                )
-            )
-        else -> recording
-    }
-
-    /**
-     * Android `SpeechRecognizer` sessions have no audio stream; a READY entry
-     * for one can never be transcribed, so it becomes a plain failure the user
-     * can re-record from or cancel.
-     */
-    private fun retireRecognizerRecording(recording: VoiceRecording): VoiceRecording = when {
-        recording.state == VoiceRecordingState.TRANSCRIBED -> recording
-        recording.failure != null && recording.state == VoiceRecordingState.FAILED -> recording
-        else -> recording.copy(
-            state = VoiceRecordingState.FAILED,
-            failure = StoredFailure(
-                recording.failure?.type ?: SttFailureType.UNKNOWN.name,
-                detail = "interrupted",
-                provider = recording.provider
-            )
-        )
-    }
-
     companion object {
         private const val TAG = "VoiceRecordingStore"
 
@@ -367,4 +313,53 @@ class VoiceRecordingStore(
             else -> "audio/m4a"
         }
     }
+}
+
+private fun ensureFailureReason(recording: VoiceRecording): VoiceRecording {
+    // A failure the user has not acted on yet. It is kept even when the file
+    // is gone or the recorder never started: the card explains it, and only
+    // Cancel may discard it.
+    if (recording.failure != null) return recording
+    // A FAILED entry with no reason on disk is still a failure the user must
+    // see and dismiss, so give it the honest one rather than a phantom silent card.
+    return recording.copy(
+        failure = StoredFailure(
+            type = if (recording.hasAudio) SttFailureType.MISSING_AUDIO.name else SttFailureType.UNKNOWN.name,
+            provider = recording.provider
+        )
+    )
+}
+
+/** A completed or in-flight recording found at startup: recording was interrupted. */
+private fun settle(recording: VoiceRecording): VoiceRecording = when (recording.state) {
+    VoiceRecordingState.RECORDING ->
+        recording.copy(state = VoiceRecordingState.READY)
+    VoiceRecordingState.TRANSCRIBING ->
+        recording.copy(
+            state = VoiceRecordingState.FAILED,
+            failure = StoredFailure(
+                SttFailureType.UNKNOWN.name,
+                detail = "interrupted",
+                provider = recording.provider
+            )
+        )
+    else -> recording
+}
+
+/**
+ * Android `SpeechRecognizer` sessions have no audio stream; a READY entry
+ * for one can never be transcribed, so it becomes a plain failure the user
+ * can re-record from or cancel.
+ */
+private fun retireRecognizerRecording(recording: VoiceRecording): VoiceRecording = when {
+    recording.state == VoiceRecordingState.TRANSCRIBED -> recording
+    recording.failure != null && recording.state == VoiceRecordingState.FAILED -> recording
+    else -> recording.copy(
+        state = VoiceRecordingState.FAILED,
+        failure = StoredFailure(
+            recording.failure?.type ?: SttFailureType.UNKNOWN.name,
+            detail = "interrupted",
+            provider = recording.provider
+        )
+    )
 }

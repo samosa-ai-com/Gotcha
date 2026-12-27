@@ -4,6 +4,7 @@ import android.util.Log
 import com.gotcha.BuildConfig
 import com.gotcha.auth.SamosaAuthInterceptor
 import com.gotcha.util.GotchaLog
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -13,7 +14,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -49,7 +49,10 @@ class AudioHttpException(val code: Int, val body: String?) :
 class AudioEmptyException(detail: String) : IOException(detail)
 
 /** The models discovery endpoint returned an empty or malformed payload. */
-class AudioInvalidResponseException(detail: String) : IOException(detail)
+class AudioInvalidResponseException @JvmOverloads constructor(
+    detail: String,
+    cause: Throwable? = null
+) : IOException(detail, cause)
 
 /**
  * HTTP client for the audio API (STT + TTS).
@@ -137,13 +140,47 @@ class AudioApi(
     /** Fetch available models from the API and categorize them by the `task` field. */
     fun listAudioModels(): List<AudioModel> = listAudioModelsResult().getOrDefault(emptyList())
 
-    @Suppress("CyclomaticComplexMethod")
+    private fun parseModelsJsonObject(body: String): JsonObject = try {
+        jsonParser.parseToJsonElement(body) as? JsonObject
+    } catch (e: Exception) {
+        throw AudioInvalidResponseException("Invalid models JSON: ${e.message}", e)
+    } ?: throw AudioInvalidResponseException("Models response is not a JSON object")
+
+    private fun parseModelLanguages(modelObj: JsonObject): List<String> = when (val langElem = modelObj["language"]) {
+        is kotlinx.serialization.json.JsonArray -> langElem.mapNotNull { l ->
+            (l as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        }
+        is JsonPrimitive -> listOfNotNull(langElem.contentOrNull?.takeIf { it.isNotBlank() })
+        else -> emptyList()
+    }
+
+    private fun parseModelVoices(modelObj: JsonObject, category: ModelCategory): List<VoiceInfo> {
+        if (category != ModelCategory.TTS) return emptyList()
+        val arr = modelObj["voices"] as? kotlinx.serialization.json.JsonArray ?: return emptyList()
+        return arr.mapNotNull innerMap@{ v ->
+            when (v) {
+                is JsonObject -> {
+                    val vId = (v["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: (v["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: return@innerMap null
+                    VoiceInfo(
+                        id = vId,
+                        name = (v["name"] as? JsonPrimitive)?.contentOrNull ?: "",
+                        language = (v["language"] as? JsonPrimitive)?.contentOrNull ?: "",
+                        gender = (v["gender"] as? JsonPrimitive)?.contentOrNull ?: ""
+                    )
+                }
+                is JsonPrimitive -> {
+                    val vId = v.contentOrNull?.takeIf { it.isNotBlank() } ?: return@innerMap null
+                    VoiceInfo(id = vId)
+                }
+                else -> null
+            }
+        }
+    }
+
     private fun parseModelsResponse(body: String): List<AudioModel> {
-        val root = try {
-            jsonParser.parseToJsonElement(body) as? JsonObject
-        } catch (e: Exception) {
-            throw AudioInvalidResponseException("Invalid models JSON: ${e.message}")
-        } ?: throw AudioInvalidResponseException("Models response is not a JSON object")
+        val root = parseModelsJsonObject(body)
         val dataArr = try {
             root["data"]?.jsonArray
         } catch (_: Exception) {
@@ -155,36 +192,12 @@ class AudioApi(
             val task = modelObj["task"]?.jsonPrimitive?.contentOrNull
             val providerType = modelObj["provider_type"]?.jsonPrimitive?.contentOrNull
             val category = AudioModel.categorize(id, task, providerType)
-            val languages = when (val langElem = modelObj["language"]) {
-                is kotlinx.serialization.json.JsonArray -> langElem.mapNotNull { l ->
-                    (l as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-                }
-                is JsonPrimitive -> listOfNotNull(langElem.contentOrNull?.takeIf { it.isNotBlank() })
-                else -> emptyList()
-            }
-            val voices = if (category == ModelCategory.TTS) {
-                (modelObj["voices"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull innerMap@{ v ->
-                    when (v) {
-                        is JsonObject -> {
-                            val vId = (v["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-                                ?: (v["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-                                ?: return@innerMap null
-                            val vName = (v["name"] as? JsonPrimitive)?.contentOrNull ?: ""
-                            val vLang = (v["language"] as? JsonPrimitive)?.contentOrNull ?: ""
-                            val vGender = (v["gender"] as? JsonPrimitive)?.contentOrNull ?: ""
-                            VoiceInfo(id = vId, name = vName, language = vLang, gender = vGender)
-                        }
-                        is JsonPrimitive -> {
-                            val vId = v.contentOrNull?.takeIf { it.isNotBlank() } ?: return@innerMap null
-                            VoiceInfo(id = vId)
-                        }
-                        else -> null
-                    }
-                } ?: emptyList()
-            } else {
-                emptyList()
-            }
-            AudioModel(id = id, category = category, languages = languages, voices = voices)
+            AudioModel(
+                id = id,
+                category = category,
+                languages = parseModelLanguages(modelObj),
+                voices = parseModelVoices(modelObj, category)
+            )
         }
     }
 
@@ -291,16 +304,16 @@ class AudioApi(
         contentType: String,
         isCancelled: () -> Boolean = { false }
     ): Request {
-        if (!audioFile.isFile) {
-            throw FileNotFoundException("Recording not found: ${audioFile.name}")
+        val fileError = when {
+            !audioFile.isFile -> FileNotFoundException("Recording not found: ${audioFile.name}")
+            audioFile.length() == 0L -> AudioFileException(
+                SttFailureType.EMPTY_AUDIO,
+                "Recording '${audioFile.name}' is empty"
+            )
+            audioFile.length() > MAX_UPLOAD_BYTES -> AudioTooLargeException(audioFile.length(), MAX_UPLOAD_BYTES)
+            else -> null
         }
-        val length = audioFile.length()
-        if (length == 0L) {
-            throw AudioFileException(SttFailureType.EMPTY_AUDIO, "Recording '${audioFile.name}' is empty")
-        }
-        if (length > MAX_UPLOAD_BYTES) {
-            throw AudioTooLargeException(length, MAX_UPLOAD_BYTES)
-        }
+        if (fileError != null) throw fileError
         val url = "${baseUrl.trimEnd('/')}/audio/transcriptions"
         val boundary = "Boundary-${System.currentTimeMillis()}"
         val extraFields = mutableMapOf("model" to model)
@@ -426,8 +439,8 @@ class AudioApi(
             val errBody = response.body?.string()
             throw AudioHttpException(response.code, errBody)
         }
-        val bytes = response.body?.bytes() ?: throw AudioEmptyException("Empty audio response body")
-        if (bytes.isEmpty()) throw AudioEmptyException("Empty audio response body")
+        val bytes = response.body?.bytes()
+        if (bytes == null || bytes.isEmpty()) throw AudioEmptyException("Empty audio response body")
         return bytes
     }
 

@@ -71,7 +71,10 @@ class RunInProgressMarkerTest {
     fun `an interrupted navigation preserves uncertainty instead of asking to replay`() {
         val history = listOf(
             user("Open settings"),
-            ChatMessage(role = "assistant", toolCalls = listOf(ToolCall("nav", function = FunctionCall("navigate_app", "{}"))))
+            ChatMessage(
+                role = "assistant",
+                toolCalls = listOf(ToolCall("nav", function = FunctionCall("navigate_app", "{}")))
+            )
         )
 
         val result = closeOrphanedToolCalls(history).last()
