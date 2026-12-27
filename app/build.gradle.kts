@@ -66,8 +66,8 @@ android {
         applicationId = "com.gotcha"
         minSdk = 30
         targetSdk = 34
-        versionCode = 16
-        versionName = "2.1.4"
+        versionCode = 17
+        versionName = "2.1.5"
 
         // "github" or "fdroid": what code branches on (see `fdroid` above).
         buildConfigField("String", "CHANNEL", "\"$channel\"")

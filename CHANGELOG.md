@@ -3,8 +3,6 @@
 All notable changes to Gotcha are documented here.
 
 ## [Unreleased]
-
-## [2.1.4]
 ### Changed
 - **You see the whole email before it is sent.** The question lists everyone
   who gets it (To, Cc and Bcc), then the subject and the full message, which
@@ -23,9 +21,11 @@ All notable changes to Gotcha are documented here.
 - **The Terms match the app's license.** Section 3 used to forbid copying,
   changing or sharing the app, which the AGPL allows. It now says that the app
   is licensed under the AGPL and that the Terms limit none of those rights.
-- **Smaller release APKs.** Release builds now run R8, which removes unused
-  library code: the F-Droid APK drops from 77 MB to 21 MB. Class and method
-  names are kept, so crash reports stay readable.
+- **On-device navigation checks its work.** Gotcha looks at the screen again
+  after each step instead of acting on an old picture of it, and tells you when
+  a task was only partly done or was blocked. It asks for a special permission
+  once instead of repeating the question. Screenshots for debugging are now
+  saved only if you turn that on in Settings, and only the last 8 are kept.
 
 ### Fixed
 - **The first start no longer stalls after "I agree".** The tour read every
@@ -34,6 +34,19 @@ All notable changes to Gotcha are documented here.
 - **A text that was not sent is reported as not sent.** Gotcha now waits for
   the phone's answer and says why, for example when there is no mobile
   service. Before, it said "Sent" even when the network had refused the text.
+- **A voice message is no longer lost when it cannot be transcribed.** The
+  recording stays on the phone, and you can retry the same recording, use the
+  part that was understood, or cancel, which deletes it. This works in the
+  chat, in calls and in the side panel, and after the app was closed. Android's
+  own speech recognizer gives apps no recording, so there you speak again.
+- **You are told when Gotcha cannot read a reply aloud.** It says why, for
+  example no connection or no voice installed, and offers to try again.
+
+## [2.1.4]
+### Changed
+- **Smaller release APKs.** Release builds now run R8, which removes unused
+  library code: the F-Droid APK drops from 77 MB to 21 MB. Class and method
+  names are kept, so crash reports stay readable.
 
 ## [2.1.3]
 ### Changed
