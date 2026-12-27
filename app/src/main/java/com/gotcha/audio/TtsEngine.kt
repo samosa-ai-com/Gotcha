@@ -2,13 +2,23 @@ package com.gotcha.audio
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Build
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
+import com.gotcha.R
 import com.gotcha.i18n.Language
+import com.gotcha.i18n.StringLookup
+import com.gotcha.i18n.stringLookup
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,30 +26,326 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.util.concurrent.atomic.AtomicLong
+
+/** Override config for one API TTS request (e.g. testing unsaved Settings drafts without mutating state). */
+internal data class TtsApiOverride(
+    val provider: AudioProvider,
+    val baseUrl: String,
+    val apiKey: String
+)
+
+/** Active request token so stop/preemption cancels the owning HTTP call/playback and blocks stale completions. */
+internal class ActiveTtsRequest(val id: Long) {
+    @Volatile
+    var cancelled: Boolean = false
+        private set
+
+    @Volatile
+    private var cancelHook: (() -> Unit)? = null
+
+    fun setCancelHook(hook: (() -> Unit)?) {
+        val runNow: Boolean
+        synchronized(this) {
+            cancelHook = hook
+            runNow = cancelled && hook != null
+        }
+        if (runNow) runCatching { hook?.invoke() }
+    }
+
+    fun cancel() {
+        val hook: (() -> Unit)?
+        synchronized(this) {
+            cancelled = true
+            hook = cancelHook
+            cancelHook = null
+        }
+        runCatching { hook?.invoke() }
+    }
+}
+
+/** Injectable playback seam so unit tests can verify focus/write/timeout/release handling deterministically. */
+internal interface TtsAudioPlayer {
+    suspend fun play(
+        audio: ParsedPcmAudio,
+        request: ActiveTtsRequest,
+        strings: StringLookup,
+        timeoutSlackMs: Long
+    ): TtsResult
+
+    fun stopCurrent()
+}
+
+private class AndroidTtsAudioPlayer(private val context: Context) : TtsAudioPlayer {
+    @Volatile
+    private var currentTrack: AudioTrack? = null
+
+    @Volatile
+    private var playbackGate: CompletableDeferred<TtsResult>? = null
+
+    @Suppress("ReturnCount")
+    override suspend fun play(
+        audio: ParsedPcmAudio,
+        request: ActiveTtsRequest,
+        strings: StringLookup,
+        timeoutSlackMs: Long
+    ): TtsResult {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        val focusRequest = requestFocus(audioManager, attrs)
+        if (focusRequest == FOCUS_FAILED) {
+            return TtsResult.Failure(
+                TtsFailures.of(
+                    TtsFailureType.PLAYBACK,
+                    strings,
+                    detail = "audio focus denied",
+                    messageOverride = strings(R.string.tts_error_audio_focus)
+                )
+            )
+        }
+
+        var track: AudioTrack? = null
+        val done = CompletableDeferred<TtsResult>()
+        var outcome: TtsResult = TtsResult.Cancelled
+        try {
+            if (request.cancelled) return TtsResult.Cancelled
+            val channelMask = if (audio.channelCount == 2) {
+                AudioFormat.CHANNEL_OUT_STEREO
+            } else {
+                AudioFormat.CHANNEL_OUT_MONO
+            }
+            val minBuffer = AudioTrack.getMinBufferSize(
+                audio.sampleRateHz,
+                channelMask,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            if (minBuffer == AudioTrack.ERROR_BAD_VALUE || minBuffer == AudioTrack.ERROR) {
+                return TtsResult.Failure(
+                    TtsFailures.of(
+                        TtsFailureType.INVALID_AUDIO,
+                        strings,
+                        detail = "getMinBufferSize=$minBuffer",
+                        messageOverride = strings(R.string.tts_error_audio_unsupported)
+                    )
+                )
+            }
+            val bufferBytes = maxOf(audio.pcmData.size, minBuffer)
+            val built = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(audio.sampleRateHz)
+                        .setChannelMask(channelMask)
+                        .build()
+                )
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+            track = built
+            if (built.state != AudioTrack.STATE_INITIALIZED) {
+                return TtsResult.Failure(
+                    TtsFailures.of(
+                        TtsFailureType.PLAYBACK,
+                        strings,
+                        detail = "AudioTrack state=${built.state}"
+                    )
+                )
+            }
+            currentTrack = built
+            playbackGate = done
+            request.setCancelHook {
+                runCatching {
+                    built.pause()
+                    built.flush()
+                }
+                done.complete(TtsResult.Cancelled)
+            }
+            if (request.cancelled) return TtsResult.Cancelled
+
+            val markerStatus = built.setNotificationMarkerPosition(audio.frameCount)
+            if (markerStatus != AudioTrack.SUCCESS) {
+                return TtsResult.Failure(
+                    TtsFailures.of(
+                        TtsFailureType.PLAYBACK,
+                        strings,
+                        detail = "setNotificationMarkerPosition=$markerStatus"
+                    )
+                )
+            }
+            built.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
+                override fun onMarkerReached(t: AudioTrack?) {
+                    done.complete(TtsResult.Success)
+                }
+                override fun onPeriodicNotification(t: AudioTrack?) {}
+            })
+            val written = built.write(audio.pcmData, 0, audio.pcmData.size)
+            if (request.cancelled) return TtsResult.Cancelled
+            if (written < 0) {
+                return TtsResult.Failure(
+                    TtsFailures.of(
+                        TtsFailureType.PLAYBACK,
+                        strings,
+                        detail = "AudioTrack.write=$written"
+                    )
+                )
+            }
+            if (written < audio.pcmData.size) {
+                return TtsResult.Failure(
+                    TtsFailures.of(
+                        TtsFailureType.PLAYBACK,
+                        strings,
+                        detail = "AudioTrack short write ($written/${audio.pcmData.size})"
+                    )
+                )
+            }
+            built.play()
+            if (request.cancelled) return TtsResult.Cancelled
+            outcome = withTimeoutOrNull(audio.durationMs + timeoutSlackMs) {
+                done.await()
+            } ?: if (request.cancelled) {
+                TtsResult.Cancelled
+            } else {
+                TtsResult.Failure(
+                    TtsFailures.of(
+                        TtsFailureType.TIMEOUT,
+                        strings,
+                        detail = "playback marker timeout (${audio.durationMs}ms)",
+                        messageOverride = strings(R.string.tts_error_callback_timeout)
+                    )
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SecurityException) {
+            outcome = TtsResult.Failure(TtsFailures.of(TtsFailureType.PERMISSION, strings, detail = e.message))
+        } catch (e: Exception) {
+            outcome = if (request.cancelled) {
+                TtsResult.Cancelled
+            } else {
+                TtsResult.Failure(TtsFailures.of(TtsFailureType.PLAYBACK, strings, detail = e.message))
+            }
+        } finally {
+            request.setCancelHook(null)
+            val releaseError = releaseTrack(track)
+            abandonFocus(audioManager, focusRequest)
+            if (releaseError != null && !request.cancelled) {
+                try {
+                    Log.w("TtsEngine", "AudioTrack release failed", releaseError)
+                } catch (_: Throwable) {
+                }
+                if (outcome is TtsResult.Success) {
+                    return TtsResult.Failure(
+                        TtsFailures.of(
+                            TtsFailureType.PLAYBACK,
+                            strings,
+                            detail = "release failed: ${releaseError.message}"
+                        )
+                    )
+                }
+            }
+        }
+        return outcome
+    }
+
+    override fun stopCurrent() {
+        val track = currentTrack
+        val gate = playbackGate
+        try {
+            track?.pause()
+            track?.flush()
+        } catch (_: Exception) {
+        }
+        gate?.complete(TtsResult.Cancelled)
+    }
+
+    private fun releaseTrack(track: AudioTrack?): Exception? {
+        val target = track ?: return null
+        val err = try {
+            target.release()
+            null
+        } catch (e: Exception) {
+            e
+        }
+        if (currentTrack === target) {
+            currentTrack = null
+            playbackGate = null
+        }
+        return err
+    }
+
+    private fun requestFocus(audioManager: AudioManager?, attrs: AudioAttributes): Any? {
+        if (audioManager == null) return null
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(attrs)
+                    .build()
+                val res = audioManager.requestAudioFocus(req)
+                if (res == AudioManager.AUDIOFOCUS_REQUEST_FAILED) FOCUS_FAILED else req
+            } else {
+                @Suppress("DEPRECATION")
+                val res = audioManager.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
+                if (res == AudioManager.AUDIOFOCUS_REQUEST_FAILED) FOCUS_FAILED else LEGACY_FOCUS
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun abandonFocus(audioManager: AudioManager?, token: Any?) {
+        if (audioManager == null || token == null || token === FOCUS_FAILED) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && token is AudioFocusRequest) {
+                audioManager.abandonAudioFocusRequest(token)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(null)
+            }
+        }
+    }
+
+    private companion object {
+        val FOCUS_FAILED = Any()
+        val LEGACY_FOCUS = Any()
+    }
+}
 
 /**
  * Text-to-Speech engine supporting two providers:
  * - Android built-in (TextToSpeech API)
  * - API-based (OpenAI-compatible /v1/audio/speech)
  */
+@Suppress("TooManyFunctions", "LargeClass")
 class TtsEngine(
     private val context: Context,
     apiBaseUrl: String = "",
     apiKey: String = "",
     private val onUnauthorized: (() -> Unit)? = null
 ) {
-    private var audioApi: AudioApi? = if (apiBaseUrl.isNotBlank()) {
-        AudioApi(apiBaseUrl, apiKey, onUnauthorized = onUnauthorized)
-    } else {
-        null
-    }
+    private var configuredBaseUrl: String = apiBaseUrl.trim()
+    private var configuredApiKey: String = apiKey
+    private var configuredApiProvider: AudioProvider = AudioProvider.API
+    private var audioApi: AudioApi? = buildAudioApi(configuredBaseUrl, configuredApiKey)
+
     private var androidTts: TextToSpeech? = null
 
     @Volatile
     private var androidReady = false
 
     @Volatile
-    private var ttsInitGate = CompletableDeferred<Boolean>()
+    private var ttsInitGate = CompletableDeferred<Int>()
+
+    @Volatile
+    private var lastInitError: String? = null
 
     /** The engine [androidTts] was bound to ask for; blank = the phone's preferred one. */
     private var androidEngine = ""
@@ -54,16 +360,11 @@ class TtsEngine(
     private var requestedEngine = ""
     private val fallbackEngines = mutableMapOf<Language, String>()
 
-    @Volatile
-    private var currentTrack: AudioTrack? = null
-
-    @Volatile
-    private var playbackGate: CompletableDeferred<Unit>? = null
+    internal var trackPlayer: TtsAudioPlayer = AndroidTtsAudioPlayer(context)
 
     private val _isSpeaking = MutableStateFlow(false)
 
-    /** True while [speak] is playing audio — used to avoid the wake word hearing
-     *  the app's own speech and re-triggering itself. */
+    /** True while [speak] / [speakResult] is synthesizing or playing audio. */
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
     /** The models available from the API (empty if provider is Android). */
@@ -71,36 +372,77 @@ class TtsEngine(
         private set
 
     /**
-     * Set when the last [speak] used Android and found no installed voice for
-     * its [Language], so said nothing; null after any other speak. Read by
-     * Settings for the install prompt and by callers to say why nothing was
-     * read aloud.
+     * Set when the last owning speak used Android and found no installed voice for
+     * its [Language], so said nothing; null after any other owning speak.
      */
+    @Volatile
     var lastLanguageUnavailable: Language? = null
         private set
 
+    /** Structured failure from the last owning speak, or null after success/cancel. */
+    @Volatile
+    var lastFailure: TtsFailure? = null
+        private set
+
     /**
-     * Serializes Android speaks: engine hops rebind mid-path, and two
-     * overlapping speaks would otherwise strand each other's utterance gates
-     * and memoize under the wrong engine choice.
+     * Serializes all speaks (Android and API) so overlapping calls cannot
+     * interleave bindings, utterance listeners, AudioTrack handles, or speaking state.
      */
-    private val androidSpeakMutex = Mutex()
+    private val speakMutex = Mutex()
+    private val requestLock = Any()
+    private val nextRequestId = AtomicLong(0L)
+    private var currentRequest: ActiveTtsRequest? = null
 
     /** How long the requested engine gets to initialize before giving up. */
-    private val primaryBindTimeoutMs = 5000L
+    internal var primaryBindTimeoutMs = 5_000L
 
     /** Per candidate, matching the probe's fallback timeout. */
-    private val candidateBindTimeoutMs = 3000L
+    internal var candidateBindTimeoutMs = 3_000L
+
+    /** Maximum wait for `onStart` (or immediate completion/error) from Android TTS. */
+    internal var utteranceStartTimeoutMs = 10_000L
+
+    /** Last utterance ID sent to Android TTS (exposed for deterministic unit tests). */
+    @Volatile
+    internal var lastUtteranceId: String? = null
+        private set
+
+    /** Base wait for Android utterance completion, plus length-proportional allowance. */
+    internal var utteranceTimeoutBaseMs = 15_000L
+    internal var utteranceTimeoutPerCharMs = 200L
+    internal var utteranceTimeoutMaxMs = 180_000L
+
+    /** Slack after expected PCM duration waiting for AudioTrack marker callback. */
+    internal var playbackTimeoutSlackMs = 1_500L
 
     init {
         bindAndroidTts("")
     }
 
+    private fun strings(): StringLookup = context.stringLookup()
+
+    private fun str(@androidx.annotation.StringRes id: Int, vararg args: Any): String =
+        context.getString(id, *args)
+
+    private fun buildAudioApi(baseUrl: String, apiKey: String): AudioApi? {
+        val trimmed = baseUrl.trim()
+        if (trimmed.isBlank() || trimmed.toHttpUrlOrNull() == null) return null
+        return AudioApi(
+            baseUrl = trimmed,
+            apiKey = apiKey,
+            timeoutSeconds = AudioApi.DEFAULT_SPEECH_TIMEOUT_SECONDS,
+            connectTimeoutSeconds = AudioApi.DEFAULT_SPEECH_CONNECT_TIMEOUT_SECONDS,
+            callTimeoutSeconds = AudioApi.DEFAULT_SPEECH_CALL_TIMEOUT_SECONDS,
+            onUnauthorized = onUnauthorized
+        )
+    }
+
     /** Bind Android text-to-speech to [engine] (blank = the phone's), dropping any earlier binding. */
     private fun bindAndroidTts(engine: String) {
-        androidTts?.shutdown()
+        runCatching { androidTts?.shutdown() }
         androidReady = false
-        val gate = CompletableDeferred<Boolean>()
+        lastInitError = null
+        val gate = CompletableDeferred<Int>()
         ttsInitGate = gate
         androidEngine = engine
         androidTts = try {
@@ -109,38 +451,46 @@ class TtsEngine(
                 { status ->
                     // A binding replaced before it finished must not mark the new one ready.
                     if (gate === ttsInitGate) androidReady = status == TextToSpeech.SUCCESS
-                    gate.complete(status == TextToSpeech.SUCCESS)
+                    gate.complete(status)
                 },
                 engine.ifBlank { null }
             )
-        } catch (_: Exception) {
-            gate.complete(false)
+        } catch (e: Exception) {
+            lastInitError = e.message ?: e.javaClass.simpleName
+            gate.complete(INIT_EXCEPTION_STATUS)
             null
+        }
+    }
+
+    /** Discover TTS models from the API, preserving HTTP/network/format errors. */
+    suspend fun refreshApiModelsResult(): Result<List<AudioModel>> = withContext(Dispatchers.IO) {
+        val api = audioApi ?: return@withContext Result.failure(
+            TtsFailureException(
+                configFailureForMissingApi(configuredApiProvider, configuredBaseUrl)
+            )
+        )
+        api.listAudioModelsResult().map { models ->
+            val tts = models.filter { it.category == ModelCategory.TTS }
+            apiTtsModels = tts
+            tts
         }
     }
 
     /** Discover TTS models from the API. Call after construction. */
-    suspend fun refreshApiModels(): List<AudioModel> = withContext(Dispatchers.IO) {
-        val api = audioApi ?: return@withContext emptyList<AudioModel>()
-        val models = api.listAudioModels()
-        apiTtsModels = models.filter { it.category == ModelCategory.TTS }
-        apiTtsModels
-    }
+    suspend fun refreshApiModels(): List<AudioModel> = refreshApiModelsResult().getOrDefault(emptyList())
 
-    /** Set a different API base URL / key at runtime (e.g. after settings change). */
-    fun configureApi(baseUrl: String, apiKey: String) {
-        audioApi = if (baseUrl.isNotBlank()) {
-            AudioApi(baseUrl, apiKey, onUnauthorized = onUnauthorized)
-        } else {
-            null
-        }
+    /** Set a different API base URL / key / provider at runtime (e.g. after settings change). */
+    fun configureApi(baseUrl: String, apiKey: String, provider: AudioProvider = AudioProvider.API) {
+        val trimmed = baseUrl.trim()
+        configuredBaseUrl = trimmed
+        configuredApiKey = apiKey
+        configuredApiProvider = provider
+        audioApi = buildAudioApi(trimmed, apiKey)
     }
 
     /**
-     * Speak [text] using the given [provider] and optionally a specific [apiModel].
-     * [voice] is the API voice; [androidEngine] and [androidVoice] choose Android
-     * Built-in's engine and voice (blank = the phone's and the engine's own).
-     * Returns true if speech was started successfully.
+     * Speak [text] using the given [provider], returning a structured [TtsResult].
+     * Never silently swallows errors or `CancellationException`.
      */
     suspend fun speak(
         text: String,
@@ -150,216 +500,573 @@ class TtsEngine(
         language: Language = Language.ENGLISH,
         androidEngine: String = "",
         androidVoice: String = ""
-    ): Boolean = withContext(Dispatchers.IO) {
-        // Android resets inside its mutex, serialized with its result; other
-        // providers clear here so a stale report never survives a switch.
-        if (provider != AudioProvider.ANDROID) lastLanguageUnavailable = null
-        val sanitized = SpeechTextSanitizer.sanitize(text)
-        if (sanitized.isBlank()) return@withContext true
+    ): Boolean = speakResult(
+        text = text,
+        provider = provider,
+        apiModel = apiModel,
+        voice = voice,
+        language = language,
+        androidEngine = androidEngine,
+        androidVoice = androidVoice
+    ).isSuccess
+
+    /**
+     * Structured counterpart to [speak]. Stop or a newer request returns [TtsResult.Cancelled];
+     * coroutine cancellation propagates [CancellationException].
+     */
+    suspend fun speakResult(
+        text: String,
+        provider: AudioProvider = AudioProvider.ANDROID,
+        apiModel: String = "",
+        voice: String = "",
+        language: Language = Language.ENGLISH,
+        androidEngine: String = "",
+        androidVoice: String = ""
+    ): TtsResult = speakResultInternal(
+        text = text,
+        provider = provider,
+        apiModel = apiModel,
+        voice = voice,
+        language = language,
+        androidEngine = androidEngine,
+        androidVoice = androidVoice,
+        apiOverride = null
+    )
+
+    internal suspend fun speakResultInternal(
+        text: String,
+        provider: AudioProvider,
+        apiModel: String,
+        voice: String,
+        language: Language,
+        androidEngine: String,
+        androidVoice: String,
+        apiOverride: TtsApiOverride?
+    ): TtsResult = withContext(Dispatchers.IO) {
+        val request = claimRequest()
+        var completed = false
         try {
-            _isSpeaking.value = true
-            when {
-                provider == AudioProvider.ANDROID -> speakAndroid(sanitized, language, androidEngine, androidVoice)
-                provider.isApiBased() -> speakApi(sanitized, apiModel, voice, language)
-                else -> false
+            if (provider == AudioProvider.NONE) {
+                val failure = TtsFailures.of(TtsFailureType.DISABLED, strings(), provider = provider)
+                recordOutcomeIfCurrent(request, failure, missingLanguage = null)
+                completed = true
+                return@withContext TtsResult.Failure(failure)
             }
-        } catch (_: Exception) {
-            false
+            val sanitized = SpeechTextSanitizer.sanitize(text)
+            if (sanitized.isBlank()) {
+                val failure = TtsFailures.of(TtsFailureType.EMPTY_TEXT, strings(), provider = provider)
+                recordOutcomeIfCurrent(request, failure, missingLanguage = null)
+                completed = true
+                return@withContext TtsResult.Failure(failure)
+            }
+            val result = speakMutex.withLock {
+                if (request.cancelled) return@withLock TtsResult.Cancelled
+                currentCoroutineContext().ensureActive()
+                if (!isCurrent(request)) return@withLock TtsResult.Cancelled
+                _isSpeaking.value = true
+                if (provider != AudioProvider.ANDROID) {
+                    lastLanguageUnavailable = null
+                }
+                when {
+                    provider == AudioProvider.ANDROID ->
+                        speakAndroidLocked(sanitized, language, androidEngine, androidVoice, request)
+                    provider.isApiBased() ->
+                        speakApiLocked(sanitized, provider, apiModel, voice, language, request, apiOverride)
+                    else -> TtsResult.Failure(
+                        TtsFailures.of(TtsFailureType.CONFIG, strings(), detail = "unsupported provider $provider", provider = provider)
+                    )
+                }
+            }
+            if (request.cancelled && result !is TtsResult.Cancelled) {
+                TtsResult.Cancelled
+            } else {
+                when (result) {
+                    is TtsResult.Success -> recordOutcomeIfCurrent(request, null, missingLanguage = null)
+                    is TtsResult.Cancelled -> Unit
+                    is TtsResult.Failure -> recordOutcomeIfCurrent(
+                        request,
+                        result.failure,
+                        missingLanguage = result.failure.missingLanguage
+                    )
+                }
+                completed = true
+                result
+            }
+        } catch (e: CancellationException) {
+            if (isCurrent(request)) {
+                request.cancel()
+                runCatching { androidTts?.stop() }
+                trackPlayer.stopCurrent()
+            }
+            throw e
+        } catch (e: Exception) {
+            val result = if (request.cancelled) {
+                TtsResult.Cancelled
+            } else {
+                val failure = TtsFailures.fromThrowable(e, strings(), provider = provider)
+                recordOutcomeIfCurrent(request, failure, missingLanguage = null)
+                TtsResult.Failure(failure)
+            }
+            completed = true
+            result
         } finally {
-            _isSpeaking.value = false
+            request.setCancelHook(null)
+            releaseIfCurrent(request)
+            if (!completed && !request.cancelled) {
+                // Ensure no stray audio keeps playing if coroutine cancelled abruptly.
+                runCatching { androidTts?.stop() }
+                trackPlayer.stopCurrent()
+            }
         }
     }
 
-    private suspend fun speakAndroid(text: String, language: Language, engine: String, voiceName: String): Boolean =
-        androidSpeakMutex.withLock { speakAndroidLocked(text, language, engine, voiceName) }
+    private fun claimRequest(): ActiveTtsRequest {
+        val previous: ActiveTtsRequest?
+        val created = ActiveTtsRequest(nextRequestId.incrementAndGet())
+        synchronized(requestLock) {
+            previous = currentRequest
+            currentRequest = created
+        }
+        previous?.cancel()
+        if (previous != null) {
+            runCatching { androidTts?.stop() }
+            trackPlayer.stopCurrent()
+        }
+        return created
+    }
 
+    private fun isCurrent(request: ActiveTtsRequest): Boolean = synchronized(requestLock) {
+        currentRequest === request && !request.cancelled
+    }
+
+    private fun recordOutcomeIfCurrent(
+        request: ActiveTtsRequest,
+        failure: TtsFailure?,
+        missingLanguage: Language?
+    ) {
+        synchronized(requestLock) {
+            if (currentRequest === request && !request.cancelled) {
+                lastFailure = failure
+                lastLanguageUnavailable = missingLanguage
+            }
+        }
+    }
+
+    private fun releaseIfCurrent(request: ActiveTtsRequest) {
+        synchronized(requestLock) {
+            if (currentRequest === request) {
+                currentRequest = null
+                _isSpeaking.value = false
+            }
+        }
+    }
+
+    @Suppress("ReturnCount", "CyclomaticComplexMethod")
     private suspend fun speakAndroidLocked(
         text: String,
         language: Language,
         engine: String,
-        voiceName: String
-    ): Boolean {
-        // Reset here as well as in speak(): serialized with the result below,
-        // so one speak cannot clear another's missing-language report mid-read.
+        voiceName: String,
+        request: ActiveTtsRequest
+    ): TtsResult {
+        if (request.cancelled) return TtsResult.Cancelled
         lastLanguageUnavailable = null
         if (engine != requestedEngine) {
             requestedEngine = engine
             fallbackEngines.clear()
         }
         val preferred = fallbackEngines[language] ?: engine
-        if (preferred != androidEngine) bindAndroidTts(preferred)
-        // An engine that never finishes initializing must not hang speech
-        // forever; unknown is plain failure, not a missing voice.
-        var tts = withTimeoutOrNull(primaryBindTimeoutMs) { readyAndroidTts() } ?: return false
+        if (preferred != androidEngine || androidTts == null) bindAndroidTts(preferred)
+
+        val primaryReady = readyAndroidTts(primaryBindTimeoutMs)
+        if (request.cancelled) return TtsResult.Cancelled
+        var tts = when (primaryReady) {
+            is EngineReady.Ok -> primaryReady.tts
+            is EngineReady.Failed -> return TtsResult.Failure(primaryReady.failure)
+        }
 
         // The requested engine has no voice for the language: ask the other
         // installed engines before giving up, and remember the winner. An
-        // engine list that cannot even be read is unknown, not missing: report
-        // failure without the install prompt.
-        if (!isAvailable(tts.setLanguage(language.locale))) {
-            val alternatives = runCatching { tts.engines.orEmpty() }.getOrNull() ?: return false
-            // Skip what was already tried: the request, the memoized winner
-            // being re-probed, and the engine actually bound (which is the
-            // phone default when nothing was requested, not the request).
+        // engine list that cannot even be read is unknown, not missing.
+        val primaryLangStatus = runCatching { tts.setLanguage(language.locale) }.getOrNull()
+        if (primaryLangStatus == null) {
+            return TtsResult.Failure(
+                TtsFailures.of(TtsFailureType.ENGINE_INIT, strings(), detail = "setLanguage threw", provider = AudioProvider.ANDROID)
+            )
+        }
+        if (!isAvailable(primaryLangStatus)) {
+            val alternatives = runCatching { tts.engines.orEmpty() }.getOrNull()
+                ?: return TtsResult.Failure(
+                    TtsFailures.of(
+                        TtsFailureType.ENGINE_INIT,
+                        strings(),
+                        detail = "could not query TTS engines",
+                        provider = AudioProvider.ANDROID
+                    )
+                )
             val activeId = preferred.takeIf { it.isNotBlank() }
                 ?: runCatching { tts.defaultEngine }.getOrNull()
             val skipIds = ttsSkipIds(engine, fallbackEngines[language], activeId)
             var winner: String? = null
             var probed = false
             for (candidate in alternatives.map { it.name }.filter { it !in skipIds }) {
+                if (request.cancelled) return TtsResult.Cancelled
                 bindAndroidTts(candidate)
-                val alt = withTimeoutOrNull(candidateBindTimeoutMs) { readyAndroidTts() } ?: continue
+                val alt = when (val res = readyAndroidTts(candidateBindTimeoutMs)) {
+                    is EngineReady.Ok -> res.tts
+                    is EngineReady.Failed -> continue
+                }
                 probed = true
-                if (isAvailable(alt.setLanguage(language.locale))) {
+                if (runCatching { isAvailable(alt.setLanguage(language.locale)) }.getOrDefault(false)) {
                     winner = candidate
                     break
                 }
             }
+            if (request.cancelled) return TtsResult.Cancelled
             if (winner == null) {
-                // A missing voice says nothing rather than reading the text with an
-                // English one, which mangles it (#122); callers report why.
-                // Claim missing only on a definitive answer: the primary plus
-                // a probed candidate, or no alternatives at all. Uninitialized
-                // candidates leave support unknown, so stay quiet instead of
-                // prompting an install that may not be needed.
                 fallbackEngines.remove(language)
-                if (probed || alternatives.isEmpty()) lastLanguageUnavailable = language
-                // Leave the requested engine bound, not the last failed probe.
+                // Restore the requested engine so later speaks don't stay on the last failed probe.
                 if (androidEngine != preferred) bindAndroidTts(preferred)
-                return false
+                return if (probed || alternatives.isEmpty()) {
+                    TtsResult.Failure(
+                        TtsFailures.of(
+                            TtsFailureType.VOICE_MISSING,
+                            strings(),
+                            detail = "missing voice for ${language.bcp47}",
+                            missingLanguage = language,
+                            provider = AudioProvider.ANDROID
+                        )
+                    )
+                } else {
+                    TtsResult.Failure(
+                        TtsFailures.of(
+                            TtsFailureType.TIMEOUT,
+                            strings(),
+                            detail = "candidate TTS engines did not initialize",
+                            provider = AudioProvider.ANDROID,
+                            messageOverride = str(R.string.tts_error_init_timeout)
+                        )
+                    )
+                }
             }
             fallbackEngines[language] = winner
-            tts = readyAndroidTts() ?: return false
+            tts = when (val res = readyAndroidTts(primaryBindTimeoutMs)) {
+                is EngineReady.Ok -> res.tts
+                is EngineReady.Failed -> return TtsResult.Failure(res.failure)
+            }
         }
 
-        val gate = CompletableDeferred<Boolean>()
+        if (request.cancelled) return TtsResult.Cancelled
+        val utteranceId = "tts_${request.id}"
+        lastUtteranceId = utteranceId
+        val startedGate = CompletableDeferred<Unit>()
+        val doneGate = CompletableDeferred<TtsResult>()
+
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { gate.complete(true) }
-            override fun onError(utteranceId: String?) { gate.complete(false) }
+            override fun onStart(id: String?) {
+                if (id != utteranceId) return
+                startedGate.complete(Unit)
+            }
 
-            // stop() interrupts the utterance; without this the gate never completes
-            // and a suspended speak() would hang (e.g. pausing a voice call).
-            override fun onStop(utteranceId: String?, interrupted: Boolean) { gate.complete(false) }
+            override fun onDone(id: String?) {
+                if (id != utteranceId) return
+                startedGate.complete(Unit)
+                doneGate.complete(TtsResult.Success)
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(id: String?) {
+                if (id != utteranceId) return
+                startedGate.complete(Unit)
+                doneGate.complete(
+                    TtsResult.Failure(TtsFailures.fromTtsCode(TextToSpeech.ERROR, strings(), AudioProvider.ANDROID))
+                )
+            }
+
+            override fun onError(id: String?, errorCode: Int) {
+                if (id != utteranceId) return
+                startedGate.complete(Unit)
+                doneGate.complete(
+                    TtsResult.Failure(TtsFailures.fromTtsCode(errorCode, strings(), AudioProvider.ANDROID))
+                )
+            }
+
+            override fun onStop(id: String?, interrupted: Boolean) {
+                if (id != utteranceId) return
+                startedGate.complete(Unit)
+                doneGate.complete(
+                    if (request.cancelled) {
+                        TtsResult.Cancelled
+                    } else {
+                        TtsResult.Failure(
+                            TtsFailures.of(
+                                TtsFailureType.PLAYBACK,
+                                strings(),
+                                detail = "utterance stopped (interrupted=$interrupted)",
+                                provider = AudioProvider.ANDROID,
+                                messageOverride = str(R.string.tts_error_interrupted)
+                            )
+                        )
+                    }
+                )
+            }
         })
+
         // A voice picked for another language is left for when that one is spoken.
-        // On a fallback engine the picked name never matches, so its own voice is used.
         if (voiceName.isNotBlank()) {
-            tts.voices.orEmpty()
-                .firstOrNull { it.name == voiceName && language.matchesCode(it.locale.toLanguageTag()) }
-                ?.let(tts::setVoice)
+            runCatching {
+                tts.voices.orEmpty()
+                    .firstOrNull { it.name == voiceName && language.matchesCode(it.locale.toLanguageTag()) }
+                    ?.let(tts::setVoice)
+            }
         }
-        val result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "tts_utterance")
-        return if (result == TextToSpeech.SUCCESS) gate.await() else false
+
+        request.setCancelHook {
+            runCatching { tts.stop() }
+            startedGate.complete(Unit)
+            doneGate.complete(TtsResult.Cancelled)
+        }
+        if (request.cancelled) return TtsResult.Cancelled
+
+        val result = try {
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        } catch (e: SecurityException) {
+            return TtsResult.Failure(
+                TtsFailures.of(TtsFailureType.PERMISSION, strings(), detail = e.message, provider = AudioProvider.ANDROID)
+            )
+        } catch (e: Exception) {
+            return TtsResult.Failure(
+                TtsFailures.of(TtsFailureType.PLAYBACK, strings(), detail = e.message, provider = AudioProvider.ANDROID)
+            )
+        }
+        if (result != TextToSpeech.SUCCESS) {
+            return TtsResult.Failure(
+                TtsFailures.of(
+                    TtsFailureType.PLAYBACK,
+                    strings(),
+                    detail = "TextToSpeech.speak returned $result",
+                    ttsCode = result,
+                    provider = AudioProvider.ANDROID
+                )
+            )
+        }
+
+        val startSeen = withTimeoutOrNull(utteranceStartTimeoutMs) { startedGate.await() }
+        if (request.cancelled) return TtsResult.Cancelled
+        if (startSeen == null && !doneGate.isCompleted) {
+            runCatching { tts.stop() }
+            return TtsResult.Failure(
+                TtsFailures.of(
+                    TtsFailureType.TIMEOUT,
+                    strings(),
+                    detail = "utterance onStart timeout",
+                    provider = AudioProvider.ANDROID,
+                    messageOverride = str(R.string.tts_error_callback_timeout)
+                )
+            )
+        }
+
+        val completionTimeoutMs = (utteranceTimeoutBaseMs + text.length * utteranceTimeoutPerCharMs)
+            .coerceIn(utteranceTimeoutBaseMs, utteranceTimeoutMaxMs)
+        return withTimeoutOrNull(completionTimeoutMs) { doneGate.await() }
+            ?: if (request.cancelled) {
+                TtsResult.Cancelled
+            } else {
+                runCatching { tts.stop() }
+                TtsResult.Failure(
+                    TtsFailures.of(
+                        TtsFailureType.TIMEOUT,
+                        strings(),
+                        detail = "utterance completion timeout",
+                        provider = AudioProvider.ANDROID,
+                        messageOverride = str(R.string.tts_error_callback_timeout)
+                    )
+                )
+            }
     }
 
-    private suspend fun readyAndroidTts(): TextToSpeech? {
-        val tts = androidTts ?: return null
-        if (!androidReady) ttsInitGate.await()
-        return tts.takeIf { androidReady }
+    private sealed class EngineReady {
+        data class Ok(val tts: TextToSpeech) : EngineReady()
+        data class Failed(val failure: TtsFailure) : EngineReady()
+    }
+
+    private suspend fun readyAndroidTts(timeoutMs: Long): EngineReady {
+        val tts = androidTts ?: return EngineReady.Failed(
+            TtsFailures.of(
+                TtsFailureType.ENGINE_INIT,
+                strings(),
+                detail = lastInitError ?: "TextToSpeech unavailable",
+                provider = AudioProvider.ANDROID,
+                messageOverride = str(R.string.tts_error_init_failed)
+            )
+        )
+        if (!androidReady) {
+            val status = withTimeoutOrNull(timeoutMs) { ttsInitGate.await() }
+                ?: return EngineReady.Failed(
+                    TtsFailures.of(
+                        TtsFailureType.TIMEOUT,
+                        strings(),
+                        detail = "TTS bind timeout after ${timeoutMs}ms",
+                        provider = AudioProvider.ANDROID,
+                        messageOverride = str(R.string.tts_error_init_timeout)
+                    )
+                )
+            if (status != TextToSpeech.SUCCESS) {
+                return EngineReady.Failed(
+                    TtsFailures.of(
+                        TtsFailureType.ENGINE_INIT,
+                        strings(),
+                        detail = lastInitError ?: "onInit status=$status",
+                        ttsCode = status,
+                        provider = AudioProvider.ANDROID,
+                        messageOverride = str(R.string.tts_error_init_failed)
+                    )
+                )
+            }
+        }
+        return if (androidReady) {
+            EngineReady.Ok(tts)
+        } else {
+            EngineReady.Failed(
+                TtsFailures.of(
+                    TtsFailureType.ENGINE_INIT,
+                    strings(),
+                    detail = lastInitError ?: "TTS not ready",
+                    provider = AudioProvider.ANDROID,
+                    messageOverride = str(R.string.tts_error_init_failed)
+                )
+            )
+        }
     }
 
     private fun isAvailable(result: Int): Boolean =
         result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED
 
-    private suspend fun speakApi(text: String, model: String, voice: String, language: Language): Boolean {
-        val api = audioApi ?: return false
-        if (model.isBlank()) return false
-        val effectiveVoice = voice.ifBlank {
-            apiTtsModels.firstOrNull { it.id == model }?.defaultVoiceFor(language) ?: "af_heart"
+    private fun configFailureForMissingApi(provider: AudioProvider, baseUrl: String): TtsFailure {
+        val trimmed = baseUrl.trim()
+        return when {
+            provider == AudioProvider.SAMOSA_AI ->
+                TtsFailures.of(
+                    TtsFailureType.CONFIG,
+                    strings(),
+                    detail = "Samosa TTS base URL missing",
+                    provider = provider,
+                    messageOverride = str(R.string.tts_error_samosa_auth)
+                )
+            trimmed.isBlank() ->
+                TtsFailures.of(
+                    TtsFailureType.CONFIG,
+                    strings(),
+                    detail = "TTS base URL blank",
+                    provider = provider,
+                    messageOverride = str(R.string.tts_error_api_url_missing)
+                )
+            else ->
+                TtsFailures.of(
+                    TtsFailureType.CONFIG,
+                    strings(),
+                    detail = "TTS base URL invalid",
+                    provider = provider,
+                    messageOverride = str(R.string.tts_error_api_url_invalid)
+                )
         }
-        val result = api.synthesize(text, model, effectiveVoice)
-        if (result.isFailure) return false
-        val audioBytes = result.getOrThrow()
-        return playPcmAudio(audioBytes)
     }
 
-    /**
-     * Play raw PCM/WAV audio bytes through AudioTrack, suspending until
-     * playback completes (or [stop] interrupts it) so callers can sequence
-     * speech with other audio work (e.g. re-arming the mic in a voice call).
-     */
-    private suspend fun playPcmAudio(bytes: ByteArray): Boolean {
-        return try {
-            // If it's a WAV file, skip the 44-byte header
-            val pcmData = if (bytes.size > 44 &&
-                bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() &&
-                bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte()
-            ) {
-                bytes.copyOfRange(44, bytes.size)
-            } else {
-                bytes
+    @Suppress("ReturnCount")
+    private suspend fun speakApiLocked(
+        text: String,
+        provider: AudioProvider,
+        model: String,
+        voice: String,
+        language: Language,
+        request: ActiveTtsRequest,
+        apiOverride: TtsApiOverride?
+    ): TtsResult {
+        val effectiveProvider = apiOverride?.provider ?: provider
+        val effectiveBaseUrl = (apiOverride?.baseUrl ?: configuredBaseUrl).trim()
+        val api = if (apiOverride != null) {
+            buildAudioApi(effectiveBaseUrl, apiOverride.apiKey)
+        } else {
+            audioApi
+        } ?: return TtsResult.Failure(configFailureForMissingApi(effectiveProvider, effectiveBaseUrl))
+
+        val trimmedModel = model.trim()
+        if (trimmedModel.isBlank()) {
+            return TtsResult.Failure(
+                TtsFailures.of(
+                    TtsFailureType.CONFIG,
+                    strings(),
+                    detail = "TTS model blank",
+                    provider = effectiveProvider,
+                    messageOverride = str(R.string.tts_error_api_model_missing)
+                )
+            )
+        }
+        val effectiveVoice = voice.trim().ifBlank {
+            apiTtsModels.firstOrNull { it.id == trimmedModel }?.defaultVoiceFor(language) ?: "af_heart"
+        }
+        if (request.cancelled) return TtsResult.Cancelled
+
+        val result = api.synthesizeCancellable(text, trimmedModel, effectiveVoice) { call ->
+            request.setCancelHook { call.cancel() }
+        }
+        request.setCancelHook(null)
+        if (request.cancelled) return TtsResult.Cancelled
+
+        val audioBytes = result.getOrElse { err ->
+            if (err is CancellationException) {
+                return if (request.cancelled) TtsResult.Cancelled else throw err
             }
-
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(SAMPLE_RATE_HZ)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(pcmData.size)
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .build()
-
-            val done = CompletableDeferred<Unit>()
-            currentTrack = track
-            playbackGate = done
-            // Marker position is in frames: 16-bit mono = 2 bytes per frame.
-            track.setNotificationMarkerPosition(pcmData.size / 2)
-            track.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
-                override fun onMarkerReached(t: AudioTrack?) { done.complete(Unit) }
-                override fun onPeriodicNotification(t: AudioTrack?) {}
-            })
-            track.write(pcmData, 0, pcmData.size)
-            track.play()
-            // Fallback in case the marker callback never fires on some devices.
-            val durationMs = pcmData.size / 2 * 1000L / SAMPLE_RATE_HZ
-            withTimeoutOrNull(durationMs + PLAYBACK_TIMEOUT_SLACK_MS) { done.await() }
-            releaseTrack()
-            true
-        } catch (_: Exception) {
-            releaseTrack()
-            false
+            return TtsResult.Failure(TtsFailures.fromThrowable(err, strings(), provider = effectiveProvider))
         }
+
+        val parsed = when (val p = TtsAudioParser.parseWav(audioBytes)) {
+            is AudioParseResult.Valid -> p.audio
+            is AudioParseResult.Invalid -> {
+                val messageRes = when (p.reason) {
+                    AudioInvalidReason.EMPTY -> R.string.tts_error_audio_empty
+                    AudioInvalidReason.MALFORMED -> R.string.tts_error_audio_invalid
+                    AudioInvalidReason.UNSUPPORTED -> R.string.tts_error_audio_unsupported
+                }
+                return TtsResult.Failure(
+                    TtsFailures.of(
+                        TtsFailureType.INVALID_AUDIO,
+                        strings(),
+                        detail = p.detail,
+                        provider = effectiveProvider,
+                        messageOverride = str(messageRes)
+                    )
+                )
+            }
+        }
+
+        if (request.cancelled) return TtsResult.Cancelled
+        return trackPlayer.play(parsed, request, strings(), playbackTimeoutSlackMs)
     }
 
-    private fun releaseTrack() {
-        try {
-            currentTrack?.release()
-        } catch (_: Exception) { }
-        currentTrack = null
-        playbackGate = null
-    }
-
-    /** Stop any ongoing speech (both providers). Unblocks a suspended [speak]. */
+    /** Stop any ongoing speech (both providers) and cancel in-flight synthesis without reporting an error. */
     fun stop() {
-        androidTts?.stop()
-        try {
-            currentTrack?.pause()
-            currentTrack?.flush()
-        } catch (_: Exception) { }
-        playbackGate?.complete(Unit)
+        val toCancel: ActiveTtsRequest?
+        synchronized(requestLock) {
+            toCancel = currentRequest
+            currentRequest = null
+            _isSpeaking.value = false
+        }
+        toCancel?.cancel()
+        runCatching { androidTts?.stop() }
+        trackPlayer.stopCurrent()
     }
 
     /** Release resources. */
     fun shutdown() {
         stop()
-        releaseTrack()
-        androidTts?.shutdown()
+        runCatching { androidTts?.shutdown() }
         androidTts = null
+        androidReady = false
     }
 
     private companion object {
-        const val SAMPLE_RATE_HZ = 24000
-        const val PLAYBACK_TIMEOUT_SLACK_MS = 500L
+        const val INIT_EXCEPTION_STATUS = -999
     }
 }
 

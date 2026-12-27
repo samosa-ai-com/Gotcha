@@ -152,6 +152,9 @@ fun ChatScreen(
     onSetPersona: (Persona?) -> Unit = {},
     onSpeak: (String) -> Unit = {},
     onStopSpeaking: () -> Unit = {},
+    onRetrySpeaking: () -> Unit = {},
+    onDismissTtsFailure: () -> Unit = {},
+    onOpenVoiceSettings: () -> Unit = onOpenSettings,
     onStartListening: () -> Unit = {},
     onStopRecording: () -> Unit = {},
     onRetryVoice: () -> Unit = {},
@@ -840,6 +843,46 @@ fun ChatScreen(
                             }
                         ) {
                             Text(stringResource(R.string.chat_transfer_cancel))
+                        }
+                    }
+                }
+            }
+
+            state.ttsFailure?.let { failure ->
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    shape = RoundedCornerShape(skin.cornerSmall),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("tts_failure_card")
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(
+                            stringResource(R.string.tts_error_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(failure.message, style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            if (failure.showSettings) {
+                                TextButton(onClick = onOpenVoiceSettings) {
+                                    Text(stringResource(R.string.tts_action_voice_settings))
+                                }
+                            }
+                            TextButton(onClick = onDismissTtsFailure) {
+                                Text(stringResource(R.string.tts_action_dismiss))
+                            }
+                            if (failure.canRetry) {
+                                TextButton(onClick = onRetrySpeaking) {
+                                    Text(stringResource(R.string.tts_action_retry))
+                                }
+                            }
                         }
                     }
                 }

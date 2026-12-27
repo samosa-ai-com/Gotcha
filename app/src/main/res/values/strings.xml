@@ -2173,4 +2173,46 @@
         <item quantity="one">%d day</item>
         <item quantity="other">%d days</item>
     </plurals>
+
+    <!-- Text-to-speech failure handling -->
+    <string name="tts_error_title">Couldn\'t read aloud</string>
+    <string name="tts_error_disabled">Text-to-Speech is turned off. Enable a provider in Settings → Voice and speech.</string>
+    <string name="tts_error_config">Text-to-Speech isn\'t fully configured. Check Settings → Voice and speech.</string>
+    <string name="tts_error_samosa_auth">Text-to-Speech is set to Samosa AI, but your session isn\'t active. Sign in again in Settings.</string>
+    <string name="tts_error_api_url_missing">Text-to-Speech is missing an API base URL. Add one in Settings → Voice and speech.</string>
+    <string name="tts_error_api_url_invalid">The Text-to-Speech API URL isn\'t valid. Enter a full http:// or https:// URL in Settings → Voice and speech.</string>
+    <string name="tts_error_api_model_missing">No Text-to-Speech model is selected. Pick one in Settings → Voice and speech.</string>
+    <string name="tts_error_auth_api">Text-to-Speech authentication failed (HTTP %1$d). Check your API key in Settings → Voice and speech.</string>
+    <string name="tts_error_voice_missing_generic">No voice is installed for this language in Android text-to-speech. Install it in Settings → Voice and speech.</string>
+    <string name="tts_error_network">Couldn\'t reach the Text-to-Speech service. Check your connection and try again.</string>
+    <string name="tts_error_timeout">Text-to-Speech timed out. Check your connection or engine and try again.</string>
+    <string name="tts_error_init_timeout">The Android Text-to-Speech engine took too long to start. Try again or pick another engine in Settings → Voice and speech.</string>
+    <string name="tts_error_init_failed">Couldn\'t start the Android Text-to-Speech engine. Check Settings → Voice and speech.</string>
+    <string name="tts_error_callback_timeout">The Text-to-Speech engine stopped responding during playback. Try again.</string>
+    <string name="tts_error_rate_limited">Text-to-Speech rate limit or quota exceeded (HTTP 429). Wait a moment and try again.</string>
+    <string name="tts_error_server">The Text-to-Speech server encountered an error. Try again shortly.</string>
+    <string name="tts_error_empty_text">There\'s no readable text to speak aloud.</string>
+    <string name="tts_error_audio_empty">The Text-to-Speech service returned empty audio.</string>
+    <string name="tts_error_audio_invalid">The Text-to-Speech service returned audio that couldn\'t be played (expected WAV PCM audio).</string>
+    <string name="tts_error_audio_unsupported">The returned audio format isn\'t supported for playback (expected 16-bit mono or stereo PCM WAV).</string>
+    <string name="tts_error_playback">Couldn\'t play the speech audio. Check your device volume and audio output, then try again.</string>
+    <string name="tts_error_interrupted">Speech playback was interrupted.</string>
+    <string name="tts_error_audio_focus">Couldn\'t get audio focus to play speech. Try again once other audio stops.</string>
+    <string name="tts_error_permission">Permission was denied while trying to speak aloud.</string>
+    <string name="tts_error_unknown">Text-to-Speech failed unexpectedly.</string>
+    <string name="tts_error_with_detail">Text-to-Speech failed: %1$s</string>
+    <string name="tts_action_retry">Retry</string>
+    <string name="tts_action_dismiss">Dismiss</string>
+    <string name="tts_action_voice_settings">Voice settings</string>
+    <string name="tts_test_provider_hint">Tests %1$s</string>
+    <string name="tts_test_succeeded">Voice test finished using %1$s.</string>
+    <string name="tts_reply_unread_notice">Couldn\'t read the reply aloud: %1$s\n\nReply: %2$s</string>
+    <string name="tts_panel_read_aloud">Read aloud</string>
+    <string name="tts_panel_stop_reading">Stop reading aloud</string>
+    <string name="speech_models_refresh_failed">Couldn\'t refresh audio models: %1$s</string>
+    <string name="speech_models_tts_refresh_failed">TTS models: %1$s</string>
+    <string name="speech_models_stt_refresh_failed">STT models: %1$s</string>
+    <string name="speech_api_url_invalid">Enter a full http:// or https:// URL.</string>
+    <string name="speech_api_model_missing">Select or refresh a model before using this provider.</string>
+    <string name="speech_models_config_incomplete">Complete the endpoint URL or sign in before refreshing models.</string>
 </resources>

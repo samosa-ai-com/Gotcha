@@ -81,6 +81,21 @@ class CallChatWindow(context: Context) {
     private var voiceUsePartialBtn: TextView? = null
     private var voiceCardOffset: Int = 0
 
+    /** Sticky TTS failure card kept independent of [voiceCard] so a voice recording is never clobbered. */
+    private var ttsCard: LinearLayout? = null
+    private var ttsCardText: TextView? = null
+    private var ttsRetryBtn: TextView? = null
+    private var ttsDismissBtn: TextView? = null
+    private var ttsCardOffset: Int = 0
+    private var ttsFailure: TtsFailureContent? = null
+
+    private data class TtsFailureContent(
+        val message: String,
+        val canRetry: Boolean,
+        val onRetry: () -> Unit,
+        val onDismiss: () -> Unit
+    )
+
     /**
      * The failure the card must show. Kept across [hide]/[show] — the window is
      * torn down between calls while the recording stays on disk — so a failure
@@ -169,6 +184,7 @@ class CallChatWindow(context: Context) {
                 rotationWatcher.start()
                 renderButtons()
                 applyVoiceFailure()
+                applyTtsFailure()
             } catch (_: Exception) {
                 rootView = null
                 rootParams = null
@@ -205,7 +221,13 @@ class CallChatWindow(context: Context) {
             voiceCardText = null
             voiceRetryBtn = null
             voiceCancelBtn = null
+            voiceUsePartialBtn = null
             voiceCardOffset = 0
+            ttsCard = null
+            ttsCardText = null
+            ttsRetryBtn = null
+            ttsDismissBtn = null
+            ttsCardOffset = 0
         }
     }
 
@@ -361,6 +383,114 @@ class CallChatWindow(context: Context) {
                 params.y = (params.y - height).coerceAtLeast(dp(4f))
                 runCatching { windowManager.updateViewLayout(root, params) }
             }
+        }
+    }
+
+    /** Shows a sticky TTS failure card above the call buttons with optional Retry and Dismiss. */
+    fun showTtsFailure(
+        message: String,
+        canRetry: Boolean,
+        onRetry: () -> Unit,
+        onDismiss: () -> Unit
+    ) {
+        ttsFailure = TtsFailureContent(message, canRetry, onRetry, onDismiss)
+        mainHandler.post { applyTtsFailure() }
+    }
+
+    /** Hides the sticky TTS failure card. */
+    fun hideTtsFailure() {
+        ttsFailure = null
+        mainHandler.post {
+            val card = ttsCard ?: return@post
+            if (card.visibility != View.VISIBLE) return@post
+            card.visibility = View.GONE
+            val root = rootView
+            val params = rootParams
+            if (root != null && params != null && ttsCardOffset > 0) {
+                params.y += ttsCardOffset
+                ttsCardOffset = 0
+                runCatching { windowManager.updateViewLayout(root, params) }
+            }
+        }
+    }
+
+    private fun applyTtsFailure() {
+        val root = rootView ?: return
+        val params = rootParams ?: return
+        val card = ttsCard ?: return
+        val content = ttsFailure ?: return
+        ttsCardText?.text = content.message
+        ttsRetryBtn?.apply {
+            visibility = if (content.canRetry) View.VISIBLE else View.GONE
+            setOnClickListener { content.onRetry() }
+        }
+        ttsDismissBtn?.setOnClickListener { content.onDismiss() }
+        if (card.visibility == View.VISIBLE) return
+        card.visibility = View.VISIBLE
+        card.post {
+            val height = card.height
+            if (height > 0 && card.visibility == View.VISIBLE && ttsCardOffset == 0) {
+                ttsCardOffset = height
+                params.y = (params.y - height).coerceAtLeast(dp(4f))
+                runCatching { windowManager.updateViewLayout(root, params) }
+            }
+        }
+    }
+
+    private fun buildTtsCard(): LinearLayout {
+        val density = appContext.resources.displayMetrics.density
+        val title = TextView(appContext).apply {
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#FFB4AB"))
+            setText(R.string.tts_error_title)
+            setPadding(dp(10f), dp(6f), dp(10f), 0)
+        }
+        val text = TextView(appContext).apply {
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            maxWidth = dp(240f)
+            setPadding(dp(10f), dp(2f), dp(10f), dp(2f))
+        }
+        val dismiss = TextView(appContext).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#FFB4AB"))
+            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+            setText(R.string.tts_action_dismiss)
+        }
+        val retry = TextView(appContext).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+            setText(R.string.tts_action_retry)
+        }
+        val buttons = LinearLayout(appContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            addView(dismiss)
+            addView(retry)
+        }
+        ttsCardText = text
+        ttsRetryBtn = retry
+        ttsDismissBtn = dismiss
+        return LinearLayout(appContext).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(2f), dp(2f), dp(2f), dp(2f))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 14f * density
+                setColor(Color.parseColor("#F2181820"))
+                setStroke((1f * density).toInt(), Color.parseColor("#80E5544B"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, (6 * density).toInt()) }
+            addView(title)
+            addView(text)
+            addView(buttons)
         }
     }
 
@@ -731,11 +861,14 @@ class CallChatWindow(context: Context) {
 
         val card = buildVoiceCard()
         voiceCard = card
+        val speechCard = buildTtsCard()
+        ttsCard = speechCard
 
         val container = LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setOnTouchListener(containerTouchListener())
+            addView(speechCard)
             addView(card)
             addView(pill)
             (pill.layoutParams as? LinearLayout.LayoutParams)?.setMargins(0, 0, 0, (6 * density).toInt())

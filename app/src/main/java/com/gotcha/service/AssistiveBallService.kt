@@ -22,6 +22,10 @@ import com.gotcha.audio.SttEngine
 import com.gotcha.audio.SttFailureType
 import com.gotcha.audio.SttFailures
 import com.gotcha.audio.TtsEngine
+import com.gotcha.audio.TtsFailure
+import com.gotcha.audio.TtsFailureType
+import com.gotcha.audio.TtsFailures
+import com.gotcha.audio.TtsResult
 import com.gotcha.audio.VoiceCapture
 import com.gotcha.audio.VoiceInputController
 import com.gotcha.audio.VoiceInputPhase
@@ -39,12 +43,12 @@ import com.gotcha.telemetry.LensKind
 import com.gotcha.telemetry.Telemetry
 import com.gotcha.ui.AssistiveBallOverlay
 import com.gotcha.ui.CallChatWindow
-import com.gotcha.ui.nameRes
 import com.gotcha.util.GotchaLog
 import com.gotcha.util.HumanReadableError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -84,6 +88,10 @@ class AssistiveBallService : Service() {
 
     /** True while the panel mic is actively recording, so dismiss won't try to transcribe silence. */
     private var panelVoiceActive = false
+
+    /** Service-owned read-aloud job and generation guard for the companion panel. */
+    private var panelReadJob: Job? = null
+    private var panelReadGeneration = 0L
 
     /** App-scoped voice recordings: the panel's mic session outlives the window. */
     private val voice: VoiceInputController by lazy { VoiceInputController.of(this) }
@@ -200,6 +208,7 @@ class AssistiveBallService : Service() {
         settingsRepository = SettingsRepository(this)
         val s = settingsRepository.load()
         ttsEngine = TtsEngine(this, s.effectiveTtsBaseUrl, s.effectiveTtsApiKey)
+        ttsEngine.configureApi(s.effectiveTtsBaseUrl, s.effectiveTtsApiKey, s.ttsProvider)
         sttEngine = SttEngine(this, s.effectiveSttBaseUrl, s.effectiveSttApiKey)
         callController = CallSessionController(
             appContext = applicationContext,
@@ -307,6 +316,7 @@ class AssistiveBallService : Service() {
         }
 
         observeCallVoiceFailures()
+        observeCallTtsFailures()
 
         // Proactively pause the wake-word listener while the app's own TTS is
         // playing (e.g. a companion-panel read-aloud that says "gotcha"). The
@@ -828,6 +838,24 @@ class AssistiveBallService : Service() {
         }
     }
 
+    /** Sticky TTS failure card on the call window, kept independent of voice recording failures. */
+    private fun observeCallTtsFailures() {
+        scope.launch {
+            callController.ttsFailure.collect { failure ->
+                if (failure == null) {
+                    chatWindow.hideTtsFailure()
+                    return@collect
+                }
+                chatWindow.showTtsFailure(
+                    message = failure.message,
+                    canRetry = failure.canRetry,
+                    onRetry = { callController.retryTts() },
+                    onDismiss = { callController.dismissTtsFailure() }
+                )
+            }
+        }
+    }
+
     /** The panel card's copy: what failed, what was kept, and what the buttons do. */
     private fun voiceFailureText(failure: com.gotcha.audio.VoiceFailureUi): String = buildString {
         append(failure.message)
@@ -868,12 +896,12 @@ class AssistiveBallService : Service() {
                     )
                     settleOrphanPanelCaptures()
                 }
-                ttsEngine.stop()
+                stopPanelReadAloud(clearFailure = true)
             }
             onStartVoiceInput = { startPanelVoiceInput() }
             onStopVoiceInput = { stopPanelVoiceInput() }
             onReadAloud = { text -> readPanelResponseAloud(text) }
-            onStopReadAloud = { ttsEngine.stop() }
+            onStopReadAloud = { stopPanelReadAloud(clearFailure = false) }
             onSendInput = { input ->
                 // If a Lens crop is pending, attach it to this first message.
                 val pending = pendingCropImage
@@ -1220,30 +1248,82 @@ class AssistiveBallService : Service() {
 
     /** Read the panel's current response aloud using the configured TTS provider. */
     private fun readPanelResponseAloud(text: String) {
+        val gen = ++panelReadGeneration
+        panelReadJob?.cancel()
+        panelReadJob = null
+        ttsEngine.stop()
+        screenCompanionPanel.hideTtsFailure()
         val s = settingsRepository.load()
         if (s.ttsProvider == AudioProvider.NONE) {
-            overlay.showError(getString(R.string.ball_no_tts_provider_configured_enable))
             screenCompanionPanel.setSpeaking(false)
+            showPanelTtsFailure(
+                TtsFailures.of(TtsFailureType.DISABLED, stringLookup(), provider = AudioProvider.NONE),
+                text
+            )
             return
         }
-        ttsEngine.configureApi(s.effectiveTtsBaseUrl, s.effectiveTtsApiKey)
-        scope.launch {
-            val spoke = ttsEngine.speak(
-                text = text,
-                provider = s.ttsProvider,
-                apiModel = s.ttsApiModel,
-                voice = s.ttsVoice,
-                language = s.effectiveVoiceLanguage,
-                androidEngine = s.androidTtsEngine,
-                androidVoice = s.androidTtsVoice
-            )
-            val missing = ttsEngine.lastLanguageUnavailable
-            if (!spoke && missing != null) {
-                overlay.showError(getString(R.string.speech_voice_not_installed, getString(missing.nameRes)))
+        ttsEngine.configureApi(s.effectiveTtsBaseUrl, s.effectiveTtsApiKey, s.ttsProvider)
+        panelReadJob = scope.launch {
+            screenCompanionPanel.setSpeaking(true)
+            try {
+                when (
+                    val result = ttsEngine.speakResult(
+                        text = text,
+                        provider = s.ttsProvider,
+                        apiModel = s.ttsApiModel,
+                        voice = s.ttsVoice,
+                        language = s.effectiveVoiceLanguage,
+                        androidEngine = s.androidTtsEngine,
+                        androidVoice = s.androidTtsVoice
+                    )
+                ) {
+                    is TtsResult.Success -> if (gen == panelReadGeneration) {
+                        screenCompanionPanel.hideTtsFailure()
+                    }
+                    is TtsResult.Cancelled -> Unit
+                    is TtsResult.Failure -> if (gen == panelReadGeneration) {
+                        showPanelTtsFailure(result.failure, text)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                if (gen == panelReadGeneration) {
+                    screenCompanionPanel.setSpeaking(false)
+                    panelReadJob = null
+                }
             }
-            // Playback completed (or was stopped) — reset the speaker icon.
-            screenCompanionPanel.setSpeaking(false)
         }
+    }
+
+    private fun stopPanelReadAloud(clearFailure: Boolean) {
+        panelReadGeneration++
+        panelReadJob?.cancel()
+        panelReadJob = null
+        ttsEngine.stop()
+        screenCompanionPanel.setSpeaking(false)
+        if (clearFailure) screenCompanionPanel.hideTtsFailure()
+    }
+
+    private fun showPanelTtsFailure(failure: TtsFailure, text: String) {
+        screenCompanionPanel.showTtsFailure(
+            message = failure.message,
+            canRetry = failure.type != TtsFailureType.EMPTY_TEXT && text.isNotBlank(),
+            onRetry = { readPanelResponseAloud(text) },
+            onDismiss = { screenCompanionPanel.hideTtsFailure() },
+            onOpenSettings = if (failure.type.openSettingsSuggested) {
+                { openSpeechSettings() }
+            } else {
+                null
+            }
+        )
+    }
+
+    private fun openSpeechSettings() {
+        val intent = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(MainActivity.EXTRA_OPEN_SPEECH_SETTINGS, true)
+        startActivity(intent)
     }
 
     private fun hasMicPermission(): Boolean =

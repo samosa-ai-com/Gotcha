@@ -1,5 +1,6 @@
 package com.gotcha.audio
 
+import kotlinx.coroutines.launch
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -262,5 +263,73 @@ class AudioApiTest {
         } finally {
             audioFile.delete()
         }
+    }
+
+    @Test
+    fun `listAudioModelsResult preserves HTTP and malformed JSON errors`() {
+        server.enqueue(MockResponse().setResponseCode(429).setBody("slow down"))
+        val httpErr = audioApi.listAudioModelsResult().exceptionOrNull()
+        assert(httpErr is AudioHttpException)
+        assertEquals(429, (httpErr as AudioHttpException).code)
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody(""))
+        assert(audioApi.listAudioModelsResult().exceptionOrNull() is AudioInvalidResponseException)
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{not json"))
+        assert(audioApi.listAudioModelsResult().exceptionOrNull() is AudioInvalidResponseException)
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"items":[]}"""))
+        assert(audioApi.listAudioModelsResult().exceptionOrNull() is AudioInvalidResponseException)
+    }
+
+    @Test
+    fun `synthesize preserves HTTP status codes and rejects empty audio`() {
+        var unauthorizedCalls = 0
+        val api = AudioApi(
+            baseUrl = server.url("/v1").toString(),
+            apiKey = "bad-key",
+            onUnauthorized = { unauthorizedCalls++ }
+        )
+        for (code in listOf(401, 402, 403, 429, 500)) {
+            server.enqueue(MockResponse().setResponseCode(code).setBody("err-$code"))
+            val err = api.synthesize("hello", "kokoro", "af_heart").exceptionOrNull()
+            assert(err is AudioHttpException)
+            assertEquals(code, (err as AudioHttpException).code)
+        }
+        assertEquals(1, unauthorizedCalls)
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody(""))
+        val emptyErr = api.synthesize("hello", "kokoro", "af_heart").exceptionOrNull()
+        assert(emptyErr is AudioEmptyException)
+    }
+
+    @Test
+    fun `synthesizeCancellable cancels in-flight HTTP call`() = kotlinx.coroutines.runBlocking {
+        val wav = TtsFailureTest.buildWav(ByteArray(2400))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBodyDelay(5, java.util.concurrent.TimeUnit.SECONDS)
+                .setBody(okio.Buffer().write(wav))
+        )
+        var createdCall: okhttp3.Call? = null
+        val job = launch(kotlinx.coroutines.Dispatchers.IO) {
+            audioApi.synthesizeCancellable("hello", "kokoro", "af_heart") { createdCall = it }
+        }
+        val deadline = System.currentTimeMillis() + 2_000
+        while (System.currentTimeMillis() < deadline && createdCall == null) {
+            Thread.sleep(10)
+        }
+        assert(createdCall != null)
+        job.cancel()
+        job.join()
+        assert(createdCall!!.isCanceled())
+    }
+
+    @Test
+    fun `speech timeouts are shorter than long STT upload defaults`() {
+        assert(AudioApi.DEFAULT_SPEECH_TIMEOUT_SECONDS < AudioApi.DEFAULT_IO_TIMEOUT_SECONDS)
+        assert(AudioApi.DEFAULT_SPEECH_CONNECT_TIMEOUT_SECONDS <= AudioApi.DEFAULT_CONNECT_TIMEOUT_SECONDS)
+        assert(AudioApi.DEFAULT_SPEECH_CALL_TIMEOUT_SECONDS > AudioApi.DEFAULT_SPEECH_TIMEOUT_SECONDS)
     }
 }

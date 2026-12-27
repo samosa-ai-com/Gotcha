@@ -21,12 +21,18 @@ import com.gotcha.audio.SttEngine
 import com.gotcha.audio.SttFailure
 import com.gotcha.audio.SttFailureType
 import com.gotcha.audio.SttFailures
+import com.gotcha.audio.TtsApiOverride
+import com.gotcha.audio.TtsFailureType
+import com.gotcha.audio.TtsFailureUi
+import com.gotcha.audio.TtsFailures
+import com.gotcha.audio.TtsResult
 import com.gotcha.audio.VoiceCapture
 import com.gotcha.audio.VoiceFailureUi
 import com.gotcha.audio.VoiceInputController
 import com.gotcha.audio.VoiceInputPhase
 import com.gotcha.audio.VoiceOrigin
 import com.gotcha.audio.VoiceRecording
+import com.gotcha.audio.VoiceTestResult
 import com.gotcha.data.ChatArchive
 import com.gotcha.data.ChatImporter
 import com.gotcha.data.ChatMarkdown
@@ -261,6 +267,7 @@ data class ChatUiState(
      */
     val voiceTranscript: String? = null,
     val isSpeaking: Boolean = false,
+    val ttsFailure: TtsFailureUi? = null,
     val ttsModels: List<AudioModel> = emptyList(),
     val sttModels: List<AudioModel> = emptyList(),
     /**
@@ -439,6 +446,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
                 pendingPermission = run.pendingPermission,
                 isConfigured = run.isConfigured,
                 isSpeaking = run.isSpeaking,
+                ttsFailure = run.ttsFailure,
                 protectionsSkippedSessionId = run.protectionsSkippedSessionId,
                 upsell = run.upsell?.takeIf { u -> u.sessionId == it.activeSessionId },
                 messages = if (viewing && (initial || old?.transcript !== run.transcript)) {
@@ -867,32 +875,62 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
     }
 
     /** Speak the given text aloud using the configured TTS provider. */
-    fun speak(text: String) = runner.speak(text)
+    fun speak(text: String) = runner.speak(text, isAutoRead = false)
+
+    /** Retry speaking the text from the currently shown TTS failure banner. */
+    fun retrySpeaking() = runner.retrySpeaking()
+
+    /** Dismiss the inline TTS failure banner. */
+    fun dismissTtsFailure() = runner.dismissTtsFailure()
 
     /** Stop any ongoing TTS speech output. */
     fun stopSpeaking() = runner.stopSpeaking()
 
     /**
-     * Speak [language]'s call-started phrase through the shared Android TTS
-     * engine (regardless of [AudioProvider] setting) so Settings can verify the
-     * installed voice data without spinning up a second TtsEngine instance.
-     *
-     * Returns true when the requested language was actually used, false when
-     * Android is missing the voice data and so nothing was spoken. Returns null
-     * when TTS isn't configured at all.
+     * Speak [language]'s call-started phrase using the selected TTS provider in
+     * [candidateSettings] (defaults to current saved settings) and report the
+     * real outcome instead of assuming success.
      */
-    suspend fun testAndroidTts(language: Language): Boolean? {
-        if (settings.ttsProvider == AudioProvider.NONE) return null
+    suspend fun testVoice(
+        language: Language,
+        candidateSettings: Settings = settings
+    ): VoiceTestResult {
+        val provider = candidateSettings.ttsProvider
+        if (provider == AudioProvider.NONE) {
+            return VoiceTestResult.Failure(
+                TtsFailures.of(TtsFailureType.DISABLED, strings(), provider = AudioProvider.NONE)
+            )
+        }
         val ttsEngine = runner.ttsEngine
         ttsEngine.stop()
-        ttsEngine.speak(
+        val apiOverride = if (provider.isApiBased()) {
+            TtsApiOverride(
+                provider = provider,
+                baseUrl = candidateSettings.effectiveTtsBaseUrl,
+                apiKey = candidateSettings.effectiveTtsApiKey
+            )
+        } else {
+            null
+        }
+        val defaultVoice = runner.ttsModels
+            .firstOrNull { it.id == candidateSettings.ttsApiModel }
+            ?.defaultVoiceFor(language) ?: "af_heart"
+        val voice = candidateSettings.ttsVoice.ifBlank { defaultVoice }
+        val result = ttsEngine.speakResultInternal(
             text = SpokenPhrases.callStarted(language),
-            provider = AudioProvider.ANDROID,
+            provider = provider,
+            apiModel = candidateSettings.ttsApiModel,
+            voice = voice,
             language = language,
-            androidEngine = settings.androidTtsEngine,
-            androidVoice = settings.androidTtsVoice
+            androidEngine = candidateSettings.androidTtsEngine,
+            androidVoice = candidateSettings.androidTtsVoice,
+            apiOverride = apiOverride
         )
-        return ttsEngine.lastLanguageUnavailable != language
+        return when (result) {
+            is TtsResult.Success -> VoiceTestResult.Success
+            is TtsResult.Cancelled -> VoiceTestResult.Cancelled
+            is TtsResult.Failure -> VoiceTestResult.Failure(result.failure)
+        }
     }
 
     /** Android Built-in's engines and what they can do for a language, for the Speech and Language pages. */
@@ -1217,10 +1255,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
     /** Refresh available TTS/STT models from the API. */
     fun refreshAudioModels() {
         viewModelScope.launch {
-            val ttsModels = runner.ttsEngine.refreshApiModels()
+            val ttsResult = runner.ttsEngine.refreshApiModelsResult()
             val sttModels = sttEngine.refreshApiModels()
-            runner.ttsModels = ttsModels
-            _uiState.update { it.copy(ttsModels = ttsModels, sttModels = sttModels) }
+            ttsResult.onSuccess { ttsModels ->
+                runner.ttsModels = ttsModels
+                _uiState.update { it.copy(ttsModels = ttsModels, sttModels = sttModels) }
+            }.onFailure {
+                _uiState.update { it.copy(sttModels = sttModels) }
+            }
         }
     }
 

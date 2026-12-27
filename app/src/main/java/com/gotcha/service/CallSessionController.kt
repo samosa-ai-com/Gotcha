@@ -3,7 +3,6 @@ package com.gotcha.service
 import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
-import androidx.annotation.StringRes
 import androidx.core.content.ContextCompat
 import com.gotcha.R
 import com.gotcha.agent.AgentEngine
@@ -20,6 +19,11 @@ import com.gotcha.audio.SttFailure
 import com.gotcha.audio.SttFailureType
 import com.gotcha.audio.SttFailures
 import com.gotcha.audio.TtsEngine
+import com.gotcha.audio.TtsFailure
+import com.gotcha.audio.TtsFailureType
+import com.gotcha.audio.TtsFailureUi
+import com.gotcha.audio.TtsFailures
+import com.gotcha.audio.TtsResult
 import com.gotcha.audio.VoiceCapture
 import com.gotcha.audio.VoiceFailureUi
 import com.gotcha.audio.VoiceInputController
@@ -43,7 +47,6 @@ import com.gotcha.tools.mergeProfileUpdate
 import com.gotcha.ui.ConfirmationOverlay
 import com.gotcha.ui.ForegroundControlIndicator
 import com.gotcha.ui.ScreenReadFlashOverlay
-import com.gotcha.ui.nameRes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -146,7 +149,22 @@ class CallSessionController(
     private var engine: AgentEngine? = null
     private var loopJob: Job? = null
     private var currentTurnJob: Job? = null
+    private var retrySpeechJob: Job? = null
     private var nextTranscriptId = 0L
+    private var callToken = 0L
+    private var ttsFailureAttemptId = 0L
+
+    @Volatile
+    private var activeImportantSpeech = false
+
+    private val _ttsFailure = MutableStateFlow<TtsFailureUi?>(null)
+    val ttsFailure: StateFlow<TtsFailureUi?> = _ttsFailure.asStateFlow()
+
+    /** Bounded timeouts so calls never hang in STARTING/THINKING/SPEAKING/WAITING_USER. */
+    internal var shortSpeechTimeoutMs = 20_000L
+    internal var replySpeechTimeoutBaseMs = 25_000L
+    internal var replySpeechTimeoutPerCharMs = 200L
+    internal var replySpeechTimeoutMaxMs = 180_000L
 
     /**
      * Reused LLM client so the in-memory [com.gotcha.llm.LLMCache] survives
@@ -272,7 +290,7 @@ class CallSessionController(
 
         sttEngine.configureApi(s.effectiveSttBaseUrl, s.effectiveSttApiKey)
         sttEngine.configureAndroid(s.androidSttService, s.androidSttOnDeviceOnly)
-        ttsEngine.configureApi(s.effectiveTtsBaseUrl, s.effectiveTtsApiKey)
+        ttsEngine.configureApi(s.effectiveTtsBaseUrl, s.effectiveTtsApiKey, s.ttsProvider)
 
         val newEngine = AgentEngine(
             appContext = appContext,
@@ -314,15 +332,29 @@ class CallSessionController(
         }
         narrationErrorReported = false
         voiceMissingReported = false
+        _ttsFailure.value = null
+        activeImportantSpeech = false
+        val token = ++callToken
         _state.value = CallState.STARTING
         scope.launch {
-            val language = s.effectiveVoiceLanguage
-            if (!speakText(startGreeting(handsFree, language), language)) {
-                reportSpeechFailure(R.string.call_error_tts_playback)
-            }
-            _state.value = CallState.READY
-            if (!handsFree) {
-                startMic()
+            try {
+                val language = s.effectiveVoiceLanguage
+                when (val result = speakImportant(startGreeting(handsFree, language), language, token)) {
+                    is TtsResult.Success -> Unit
+                    is TtsResult.Cancelled -> Unit
+                    is TtsResult.Failure -> if (isCallCurrent(token)) {
+                        reportSpeechFailure(result.failure, isReply = false)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                if (isCallCurrent(token) && _state.value == CallState.STARTING) {
+                    _state.value = CallState.READY
+                    if (!handsFree) {
+                        startMic()
+                    }
+                }
             }
         }
         return true
@@ -591,7 +623,8 @@ class CallSessionController(
             // through finishTurn's gate check would start a *second* agent turn
             // while the first is still suspended in awaitConfirmation.
             if (awaitingHandsFreeInput(_state.value, questionGate != null) &&
-                !ttsEngine.isSpeaking.value
+                !ttsEngine.isSpeaking.value &&
+                !activeImportantSpeech
             ) {
                 return true
             }
@@ -622,8 +655,11 @@ class CallSessionController(
             handsFreeAutoListen = null
             narrationJob?.cancel()
             narrationJob = null
+            retrySpeechJob?.cancel()
+            retrySpeechJob = null
             currentTurnJob?.cancel()
             currentTurnJob = null
+            activeImportantSpeech = false
             settledCapture = callCapture
             settledRecognizer = callRecognizerRecording
             callCapture = null
@@ -671,10 +707,12 @@ class CallSessionController(
         engine?.let { trackCallEnd(it) }
         val endingEngine: AgentEngine
         synchronized(captureTransitionLock) {
+            callToken++
             handsFree = false
             handsFreeAutoListen?.cancel()
             handsFreeAutoListen = null
             autoEndOnReply = false
+            activeImportantSpeech = false
             endingEngine = engine ?: return
             _state.value = CallState.ENDING
             callCapture = null
@@ -682,11 +720,14 @@ class CallSessionController(
         }
         narrationJob?.cancel()
         narrationJob = null
+        retrySpeechJob?.cancel()
+        retrySpeechJob = null
         loopJob?.cancel()
         loopJob = null
         currentTurnJob?.cancel()
         currentTurnJob = null
         ttsEngine.stop()
+        _ttsFailure.value = null
         val s = settingsRepository.load()
         sttEngine.cancelListening(s.sttProvider, discardRecording = false)
         // Nothing may be deleted by ending a call. Every recording behind a
@@ -1027,6 +1068,47 @@ class CallSessionController(
         if (handsFree && isActive()) startHandsFreeAutoListen()
     }
 
+    /** Retry speaking the last failed reply/prompt in the call window. */
+    fun retryTts() {
+        val failure = _ttsFailure.value ?: return
+        if (!failure.canRetry || !isActive()) return
+        _ttsFailure.value = null
+        retrySpeechJob?.cancel()
+        narrationJob?.cancel()
+        narrationJob = null
+        val token = callToken
+        val language = currentLanguage()
+        retrySpeechJob = scope.launch {
+            val previousState = _state.value
+            if (previousState == CallState.READY || previousState == CallState.WAITING_USER) {
+                _state.value = CallState.SPEAKING
+            }
+            try {
+                when (val result = speakImportant(failure.text, language, token)) {
+                    is TtsResult.Success -> if (isCallCurrent(token)) {
+                        triggerEndVibration()
+                    }
+                    is TtsResult.Cancelled -> Unit
+                    is TtsResult.Failure -> if (isCallCurrent(token)) {
+                        reportSpeechFailure(result.failure, isReply = true, failedText = failure.text)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                if (isCallCurrent(token) && _state.value == CallState.SPEAKING) {
+                    _state.value = previousState.takeIf { it == CallState.WAITING_USER } ?: CallState.READY
+                }
+                retrySpeechJob = null
+            }
+        }
+    }
+
+    /** Dismiss the sticky call TTS failure card. */
+    fun dismissTtsFailure() {
+        _ttsFailure.value = null
+    }
+
     /**
      * The shared turn body: clean the transcript, record it, answer an
      * in-flight agent question or run a full agent turn, speak the reply, and
@@ -1036,6 +1118,7 @@ class CallSessionController(
     private suspend fun finishTurn(text: String) {
         val s = settingsRepository.load()
         val language = s.effectiveVoiceLanguage
+        val token = callToken
         _state.value = CallState.THINKING
 
         // API STT (Whisper-class) output is already punctuated and cased —
@@ -1058,7 +1141,10 @@ class CallSessionController(
         }
 
         // Normal turn
-        val eng = engine ?: return
+        val eng = engine ?: run {
+            if (isCallCurrent(token)) _state.value = CallState.READY
+            return
+        }
         eng.history += buildTurnMessage(cleanedText)
         pendingReply = null
 
@@ -1066,33 +1152,60 @@ class CallSessionController(
         narrate(pickTurnStartPhrase(language), language)
         onActionRingColor(Category.FOREGROUND.ringColorArgb)
 
+        var endedCall = false
         try {
-            eng.run(AgentMode.OPERATOR)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val msg = friendlyAgentError(e, appContext.stringLookup())
-            reportError(msg)
-            pendingReply = msg
-        }
+            try {
+                eng.run(AgentMode.OPERATOR)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = friendlyAgentError(e, appContext.stringLookup())
+                reportError(msg)
+                pendingReply = msg
+            }
 
-        val reply = pendingReply ?: run {
-            // The engine returned neither a reply nor an error. In PTT the user
-            // could simply talk again, but a hands-free call has no mic button —
-            // leaving the state in THINKING would hang it until manual End, so
-            // fall back to READY (which the hands-free loop reads as "re-open
-            // the mic").
-            _state.value = CallState.READY
-            return
+            val reply = pendingReply ?: return
+            if (!isCallCurrent(token)) return
+            _state.value = CallState.SPEAKING
+            when (val result = speakImportant(reply, language, token)) {
+                is TtsResult.Success -> {
+                    if (!isCallCurrent(token)) return
+                    _ttsFailure.value = null
+                    triggerEndVibration()
+                    if (autoEndOnReply) {
+                        endedCall = true
+                        endCall()
+                    }
+                }
+                is TtsResult.Cancelled -> Unit
+                is TtsResult.Failure -> {
+                    if (!isCallCurrent(token)) return
+                    val preserveHandsFreeFailure = autoEndOnReply
+                    if (preserveHandsFreeFailure) {
+                        // Never auto-close a wake-word call when the reply went
+                        // unread: keep the transcript + Retry card open and pause
+                        // auto-listen so the mic doesn't immediately reopen.
+                        autoEndOnReply = false
+                        handsFree = false
+                        handsFreeAutoListen?.cancel()
+                        handsFreeAutoListen = null
+                    }
+                    reportSpeechFailure(
+                        result.failure,
+                        isReply = true,
+                        failedText = reply,
+                        includeUnreadReply = preserveHandsFreeFailure
+                    )
+                }
+            }
+        } finally {
+            onActionRingColor(null)
+            if (!endedCall && isCallCurrent(token) &&
+                (_state.value == CallState.THINKING || _state.value == CallState.SPEAKING)
+            ) {
+                _state.value = CallState.READY
+            }
         }
-        _state.value = CallState.SPEAKING
-        if (speakText(reply, language)) {
-            triggerEndVibration()
-        } else {
-            reportSpeechFailure(R.string.call_error_reply_playback)
-        }
-        onActionRingColor(null)
-        if (autoEndOnReply) endCall() else _state.value = CallState.READY
     }
 
     /**
@@ -1250,8 +1363,9 @@ class CallSessionController(
         if (_state.value == CallState.THINKING) screenReadFlash.pulse()
     }
 
-    /** The agent asked a question: speak it and wait for a PTT answer. */
+    /** The agent asked a question: display and open answer gate even if TTS fails. */
     override suspend fun awaitQuestionAnswer(question: PendingQuestion): String {
+        val token = callToken
         _state.value = CallState.WAITING_USER
         val prompt = buildString {
             append(question.question)
@@ -1261,18 +1375,25 @@ class CallSessionController(
             }
         }
         addTranscript(MessageKind.ASSISTANT, prompt)
-        if (!speakText(prompt, currentLanguage())) {
-            reportSpeechFailure(R.string.call_error_tts_playback)
-        }
         val gate = CompletableDeferred<String>()
         questionGate = gate
-        val answer = withTimeoutOrNull(QUESTION_TIMEOUT_MS) { gate.await() } ?: ""
-        if (answer.isNotBlank()) addTranscript(MessageKind.USER, answer)
-        // The agent is still processing the answer — stay in THINKING rather
-        // than READY so the hands-free loop doesn't mistake the post-question
-        // processing window for "waiting for input".
-        _state.value = CallState.THINKING
-        return answer
+        return try {
+            when (val result = speakImportant(prompt, currentLanguage(), token)) {
+                is TtsResult.Success -> Unit
+                is TtsResult.Cancelled -> Unit
+                is TtsResult.Failure -> if (isCallCurrent(token)) {
+                    reportSpeechFailure(result.failure, isReply = false, failedText = prompt)
+                }
+            }
+            val answer = withTimeoutOrNull(QUESTION_TIMEOUT_MS) { gate.await() } ?: ""
+            if (answer.isNotBlank()) addTranscript(MessageKind.USER, answer)
+            answer
+        } finally {
+            if (questionGate === gate) questionGate = null
+            // Stay in THINKING while the agent processes the answer so the
+            // hands-free loop doesn't reopen the mic prematurely.
+            if (isCallCurrent(token)) _state.value = CallState.THINKING
+        }
     }
 
     /**
@@ -1296,7 +1417,7 @@ class CallSessionController(
             denyLabel = appContext.getString(ForegroundControlRequest.DENY_LABEL)
         )
 
-    /** Says a decision is needed, then waits on the overlay's Allow/Deny; denies on timeout. */
+    /** Shows Allow/Deny overlay immediately and speaks the prompt without blocking user interaction. */
     private suspend fun askOverScreen(
         transcript: String,
         summary: String,
@@ -1304,12 +1425,10 @@ class CallSessionController(
         allowLabel: String = appContext.getString(R.string.action_allow),
         denyLabel: String = appContext.getString(R.string.action_deny)
     ): Boolean {
+        val token = callToken
         _state.value = CallState.WAITING_USER
         addTranscript(MessageKind.ASSISTANT, transcript)
         val language = currentLanguage()
-        if (!speakText(SpokenPhrases.confirmationNeeded(language), language)) {
-            reportSpeechFailure(R.string.call_error_tts_playback)
-        }
         val gate = CompletableDeferred<Boolean>()
         confirmationOverlay.show(
             summary = summary,
@@ -1319,11 +1438,22 @@ class CallSessionController(
             allowLabel = allowLabel,
             denyLabel = denyLabel
         )
+        val speechJob = scope.launch {
+            when (val result = speakImportant(SpokenPhrases.confirmationNeeded(language), language, token)) {
+                is TtsResult.Success -> Unit
+                is TtsResult.Cancelled -> Unit
+                is TtsResult.Failure -> if (isCallCurrent(token)) {
+                    reportSpeechFailure(result.failure, isReply = false)
+                }
+            }
+        }
         return try {
             withTimeoutOrNull(CONFIRM_TIMEOUT_MS) { gate.await() } ?: false
         } finally {
+            speechJob.cancel()
+            ttsEngine.stop()
             confirmationOverlay.dismiss()
-            _state.value = CallState.THINKING
+            if (isCallCurrent(token)) _state.value = CallState.THINKING
         }
     }
 
@@ -1348,20 +1478,40 @@ class CallSessionController(
     private fun currentLanguage(): Language =
         settingsRepository.load().effectiveVoiceLanguage
 
+    private fun isCallCurrent(token: Long): Boolean = token == callToken && isActive()
+
     /**
-     * Report a failed [speakText]. A missing Android voice gets its own message,
-     * once per call; any other failure is reported with [messageRes].
+     * Report a failed speech attempt with its real cause. A missing Android voice
+     * is deduped once per call; reply failures also populate the sticky
+     * [ttsFailure] card so the user can retry speaking the reply.
      */
-    private fun reportSpeechFailure(@StringRes messageRes: Int) {
-        val missing = ttsEngine.lastLanguageUnavailable
-        when {
-            missing == null -> reportError(appContext.getString(messageRes))
-            !voiceMissingReported -> {
-                voiceMissingReported = true
-                val name = appContext.getString(missing.nameRes)
-                reportError(appContext.getString(R.string.speech_voice_not_installed, name))
-            }
+    private fun reportSpeechFailure(
+        failure: TtsFailure,
+        isReply: Boolean,
+        failedText: String? = null,
+        includeUnreadReply: Boolean = false
+    ) {
+        if (failure.type == TtsFailureType.VOICE_MISSING && failure.missingLanguage != null) {
+            if (voiceMissingReported && !isReply) return
+            voiceMissingReported = true
         }
+        val notice = if (includeUnreadReply && !failedText.isNullOrBlank()) {
+            appContext.getString(R.string.tts_reply_unread_notice, failure.message, failedText)
+        } else {
+            failure.message
+        }
+        if (isReply && !failedText.isNullOrBlank()) {
+            _ttsFailure.value = TtsFailureUi(
+                message = failure.message,
+                text = failedText,
+                type = failure.type,
+                canRetry = failure.type != TtsFailureType.EMPTY_TEXT,
+                showSettings = failure.type.openSettingsSuggested,
+                missingLanguage = failure.missingLanguage,
+                attemptId = ++ttsFailureAttemptId
+            )
+        }
+        reportError(notice)
     }
 
     /** Surface an error the same way everywhere: transcript entry + dialog + haptic. */
@@ -1372,26 +1522,60 @@ class CallSessionController(
     }
 
     /**
-     * Speak with the configured TTS provider; suspends until speech finishes.
-     * Returns false (without reporting — callers decide whether a given
-     * utterance is important enough to surface) if playback failed, e.g. a
-     * misconfigured API TTS provider. [language] is taken from the caller so
-     * multiple speeches within one turn (e.g. start + reply) re-use the same
-     * parsed value rather than re-loading settings and re-parsing.
+     * Speak high-priority call audio (greeting, reply, question, confirmation),
+     * preempting any auxiliary narration and enforcing a bounded timeout.
      */
-    private suspend fun speakText(text: String, language: Language): Boolean {
+    private suspend fun speakImportant(text: String, language: Language, token: Long): TtsResult {
+        if (!isCallCurrent(token)) return TtsResult.Cancelled
+        narrationJob?.cancel()
+        narrationJob = null
+        activeImportantSpeech = true
+        val timeoutMs = (replySpeechTimeoutBaseMs + text.length * replySpeechTimeoutPerCharMs)
+            .coerceIn(shortSpeechTimeoutMs, replySpeechTimeoutMaxMs)
+        return try {
+            val bounded = withTimeoutOrNull(timeoutMs) {
+                speakTextResult(text, language)
+            }
+            bounded ?: run {
+                ttsEngine.stop()
+                TtsResult.Failure(
+                    TtsFailures.of(
+                        TtsFailureType.TIMEOUT,
+                        appContext.stringLookup(),
+                        detail = "call speech timeout after ${timeoutMs}ms",
+                        messageOverride = appContext.getString(R.string.tts_error_callback_timeout)
+                    )
+                )
+            }
+        } finally {
+            activeImportantSpeech = false
+        }
+    }
+
+    /** Speak with the configured TTS provider and return its structured [TtsResult]. */
+    private suspend fun speakTextResult(text: String, language: Language): TtsResult {
         val s = settingsRepository.load()
-        if (s.ttsProvider == AudioProvider.NONE) return true
-        ttsEngine.configureApi(s.effectiveTtsBaseUrl, s.effectiveTtsApiKey)
+        if (s.ttsProvider == AudioProvider.NONE) {
+            return TtsResult.Failure(
+                TtsFailures.of(TtsFailureType.DISABLED, appContext.stringLookup(), provider = AudioProvider.NONE)
+            )
+        }
+        ttsEngine.configureApi(s.effectiveTtsBaseUrl, s.effectiveTtsApiKey, s.ttsProvider)
         val voice = if (s.ttsProvider.isApiBased()) {
             s.ttsVoice.ifBlank {
-                if (ttsEngine.apiTtsModels.isEmpty()) ttsEngine.refreshApiModels()
+                if (ttsEngine.apiTtsModels.isEmpty()) {
+                    try {
+                        ttsEngine.refreshApiModelsResult()
+                    } catch (e: CancellationException) {
+                        throw e
+                    }
+                }
                 ttsEngine.apiTtsModels.firstOrNull { it.id == s.ttsApiModel }?.defaultVoiceFor(language) ?: "af_heart"
             }
         } else {
             ""
         }
-        return ttsEngine.speak(
+        return ttsEngine.speakResult(
             text = text,
             provider = s.ttsProvider,
             apiModel = s.ttsApiModel,
@@ -1452,46 +1636,70 @@ class CallSessionController(
     }
 
     private fun narrate(text: String, language: Language = currentLanguage()) {
-        if (text.isBlank() || _state.value != CallState.THINKING) return
+        if (text.isBlank() || _state.value != CallState.THINKING || activeImportantSpeech) return
         val s = settingsRepository.load()
-        if (s.ttsProvider == AudioProvider.NONE) return
-        ttsEngine.configureApi(s.effectiveTtsBaseUrl, s.effectiveTtsApiKey)
+        if (s.ttsProvider == AudioProvider.NONE) {
+            onNarrationTtsFailed(
+                TtsFailures.of(TtsFailureType.DISABLED, appContext.stringLookup(), provider = AudioProvider.NONE)
+            )
+            return
+        }
+        val token = callToken
+        ttsEngine.configureApi(s.effectiveTtsBaseUrl, s.effectiveTtsApiKey, s.ttsProvider)
         narrationJob?.cancel()
         narrationJob = scope.launch {
-            val voice = if (s.ttsProvider.isApiBased()) {
-                s.ttsVoice.ifBlank {
-                    if (ttsEngine.apiTtsModels.isEmpty()) ttsEngine.refreshApiModels()
-                    ttsEngine.apiTtsModels.firstOrNull { it.id == s.ttsApiModel }?.defaultVoiceFor(language) ?: "af_heart"
-                }
-            } else {
-                ""
+            val result = withTimeoutOrNull(shortSpeechTimeoutMs) {
+                speakTextResult(text, language)
+            } ?: run {
+                ttsEngine.stop()
+                TtsResult.Failure(
+                    TtsFailures.of(
+                        TtsFailureType.TIMEOUT,
+                        appContext.stringLookup(),
+                        detail = "narration timeout",
+                        messageOverride = appContext.getString(R.string.tts_error_callback_timeout)
+                    )
+                )
             }
-            val spoke = ttsEngine.speak(
-                text,
-                s.ttsProvider,
-                s.ttsApiModel,
-                voice,
-                language,
-                androidEngine = s.androidTtsEngine,
-                androidVoice = s.androidTtsVoice
-            )
-            if (!spoke) onNarrationTtsFailed()
+            if (!isCallCurrent(token)) return@launch
+            when (result) {
+                is TtsResult.Success -> Unit
+                is TtsResult.Cancelled -> Unit
+                is TtsResult.Failure -> onNarrationTtsFailed(result.failure)
+            }
         }
     }
 
     /**
      * Narration is auxiliary, so a broken TTS setup must not spam the user: the
-     * first failure in a call is surfaced like every other TTS failure and any
-     * repeats are logged only.
+     * first failure in a call is surfaced with its real reason and any repeats
+     * are logged only.
      */
-    internal fun onNarrationTtsFailed() {
-        if (ttsEngine.lastLanguageUnavailable != null) {
-            reportSpeechFailure(R.string.call_error_tts_playback)
-        } else if (!narrationErrorReported) {
-            narrationErrorReported = true
-            reportError(appContext.getString(R.string.call_error_tts_playback))
-        } else {
-            Log.w(TAG, "TTS narration failed during a call (already reported once)")
+    internal fun onNarrationTtsFailed(failure: TtsFailure? = null) {
+        val resolved = failure
+            ?: ttsEngine.lastFailure
+            ?: ttsEngine.lastLanguageUnavailable?.let { lang ->
+                TtsFailures.of(
+                    TtsFailureType.VOICE_MISSING,
+                    appContext.stringLookup(),
+                    missingLanguage = lang,
+                    provider = AudioProvider.ANDROID
+                )
+            }
+        when {
+            resolved?.type == TtsFailureType.VOICE_MISSING -> {
+                if (!voiceMissingReported) {
+                    voiceMissingReported = true
+                    reportError(resolved.message)
+                }
+            }
+            !narrationErrorReported -> {
+                narrationErrorReported = true
+                reportError(resolved?.message ?: appContext.getString(R.string.call_error_tts_playback))
+            }
+            else -> {
+                Log.w(TAG, "TTS narration failed during a call (already reported once)")
+            }
         }
     }
 

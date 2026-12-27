@@ -1,0 +1,255 @@
+package com.gotcha.agent
+
+import android.app.Application
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import androidx.test.core.app.ApplicationProvider
+import com.gotcha.audio.AudioProvider
+import com.gotcha.audio.TtsFailureTest
+import com.gotcha.audio.TtsFailureType
+import com.gotcha.audio.VoiceTestResult
+import com.gotcha.data.LlmProvider
+import com.gotcha.data.Settings
+import com.gotcha.data.SettingsRepository
+import com.gotcha.i18n.Language
+import com.gotcha.testsupport.FakeAndroidKeyStore
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowTextToSpeech
+import java.lang.reflect.Field
+import java.util.concurrent.TimeUnit
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class ChatViewModelTtsFailureTest {
+
+    private val app: Application = ApplicationProvider.getApplicationContext()
+    private lateinit var settingsRepo: SettingsRepository
+    private lateinit var viewModel: ChatViewModel
+    private var server: MockWebServer? = null
+
+    @Before
+    fun setUp() {
+        FakeAndroidKeyStore.setUp()
+        settingsRepo = SettingsRepository(app)
+        settingsRepo.save(
+            Settings(
+                provider = LlmProvider.OPENAI_COMPATIBLE,
+                baseUrl = "https://api.openai.com/v1",
+                apiKey = "test-key",
+                ttsProvider = AudioProvider.ANDROID,
+                autoReadReplies = true
+            )
+        )
+        viewModel = ChatViewModel(app)
+    }
+
+    @After
+    fun tearDown() {
+        viewModel.stopSpeaking()
+        server?.shutdown()
+    }
+
+    private fun await(timeoutMs: Long = 5_000, predicate: () -> Boolean): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (predicate()) return true
+            Thread.sleep(15)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        return predicate()
+    }
+
+    private fun saveAndRefresh(transform: (Settings) -> Settings) {
+        settingsRepo.save(transform(settingsRepo.load()))
+        viewModel.runner.refreshSettings()
+    }
+
+    @Test
+    fun `explicit speak with disabled provider shows inline failure banner without marking transcript failed`() {
+        saveAndRefresh { it.copy(ttsProvider = AudioProvider.NONE) }
+        val beforeTranscript = viewModel.uiState.value.messages
+
+        viewModel.speak("Hello user")
+
+        val failure = viewModel.uiState.value.ttsFailure
+        assertNotNull(failure)
+        assertEquals(TtsFailureType.DISABLED, failure!!.type)
+        assertTrue(failure.showSettings)
+        assertEquals("Hello user", failure.text)
+        assertFalse(viewModel.uiState.value.isSpeaking)
+        assertEquals("TTS failure must never add an ERROR bubble", beforeTranscript, viewModel.uiState.value.messages)
+
+        val firstAttempt = failure.attemptId
+        viewModel.speak("Hello user")
+        val secondAttempt = viewModel.uiState.value.ttsFailure!!.attemptId
+        assertTrue("every explicit speak tap must emit feedback", secondAttempt > firstAttempt)
+
+        viewModel.dismissTtsFailure()
+        assertNull(viewModel.uiState.value.ttsFailure)
+    }
+
+    @Test
+    fun `auto-read failure dedupes until config changes, explicit speak bypasses dedupe, and retry clears on success`() {
+        saveAndRefresh { it.copy(ttsProvider = AudioProvider.NONE, autoReadReplies = true) }
+
+        viewModel.runner.onAssistantReply("First reply")
+        val first = viewModel.uiState.value.ttsFailure
+        assertNotNull(first)
+        assertEquals(TtsFailureType.DISABLED, first!!.type)
+
+        // Repeated auto-read failure with identical config is deduped.
+        viewModel.dismissTtsFailure()
+        viewModel.runner.onAssistantReply("Second reply")
+        assertNull("duplicate auto-read failure should be deduped", viewModel.uiState.value.ttsFailure)
+
+        // Explicit Speak bypasses dedupe immediately.
+        viewModel.speak("Second reply")
+        assertNotNull(viewModel.uiState.value.ttsFailure)
+        assertEquals("Second reply", viewModel.uiState.value.ttsFailure!!.text)
+
+        // Config change resets dedupe so auto-read surfaces failure again.
+        viewModel.dismissTtsFailure()
+        saveAndRefresh { it.copy(ttsProvider = AudioProvider.API, ttsApiBaseUrl = "", ttsApiModel = "") }
+        viewModel.runner.onAssistantReply("Third reply")
+        assertTrue(await { viewModel.uiState.value.ttsFailure != null })
+        val apiFailure = viewModel.uiState.value.ttsFailure
+        assertNotNull(apiFailure)
+        assertEquals(TtsFailureType.CONFIG, apiFailure!!.type)
+
+        // Fix config with MockWebServer and Retry the same text.
+        val mock = MockWebServer().apply { start() }
+        server = mock
+        val wav = TtsFailureTest.buildWav(ByteArray(4800))
+        mock.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(wav)))
+        var played = false
+        viewModel.runner.ttsEngine.trackPlayer = object : com.gotcha.audio.TtsAudioPlayer {
+            override suspend fun play(
+                audio: com.gotcha.audio.ParsedPcmAudio,
+                request: com.gotcha.audio.ActiveTtsRequest,
+                strings: com.gotcha.i18n.StringLookup,
+                timeoutSlackMs: Long
+            ): com.gotcha.audio.TtsResult {
+                played = true
+                return com.gotcha.audio.TtsResult.Success
+            }
+            override fun stopCurrent() {}
+        }
+        saveAndRefresh {
+            it.copy(ttsProvider = AudioProvider.API, ttsApiBaseUrl = mock.url("/v1").toString(), ttsApiModel = "kokoro")
+        }
+        viewModel.retrySpeaking()
+        assertTrue(await { played && viewModel.uiState.value.ttsFailure == null && !viewModel.uiState.value.isSpeaking })
+    }
+
+    @Test
+    fun `stopSpeaking cancels pending API synthesis cleanly without showing failure`() {
+        val mock = MockWebServer().apply { start() }
+        server = mock
+        val wav = TtsFailureTest.buildWav(ByteArray(4800))
+        mock.enqueue(
+            MockResponse().setResponseCode(200).setBodyDelay(5, TimeUnit.SECONDS).setBody(okio.Buffer().write(wav))
+        )
+        var played = false
+        viewModel.runner.ttsEngine.trackPlayer = object : com.gotcha.audio.TtsAudioPlayer {
+            override suspend fun play(
+                audio: com.gotcha.audio.ParsedPcmAudio,
+                request: com.gotcha.audio.ActiveTtsRequest,
+                strings: com.gotcha.i18n.StringLookup,
+                timeoutSlackMs: Long
+            ): com.gotcha.audio.TtsResult {
+                played = true
+                return com.gotcha.audio.TtsResult.Success
+            }
+            override fun stopCurrent() {}
+        }
+        saveAndRefresh {
+            it.copy(ttsProvider = AudioProvider.API, ttsApiBaseUrl = mock.url("/v1").toString(), ttsApiModel = "kokoro")
+        }
+        viewModel.speak("Long sentence")
+        assertTrue(viewModel.uiState.value.isSpeaking)
+
+        viewModel.stopSpeaking()
+        shadowOf(Looper.getMainLooper()).idle()
+        Thread.sleep(100)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertFalse(viewModel.uiState.value.isSpeaking)
+        assertNull("stopping must not show an error banner", viewModel.uiState.value.ttsFailure)
+        assertFalse("stopped request must not play late audio", played)
+    }
+
+    @Test
+    fun `testVoice tests selected provider and reports real errors instead of false success`() = kotlinx.coroutines.runBlocking {
+        saveAndRefresh { it.copy(ttsProvider = AudioProvider.NONE) }
+        val disabled = viewModel.testVoice(Language.ENGLISH)
+        assertEquals(TtsFailureType.DISABLED, (disabled as VoiceTestResult.Failure).failure.type)
+
+        // API draft with missing model fails with CONFIG (never falls back silently to Android!).
+        val badApi = viewModel.testVoice(
+            Language.ENGLISH,
+            settingsRepo.load().copy(
+                ttsProvider = AudioProvider.API,
+                ttsApiBaseUrl = "https://example.com/v1",
+                ttsApiModel = ""
+            )
+        )
+        assertEquals(TtsFailureType.CONFIG, (badApi as VoiceTestResult.Failure).failure.type)
+
+        // Android init failure returns ENGINE_INIT rather than false success.
+        val tts = ShadowTextToSpeech.getLastTextToSpeechInstance()
+        val shadowTts = shadowOf(tts)
+        shadowTts.onInitListener.onInit(TextToSpeech.ERROR)
+        val initFail = viewModel.testVoice(
+            Language.ENGLISH,
+            settingsRepo.load().copy(ttsProvider = AudioProvider.ANDROID)
+        )
+        assertEquals(TtsFailureType.ENGINE_INIT, (initFail as VoiceTestResult.Failure).failure.type)
+
+        // Android VOICE_MISSING is preserved so Settings can still show the install dialog.
+        shadowTts.onInitListener.onInit(TextToSpeech.SUCCESS)
+        val missingVoice = viewModel.testVoice(
+            Language.RUSSIAN,
+            settingsRepo.load().copy(ttsProvider = AudioProvider.ANDROID)
+        )
+        assertEquals(TtsFailureType.VOICE_MISSING, (missingVoice as VoiceTestResult.Failure).failure.type)
+
+        // API success returns VoiceTestResult.Success.
+        val mock = MockWebServer().apply { start() }
+        server = mock
+        val wav = TtsFailureTest.buildWav(ByteArray(4800))
+        mock.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(wav)))
+        viewModel.runner.ttsEngine.trackPlayer = object : com.gotcha.audio.TtsAudioPlayer {
+            override suspend fun play(
+                audio: com.gotcha.audio.ParsedPcmAudio,
+                request: com.gotcha.audio.ActiveTtsRequest,
+                strings: com.gotcha.i18n.StringLookup,
+                timeoutSlackMs: Long
+            ): com.gotcha.audio.TtsResult = com.gotcha.audio.TtsResult.Success
+            override fun stopCurrent() {}
+        }
+        val ok = viewModel.testVoice(
+            Language.ENGLISH,
+            settingsRepo.load().copy(
+                ttsProvider = AudioProvider.API,
+                ttsApiBaseUrl = mock.url("/v1").toString(),
+                ttsApiModel = "kokoro"
+            )
+        )
+        assertEquals(VoiceTestResult.Success, ok)
+    }
+}

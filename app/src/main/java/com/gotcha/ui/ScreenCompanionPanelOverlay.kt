@@ -52,6 +52,22 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
     private var voiceCancelBtn: TextView? = null
     private var voiceUsePartialBtn: TextView? = null
 
+    /** Sticky TTS failure card kept independent of [voiceCard] so saved audio is never clobbered. */
+    private var ttsCard: LinearLayout? = null
+    private var ttsCardText: TextView? = null
+    private var ttsRetryBtn: TextView? = null
+    private var ttsSettingsBtn: TextView? = null
+    private var ttsDismissBtn: TextView? = null
+    private var ttsFailure: TtsCardContent? = null
+
+    private data class TtsCardContent(
+        val message: String,
+        val canRetry: Boolean,
+        val onRetry: () -> Unit,
+        val onDismiss: () -> Unit,
+        val onOpenSettings: (() -> Unit)? = null
+    )
+
     /**
      * The failure the card must show. Kept while the panel is closed so
      * reopening it doesn't lose a recording that is still waiting.
@@ -141,17 +157,15 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             text = "🔊"
             setTextColor(colors.onSurfaceVariant)
             textSize = colors.titleSp
+            contentDescription = appContext.getString(R.string.tts_panel_read_aloud)
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener {
+                // Speaking state is owned by the host service so a disabled/failed
+                // request never flips the icon into a fake "speaking" state.
                 if (isSpeaking) {
                     onStopReadAloud()
-                    setSpeaking(false)
                 } else {
-                    val text = responseTextView?.text?.toString()
-                    if (!text.isNullOrBlank()) {
-                        onReadAloud(text)
-                        setSpeaking(true)
-                    }
+                    onReadAloud(responseTextView?.text?.toString().orEmpty())
                 }
             }
         }
@@ -242,6 +256,11 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         voiceCard = failureCard
         container.addView(failureCard)
         voiceFailure?.let { pending -> applyVoiceFailure(failureCard, pending) }
+
+        val speechFailureCard = buildTtsFailureCard(colors)
+        ttsCard = speechFailureCard
+        container.addView(speechFailureCard)
+        ttsFailure?.let { pending -> applyTtsFailure(speechFailureCard, pending) }
 
         val inputLayout = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -533,9 +552,117 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         mainHandler.post {
             speakerButton?.apply {
                 text = if (speaking) "⏹" else "🔊"
+                contentDescription = appContext.getString(
+                    if (speaking) R.string.tts_panel_stop_reading else R.string.tts_panel_read_aloud
+                )
                 val resting = currentColors?.onSurfaceVariant ?: Color.WHITE
                 setTextColor(if (speaking) currentColors?.accent ?: Color.WHITE else resting)
             }
+        }
+    }
+
+    /** Shows a sticky TTS failure card inside the panel with Retry, optional Voice settings, and Dismiss. */
+    fun showTtsFailure(
+        message: String,
+        canRetry: Boolean,
+        onRetry: () -> Unit,
+        onDismiss: () -> Unit,
+        onOpenSettings: (() -> Unit)? = null
+    ) {
+        val content = TtsCardContent(message, canRetry, onRetry, onDismiss, onOpenSettings)
+        mainHandler.post {
+            ttsFailure = content
+            val card = ttsCard ?: return@post
+            applyTtsFailure(card, content)
+        }
+    }
+
+    /** Removes the sticky TTS failure card. */
+    fun hideTtsFailure() {
+        mainHandler.post {
+            ttsFailure = null
+            ttsCard?.visibility = View.GONE
+        }
+    }
+
+    private fun applyTtsFailure(card: LinearLayout, content: TtsCardContent) {
+        ttsCardText?.text = content.message
+        ttsRetryBtn?.apply {
+            visibility = if (content.canRetry) View.VISIBLE else View.GONE
+            setOnClickListener { content.onRetry() }
+        }
+        ttsSettingsBtn?.apply {
+            val open = content.onOpenSettings
+            visibility = if (open == null) View.GONE else View.VISIBLE
+            setOnClickListener { open?.invoke() }
+        }
+        ttsDismissBtn?.setOnClickListener { content.onDismiss() }
+        card.visibility = View.VISIBLE
+    }
+
+    private fun buildTtsFailureCard(colors: OverlaySkin): LinearLayout {
+        val title = TextView(appContext).apply {
+            setTextColor(Color.parseColor("#FFB4AB"))
+            textSize = colors.labelSp
+            typeface = Typeface.DEFAULT_BOLD
+            setText(R.string.tts_error_title)
+            setPadding(dp(10), dp(6), dp(10), 0)
+        }
+        val text = TextView(appContext).apply {
+            setTextColor(Color.WHITE)
+            textSize = colors.labelSp
+            typeface = colors.sans
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+        }
+        val settings = TextView(appContext).apply {
+            setTextColor(Color.parseColor("#FFD180"))
+            textSize = colors.labelSp
+            typeface = colors.sans
+            setText(R.string.tts_action_voice_settings)
+            visibility = View.GONE
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        val dismiss = TextView(appContext).apply {
+            setTextColor(Color.parseColor("#FFB4AB"))
+            textSize = colors.labelSp
+            typeface = colors.sans
+            setText(R.string.tts_action_dismiss)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        val retry = TextView(appContext).apply {
+            setTextColor(Color.WHITE)
+            textSize = colors.labelSp
+            typeface = Typeface.DEFAULT_BOLD
+            setText(R.string.tts_action_retry)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        val buttons = LinearLayout(appContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            addView(settings)
+            addView(dismiss)
+            addView(retry)
+        }
+        ttsCardText = text
+        ttsRetryBtn = retry
+        ttsSettingsBtn = settings
+        ttsDismissBtn = dismiss
+        return LinearLayout(appContext).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(colors.buttonRadiusDp.toInt()).toFloat()
+                setColor(Color.parseColor("#F2181820"))
+                setStroke(dp(1), Color.parseColor("#80E5544B"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(4), 0, dp(4)) }
+            addView(title)
+            addView(text)
+            addView(buttons)
         }
     }
 
@@ -653,6 +780,12 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             voiceCardText = null
             voiceRetryBtn = null
             voiceCancelBtn = null
+            voiceUsePartialBtn = null
+            ttsCard = null
+            ttsCardText = null
+            ttsRetryBtn = null
+            ttsSettingsBtn = null
+            ttsDismissBtn = null
             // voiceFailure and isTranscribing are deliberately kept across dismiss/show.
             micRingDrawable?.stop()
             micRingDrawable = null

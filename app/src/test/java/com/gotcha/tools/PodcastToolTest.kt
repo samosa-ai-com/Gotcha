@@ -467,4 +467,57 @@ class PodcastToolTest {
         assertTrue(sent.length <= PodcastTool.MAX_CHUNK_CHARS)
         assertTrue(sent.endsWith("."))
     }
+
+    @Test
+    fun `an invalid API base URL is rejected before any synthesis`() {
+        val backend = FakeBackend()
+        val result = synthesize(tool(settings = apiSettings.copy(ttsApiBaseUrl = "not-a-url"), backend = backend))
+        assertFalse(result.success)
+        assertTrue(result.message.contains("http://"))
+        assertTrue(backend.synthesizedWith.isEmpty())
+    }
+
+    @Test
+    fun `an HTML HTTP 500 response is classified safely without leaking HTML`() {
+        val backend = FakeBackend(
+            answer = { Result.failure(com.gotcha.audio.AudioHttpException(500, "<html><body>stack trace</body></html>")) }
+        )
+        val result = synthesize(tool(backend = backend))
+        assertFalse(result.success)
+        assertTrue(result.message.contains("segment 1"))
+        assertTrue(result.message.contains("500"))
+        assertFalse(result.message.contains("<html>"))
+        assertFalse(result.message.contains("stack trace"))
+    }
+
+    @Test
+    fun `an empty audio payload reports empty audio for the segment`() {
+        val backend = FakeBackend(answer = { Result.success(ByteArray(0)) })
+        val result = synthesize(tool(backend = backend))
+        assertFalse(result.success)
+        assertTrue(result.message.contains("empty audio"))
+        assertTrue(result.message.contains("segment 1"))
+    }
+
+    @Test
+    fun `a failed model list preserves its safe reason when no voice is set`() {
+        val backend = object : PodcastTool.TtsBackend {
+            override fun listModels(): List<AudioModel> = emptyList()
+            override fun listModelsResult(): Result<List<AudioModel>> =
+                Result.failure(com.gotcha.audio.AudioHttpException(401, "secret"))
+            override fun synthesize(text: String, model: String, voice: String): Result<ByteArray> =
+                Result.failure(IOException("unused"))
+        }
+        val customTool = PodcastTool(
+            context,
+            loadSettings = { apiSettings.copy(ttsVoice = "") },
+            ttsBackendFactory = { _, _ -> backend },
+            termuxUsable = { false }
+        )
+        val result = synthesize(customTool)
+        assertFalse(result.success)
+        assertTrue(result.message.contains("voice"))
+        assertTrue(result.message.contains("HTTP 401"))
+        assertFalse(result.message.contains("secret"))
+    }
 }
