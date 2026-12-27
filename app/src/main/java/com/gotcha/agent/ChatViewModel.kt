@@ -53,6 +53,7 @@ import com.gotcha.tools.DocumentParser
 import com.gotcha.ui.Persona
 import com.gotcha.util.HumanReadableError
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -331,6 +332,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
 
     /** The Android-recognizer session being listened to, if any (no audio to keep). */
     private var chatRecognizerRecording: VoiceRecording? = null
+
+    /** Tracked finalization/cleanup coroutine for the active Android-recognizer stop. */
+    private data class PendingRecognizerFinalization(
+        val token: Long,
+        val recordingId: String?,
+        val job: Job
+    )
+
+    private var chatRecognizerFinalization: PendingRecognizerFinalization? = null
+    private var nextRecognizerFinalizeToken = 0L
 
     /**
      * Partial text carried into the next recognizer session. The recognizer
@@ -1028,14 +1039,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
     private fun stopChatRecognizer() {
         val recording = chatRecognizerRecording
         chatRecognizerRecording = null
+        val token = ++nextRecognizerFinalizeToken
         if (recording != null) {
             voice.markTranscribing(recording)
         } else {
             _uiState.update { it.copy(isTranscribing = true) }
         }
-        viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val result = sttEngine.stopAndroidListeningResult()
+                if (!isFinalizationStillCurrent(token, recording)) return@launch
                 if (result.text.isBlank()) {
                     publishRecognizerFailure(
                         recording,
@@ -1044,6 +1057,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
                     return@launch
                 }
                 val cleaned = cleanAndroidTranscript(result.text)
+                // cleanText swallows CancellationException, so re-check ownership
+                // before handing the transcript over or changing UI state.
+                if (!isFinalizationStillCurrent(token, recording)) return@launch
                 lastInputWasVoice = true
                 _uiState.update {
                     it.copy(
@@ -1053,21 +1069,47 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
                 }
                 recording?.let { voice.succeed(it) }
             } catch (e: CancellationException) {
-                if (recording == null) {
-                    _uiState.update { it.copy(isTranscribing = false) }
-                } else if (voice.state(recording.origin).let {
-                        it.recordingId == recording.id && it.phase == VoiceInputPhase.TRANSCRIBING
-                    }
-                ) {
-                    val partial = sttEngine.lastPartialTranscript
-                    if (partial.isNotBlank()) {
-                        voice.fail(recording, SttFailures.of(SttFailureType.INTERRUPTED, strings()), partial)
-                    } else {
-                        voice.cancel(recording.id)
+                if (chatRecognizerFinalization?.token == token) {
+                    if (recording == null) {
+                        _uiState.update { it.copy(isTranscribing = false) }
+                    } else if (voice.state(recording.origin).let {
+                            it.recordingId == recording.id && it.phase == VoiceInputPhase.TRANSCRIBING
+                        }
+                    ) {
+                        val partial = sttEngine.lastPartialTranscript
+                        if (partial.isNotBlank()) {
+                            voice.fail(recording, SttFailures.of(SttFailureType.INTERRUPTED, strings()), partial)
+                        } else {
+                            voice.cancel(recording.id)
+                        }
                     }
                 }
                 throw e
+            } finally {
+                if (chatRecognizerFinalization?.token == token) {
+                    chatRecognizerFinalization = null
+                }
             }
+        }
+        chatRecognizerFinalization = PendingRecognizerFinalization(token, recording?.id, job)
+        job.start()
+    }
+
+    private fun isFinalizationStillCurrent(token: Long, recording: VoiceRecording?): Boolean {
+        val active = chatRecognizerFinalization
+        if (active == null || active.token != token || !active.job.isActive) return false
+        if (recording == null) return true
+        val current = voice.state(recording.origin)
+        return current.recordingId == recording.id && current.phase == VoiceInputPhase.TRANSCRIBING
+    }
+
+    private fun cancelRecognizerFinalization() {
+        val pending = chatRecognizerFinalization ?: return
+        chatRecognizerFinalization = null
+        pending.job.cancel()
+        sttEngine.cancelListening(AudioProvider.ANDROID, discardRecording = false)
+        if (pending.recordingId == null) {
+            _uiState.update { it.copy(isTranscribing = false) }
         }
     }
 
@@ -1112,9 +1154,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
     /** The only action that deletes a failed or in-flight recording. */
     fun cancelVoiceFailure() {
         val failure = _uiState.value.voiceFailure
+        val chatState = voice.state(VoiceOrigin.CHAT)
+        val recoveredState = voice.state(VoiceOrigin.RECOVERED)
         val recordingId = failure?.recordingId?.takeIf { it.isNotBlank() }
-            ?: voice.state(VoiceOrigin.CHAT).recordingId?.takeIf { it.isNotBlank() }
-            ?: voice.state(VoiceOrigin.RECOVERED).recordingId?.takeIf { it.isNotBlank() }
+            ?: chatState.recordingId?.takeIf { it.isNotBlank() }
+            ?: recoveredState.recordingId?.takeIf { it.isNotBlank() }
+        val activeFinalization = chatRecognizerFinalization
+        val cancelActiveFinalization = activeFinalization != null && (
+            recordingId == null ||
+                activeFinalization.recordingId == recordingId ||
+                (
+                    activeFinalization.recordingId == null &&
+                        failure == null &&
+                        chatState.phase == VoiceInputPhase.IDLE &&
+                        recoveredState.phase != VoiceInputPhase.TRANSCRIBING
+                    )
+            )
+        if (cancelActiveFinalization) {
+            cancelRecognizerFinalization()
+        }
         if (recordingId == null) {
             voice.cancel(null, VoiceOrigin.CHAT)
         } else {

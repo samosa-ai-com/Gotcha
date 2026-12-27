@@ -587,4 +587,35 @@ class VoiceInputControllerTest {
         assertEquals(VoiceInputPhase.TRANSCRIBING, voice.state(VoiceOrigin.CALL_PTT).phase)
         assertNull(voice.state(VoiceOrigin.CHAT).failure)
     }
+
+    @Test
+    fun `restore does not overwrite an active phase with an older failed same-origin sidecar`() = runTest {
+        val voice = controller(this)
+        val older = store.create(
+            origin = VoiceOrigin.CHAT,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en"
+        )!!
+        store.audioFile(older).writeBytes(ByteArray(1024) { 5 })
+        store.update(older.id) {
+            it.copy(
+                state = VoiceRecordingState.FAILED,
+                failure = StoredFailure(SttFailureType.SERVER.name, provider = AudioProvider.API.name),
+                attempts = 1
+            )
+        }
+
+        val active = newCapture(voice)
+        voice.restore()
+        assertEquals(VoiceInputPhase.RECORDING, voice.state(VoiceOrigin.CHAT).phase)
+        assertEquals(active.recording.id, voice.state(VoiceOrigin.CHAT).recordingId)
+        assertNull(voice.state(VoiceOrigin.CHAT).failure)
+
+        voice.markTranscribing(active.recording)
+        voice.restore()
+        assertEquals(VoiceInputPhase.TRANSCRIBING, voice.state(VoiceOrigin.CHAT).phase)
+        assertEquals(active.recording.id, voice.state(VoiceOrigin.CHAT).recordingId)
+        assertNull(voice.state(VoiceOrigin.CHAT).failure)
+    }
 }

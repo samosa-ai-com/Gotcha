@@ -394,6 +394,7 @@ class CallSessionController(
                         _state.value = CallState.READY
                         return@launch
                     }
+                    val listenJob = currentCoroutineContext()[Job]
                     val outcome = sttEngine.listenForUtterance(
                         provider = provider,
                         model = s.sttApiModel,
@@ -403,7 +404,16 @@ class CallSessionController(
                         } else {
                             HANDS_FREE_SILENCE_MS
                         },
-                        targetWav = capture?.file
+                        targetWav = capture?.file,
+                        onUploadStart = {
+                            if (listenJob?.isActive == true &&
+                                capture != null &&
+                                callCapture?.recording?.id == capture.recording.id
+                            ) {
+                                _state.value = CallState.THINKING
+                                voice.markTranscribing(capture.recording)
+                            }
+                        }
                     )
                     callCapture = null
                     val text = outcome.text

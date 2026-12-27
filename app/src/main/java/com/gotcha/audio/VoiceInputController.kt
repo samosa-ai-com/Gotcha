@@ -138,13 +138,12 @@ class VoiceInputController(
             }
         }
         // Newest last: if two attempts for one origin are on disk, the latest
-        // failure is the one the card shows. Never overwrite a recording that
-        // is actively recording or transcribing right now.
+        // failure is the one the card shows. Never overwrite an origin that is
+        // actively recording or transcribing right now — even with an older
+        // failed sidecar from the same origin.
         owned.filter { it.isPending }.reversed().forEach { recording ->
-            val current = _states.value[recording.origin]
-            if (current != null && current.recordingId == recording.id &&
-                (current.phase == VoiceInputPhase.RECORDING || current.phase == VoiceInputPhase.TRANSCRIBING)
-            ) {
+            val currentPhase = _states.value[recording.origin]?.phase
+            if (currentPhase == VoiceInputPhase.RECORDING || currentPhase == VoiceInputPhase.TRANSCRIBING) {
                 return@forEach
             }
             val failure = recording.failure?.let { SttFailures.fromStored(it, stringLookup()) }

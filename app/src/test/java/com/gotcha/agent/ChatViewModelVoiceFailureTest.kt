@@ -13,6 +13,7 @@ import com.gotcha.audio.VoiceOrigin
 import com.gotcha.audio.VoiceRecording
 import com.gotcha.audio.VoiceRecordingState
 import com.gotcha.audio.VoiceRecordingStore
+import com.gotcha.data.LlmProvider
 import com.gotcha.data.Settings
 import com.gotcha.data.SettingsRepository
 import com.gotcha.i18n.stringLookup
@@ -485,5 +486,100 @@ class ChatViewModelVoiceFailureTest {
         recognizer.triggerOnError(SpeechRecognizer.ERROR_NO_MATCH)
         assertTrue(await { viewModel.uiState.value.voiceFailure != null })
         assertFalse("isTranscribing must clear after Android failure", viewModel.uiState.value.isTranscribing)
+    }
+
+    @Test
+    fun `cancel during Android finalization and cleanAndroidTranscript publishes nothing`() {
+        shadowOf(application).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val mock = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    arrived.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"choices":[{"message":{"content":"Cleaned words."}}]}""")
+                }
+            }
+            start()
+        }
+        server = mock
+        settingsRepository.save(
+            Settings(
+                provider = LlmProvider.OPENAI_COMPATIBLE,
+                baseUrl = mock.url("/v1").toString(),
+                apiKey = "test-key",
+                model = "test-model",
+                sttProvider = AudioProvider.ANDROID
+            )
+        )
+        val viewModel = newViewModel()
+
+        // Stage A: cancel while waiting for stopAndroidListeningResult().
+        viewModel.startListening()
+        idle()
+        val firstRecognizer = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+        firstRecognizer.triggerSupportError(SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT)
+        idle()
+        viewModel.stopRecording()
+        idle()
+        assertTrue(viewModel.uiState.value.isTranscribing)
+
+        viewModel.cancelVoiceFailure()
+        idle()
+        assertFalse(viewModel.uiState.value.isTranscribing)
+        assertTrue(store.list().isEmpty())
+
+        firstRecognizer.triggerOnResults(
+            Bundle().apply {
+                putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("stale raw"))
+            }
+        )
+        firstRecognizer.triggerOnError(SpeechRecognizer.ERROR_NETWORK)
+        idle()
+        Thread.sleep(50)
+        idle()
+        assertNull(viewModel.uiState.value.voiceTranscript)
+        assertNull(viewModel.uiState.value.voiceFailure)
+        assertFalse(viewModel.uiState.value.isTranscribing)
+        assertTrue(store.list().isEmpty())
+
+        // Stage B: cancel while cleanAndroidTranscript is suspended on the LLM call.
+        viewModel.startListening()
+        idle()
+        val secondRecognizer = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+        secondRecognizer.triggerSupportError(SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT)
+        idle()
+        viewModel.stopRecording()
+        idle()
+        assertTrue(viewModel.uiState.value.isTranscribing)
+
+        try {
+            secondRecognizer.triggerOnResults(
+                Bundle().apply {
+                    putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("raw words"))
+                }
+            )
+            assertTrue("cleanAndroidTranscript never hit the server", arrived.await(5, TimeUnit.SECONDS))
+            idle()
+            assertTrue(viewModel.uiState.value.isTranscribing)
+
+            viewModel.cancelVoiceFailure()
+            idle()
+            assertFalse(viewModel.uiState.value.isTranscribing)
+            assertNull(viewModel.uiState.value.voiceFailure)
+            assertTrue(store.list().isEmpty())
+        } finally {
+            release.countDown()
+        }
+
+        Thread.sleep(100)
+        idle()
+        assertNull("cancelled finalization must not publish transcript", viewModel.uiState.value.voiceTranscript)
+        assertNull("cancelled finalization must not restore failure", viewModel.uiState.value.voiceFailure)
+        assertFalse(viewModel.uiState.value.isTranscribing)
+        assertTrue(store.list().isEmpty())
     }
 }

@@ -6,6 +6,7 @@ import android.speech.SpeechRecognizer
 import androidx.test.core.app.ApplicationProvider
 import com.gotcha.agent.MessageKind
 import com.gotcha.audio.AudioProvider
+import com.gotcha.audio.ListenResult
 import com.gotcha.audio.SttEngine
 import com.gotcha.audio.SttFailureType
 import com.gotcha.audio.SttFailures
@@ -20,6 +21,9 @@ import com.gotcha.data.Settings
 import com.gotcha.data.SettingsRepository
 import com.gotcha.i18n.stringLookup
 import com.gotcha.testsupport.FakeAndroidKeyStore
+import io.mockk.coEvery
+import io.mockk.spyk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -479,6 +483,120 @@ class CallSessionVoiceFailureTest {
         recognizer.triggerOnError(SpeechRecognizer.ERROR_NO_MATCH)
         assertTrue(await { controller.currentVoiceFailure() != null })
         assertFalse(controller.isVoiceTranscribing.value)
+        controller.endCall()
+    }
+
+    @Test
+    fun `hands-free API upload sets isVoiceTranscribing after VAD and clears on success and failure`() {
+        val spiedStt = spyk(SttEngine(application))
+        val vadDone = CompletableDeferred<Unit>()
+        val uploadDone = CompletableDeferred<ListenResult>()
+        val targetFiles = mutableListOf<File>()
+        coEvery {
+            spiedStt.listenForUtterance(
+                provider = AudioProvider.API,
+                model = any(),
+                language = any(),
+                silenceTimeoutMs = any(),
+                targetWav = any(),
+                onUploadStart = any()
+            )
+        } coAnswers {
+            val target = arg<File?>(4)!!
+            targetFiles += target
+            target.writeBytes(ByteArray(2048) { 4 })
+            val onUploadStart = arg<() -> Unit>(5)
+            vadDone.await()
+            onUploadStart()
+            uploadDone.await()
+        }
+
+        settingsRepository.save(apiSettings())
+        voice = VoiceInputController(
+            store = store,
+            settingsProvider = { settingsRepository.load() },
+            stringLookup = { application.stringLookup() },
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        )
+        VoiceInputController.installForTests(voice)
+        controller = CallSessionController(
+            appContext = application,
+            scope = scope,
+            settingsRepository = settingsRepository,
+            sttEngine = spiedStt,
+            ttsEngine = TtsEngine(application)
+        )
+
+        fun awaitMain(timeoutMs: Long = 5_000, condition: () -> Boolean): Boolean {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline && !condition()) {
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+                if (condition()) return true
+                Thread.sleep(10)
+            }
+            idle()
+            return condition()
+        }
+
+        assertTrue(controller.startWakeWordCall())
+        assertTrue(awaitMain { controller.state.value == CallState.LISTENING })
+        assertFalse("VAD recording must not look like transcribing", controller.isVoiceTranscribing.value)
+
+        vadDone.complete(Unit)
+        assertTrue(awaitMain { controller.isVoiceTranscribing.value })
+        assertEquals(CallState.THINKING, controller.state.value)
+        assertEquals(VoiceInputPhase.TRANSCRIBING, voice.state(VoiceOrigin.CALL_HANDS_FREE).phase)
+
+        uploadDone.complete(ListenResult(text = "hands free words", audioCaptured = true))
+        assertTrue(
+            awaitMain { controller.transcript.value.any { it.kind == MessageKind.USER && it.text == "hands free words" } }
+        )
+        assertFalse(controller.isVoiceTranscribing.value)
+        assertNull(controller.currentVoiceFailure())
+        controller.endCall()
+        assertTrue(awaitMain { controller.state.value == CallState.IDLE })
+
+        // Now verify the failure path clears isVoiceTranscribing and preserves the WAV.
+        val failVadDone = CompletableDeferred<Unit>()
+        val failUploadDone = CompletableDeferred<ListenResult>()
+        coEvery {
+            spiedStt.listenForUtterance(
+                provider = AudioProvider.API,
+                model = any(),
+                language = any(),
+                silenceTimeoutMs = any(),
+                targetWav = any(),
+                onUploadStart = any()
+            )
+        } coAnswers {
+            val target = arg<File?>(4)!!
+            targetFiles += target
+            target.writeBytes(ByteArray(2048) { 8 })
+            val onUploadStart = arg<() -> Unit>(5)
+            failVadDone.await()
+            onUploadStart()
+            failUploadDone.await()
+        }
+
+        assertTrue(controller.startWakeWordCall())
+        assertTrue(awaitMain { controller.state.value == CallState.LISTENING })
+        assertFalse(controller.isVoiceTranscribing.value)
+
+        failVadDone.complete(Unit)
+        assertTrue(awaitMain { controller.isVoiceTranscribing.value })
+        assertEquals(CallState.THINKING, controller.state.value)
+
+        failUploadDone.complete(
+            ListenResult(
+                failure = SttFailures.of(SttFailureType.SERVER, application.stringLookup()),
+                audioCaptured = true
+            )
+        )
+        assertTrue(awaitMain { controller.currentVoiceFailure() != null })
+        assertFalse(controller.isVoiceTranscribing.value)
+        assertEquals(VoiceOrigin.CALL_HANDS_FREE, controller.currentVoiceFailure()?.origin)
+        assertTrue(controller.currentVoiceFailure()?.canRetry == true)
+        assertTrue(targetFiles.last().isFile)
         controller.endCall()
     }
 }

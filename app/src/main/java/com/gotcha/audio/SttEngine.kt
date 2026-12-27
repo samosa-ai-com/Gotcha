@@ -351,7 +351,8 @@ class SttEngine(
         model: String,
         language: Language = Language.ENGLISH,
         silenceTimeoutMs: Long,
-        targetWav: File? = null
+        targetWav: File? = null,
+        onUploadStart: () -> Unit = {}
     ): ListenResult = when {
         provider == AudioProvider.ANDROID -> {
             when (val outcome = listenOnceAndroid(language, silenceTimeoutMs)) {
@@ -399,24 +400,27 @@ class SttEngine(
                     runCatching { wav.delete() }
                     ListenResult(failure = SttFailures.of(SttFailureType.NO_SPEECH, strings()))
                 }
-                else -> transcribeApi(wav, model, language.iso639, contentType = "audio/wav").fold(
-                    onSuccess = { text ->
-                        if (text.isBlank()) {
+                else -> {
+                    onUploadStart()
+                    transcribeApi(wav, model, language.iso639, contentType = "audio/wav").fold(
+                        onSuccess = { text ->
+                            if (text.isBlank()) {
+                                ListenResult(
+                                    failure = SttFailures.of(SttFailureType.EMPTY_TRANSCRIPT, strings()),
+                                    audioCaptured = true
+                                )
+                            } else {
+                                ListenResult(text = text, audioCaptured = true)
+                            }
+                        },
+                        onFailure = { e ->
                             ListenResult(
-                                failure = SttFailures.of(SttFailureType.EMPTY_TRANSCRIPT, strings()),
+                                failure = SttFailures.fromThrowable(e, strings()),
                                 audioCaptured = true
                             )
-                        } else {
-                            ListenResult(text = text, audioCaptured = true)
                         }
-                    },
-                    onFailure = { e ->
-                        ListenResult(
-                            failure = SttFailures.fromThrowable(e, strings()),
-                            audioCaptured = true
-                        )
-                    }
-                )
+                    )
+                }
             }
         }
         else -> ListenResult(failure = SttFailures.of(SttFailureType.CONFIG, strings()))
