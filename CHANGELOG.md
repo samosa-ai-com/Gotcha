@@ -3,6 +3,8 @@
 All notable changes to Gotcha are documented here.
 
 ## [Unreleased]
+
+## [2.1.5]
 ### Changed
 - **You see the whole email before it is sent.** The question lists everyone
   who gets it (To, Cc and Bcc), then the subject and the full message, which
