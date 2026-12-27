@@ -473,6 +473,8 @@ abstract class VerifySamosaConfig : DefaultTask() {
     @get:Input
     abstract val allowPlaceholder: Property<Boolean>
 
+    private data class ConfigProblem(val message: String, val isFormatError: Boolean)
+
     @TaskAction
     fun verify() {
         val problems = buildList {
@@ -488,7 +490,33 @@ abstract class VerifySamosaConfig : DefaultTask() {
         if (problems.isEmpty()) return
 
         val variant = variantName.get()
-        val bullets = problems.joinToString("\n") { "  - $it" }
+        val formatProblems = problems.filter { it.isFormatError }
+        val placeholderProblems = problems.filterNot { it.isFormatError }
+        val webClientRequirement = if (fdroidBuild.get()) {
+            "SAMOSA_WEB_CLIENT_ID (not required for -Pfdroid builds)"
+        } else {
+            "SAMOSA_WEB_CLIENT_ID (required for non-F-Droid builds; Google WEB OAuth client ID)"
+        }
+
+        if (formatProblems.isNotEmpty()) {
+            val bullets = problems.joinToString("\n") { "  - ${it.message}" }
+            throw GradleException(
+                """
+                |Cannot assemble the $variant APK with invalid Samosa AI config:
+                |$bullets
+                |
+                |Malformed values are rejected even when -PallowPlaceholderSamosaConfig=true is set.
+                |Supply valid values via environment variables (highest priority) or untracked
+                |local.properties (see local.properties.example and docs/RUNNING.md):
+                |  - SAMOSA_API_URL (required for all APK builds; http(s) origin only, no trailing slash/path/query/fragment/userinfo)
+                |  - SAMOSA_SKILL_HOST (required for all APK builds; bare hostname, no scheme/port/path)
+                |  - $webClientRequirement (<digits>-<alphanum>.apps.googleusercontent.com)
+                |  - SAMOSA_DASHBOARD_URL (optional; defaults to https://dashboard.samosa-ai.com; http(s) origin only)
+                """.trimMargin()
+            )
+        }
+
+        val bullets = placeholderProblems.joinToString("\n") { "  - ${it.message}" }
         if (allowPlaceholder.get()) {
             logger.warn(
                 "WARNING: Building $variant APK with -PallowPlaceholderSamosaConfig=true despite " +
@@ -498,11 +526,6 @@ abstract class VerifySamosaConfig : DefaultTask() {
             return
         }
 
-        val webClientRequirement = if (fdroidBuild.get()) {
-            "SAMOSA_WEB_CLIENT_ID (not required for -Pfdroid builds)"
-        } else {
-            "SAMOSA_WEB_CLIENT_ID (required for non-F-Droid builds; Google WEB OAuth client ID)"
-        }
         throw GradleException(
             """
             |Cannot assemble the $variant APK with missing or placeholder Samosa AI config:
@@ -513,10 +536,10 @@ abstract class VerifySamosaConfig : DefaultTask() {
             |
             |Supply real values via environment variables (highest priority) or untracked
             |local.properties (see local.properties.example and docs/RUNNING.md):
-            |  - SAMOSA_API_URL (required for all APK builds; http(s) origin, no trailing slash)
-            |  - SAMOSA_SKILL_HOST (required for all APK builds; bare hostname)
-            |  - $webClientRequirement
-            |  - SAMOSA_DASHBOARD_URL (optional; defaults to https://dashboard.samosa-ai.com)
+            |  - SAMOSA_API_URL (required for all APK builds; http(s) origin only, no trailing slash/path/query/fragment/userinfo)
+            |  - SAMOSA_SKILL_HOST (required for all APK builds; bare hostname, no scheme/port/path)
+            |  - $webClientRequirement (<digits>-<alphanum>.apps.googleusercontent.com)
+            |  - SAMOSA_DASHBOARD_URL (optional; defaults to https://dashboard.samosa-ai.com; http(s) origin only)
             |
             |For CI, sample, or local builds that intentionally do not connect to Samosa AI,
             |re-run with: -PallowPlaceholderSamosaConfig=true
@@ -541,67 +564,123 @@ abstract class VerifySamosaConfig : DefaultTask() {
     private fun hasTemplateMarker(value: String): Boolean =
         value.contains('<') || value.contains('>') || value.startsWith("YOUR_", ignoreCase = true)
 
-    private fun validateUrl(name: String, rawValue: String): String? {
-        if (rawValue.isBlank()) return "$name is blank."
-        if (rawValue != rawValue.trim()) return "$name has leading or trailing whitespace."
-        if (hasTemplateMarker(rawValue)) return "$name still uses a template placeholder value."
-        if (rawValue.contains("samosa-ai.example", ignoreCase = true)) {
-            return "$name still references the placeholder domain 'samosa-ai.example'."
+    private fun validateUrl(name: String, rawValue: String): ConfigProblem? {
+        if (rawValue.isBlank()) return ConfigProblem("$name is blank.", isFormatError = false)
+        if (rawValue != rawValue.trim()) {
+            return ConfigProblem("$name has leading or trailing whitespace.", isFormatError = true)
+        }
+        if (hasTemplateMarker(rawValue)) {
+            return ConfigProblem("$name still uses a template placeholder value.", isFormatError = false)
         }
         val uri = try {
             URI(rawValue)
         } catch (_: URISyntaxException) {
-            return "$name is not a valid URL."
+            return ConfigProblem("$name is not a valid URL.", isFormatError = true)
         }
         val scheme = uri.scheme?.lowercase()
         val host = uri.host
         if (scheme !in setOf("http", "https") || host.isNullOrBlank()) {
-            return "$name must be an http(s) URL with a valid host."
+            return ConfigProblem("$name must be an http(s) URL with a valid host.", isFormatError = true)
+        }
+        if (uri.rawAuthority?.endsWith(':') == true || (uri.port != -1 && uri.port !in 1..65535)) {
+            return ConfigProblem("$name has an invalid port.", isFormatError = true)
+        }
+        if (uri.rawUserInfo != null) {
+            return ConfigProblem("$name must be an http(s) origin without userinfo.", isFormatError = true)
+        }
+        if (uri.rawQuery != null) {
+            return ConfigProblem("$name must be an http(s) origin without a query string.", isFormatError = true)
+        }
+        if (uri.rawFragment != null) {
+            return ConfigProblem("$name must be an http(s) origin without a fragment.", isFormatError = true)
+        }
+        val rawPath = uri.rawPath.orEmpty()
+        if (rawPath.isNotEmpty() && rawPath != "/") {
+            return ConfigProblem("$name must be an http(s) origin without a path.", isFormatError = true)
+        }
+        if (rawValue.contains("samosa-ai.example", ignoreCase = true)) {
+            return ConfigProblem(
+                "$name still references the placeholder domain 'samosa-ai.example'.",
+                isFormatError = false
+            )
         }
         if (isReservedExampleHost(host)) {
-            return "$name still points to the reserved/example placeholder host '$host'."
+            return ConfigProblem(
+                "$name still points to the reserved/example placeholder host '$host'.",
+                isFormatError = false
+            )
+        }
+        if (rawPath.isNotEmpty()) {
+            return ConfigProblem("$name must be an http(s) origin without a trailing slash.", isFormatError = true)
         }
         return null
     }
 
-    private fun validateSkillHost(name: String, rawValue: String): String? {
-        if (rawValue.isBlank()) return "$name is blank."
-        if (rawValue != rawValue.trim()) return "$name has leading or trailing whitespace."
-        if (hasTemplateMarker(rawValue)) return "$name still uses a template placeholder value."
-        if (rawValue.contains("samosa-ai.example", ignoreCase = true)) {
-            return "$name still references the placeholder domain 'samosa-ai.example'."
+    private fun validateSkillHost(name: String, rawValue: String): ConfigProblem? {
+        if (rawValue.isBlank()) return ConfigProblem("$name is blank.", isFormatError = false)
+        if (rawValue != rawValue.trim()) {
+            return ConfigProblem("$name has leading or trailing whitespace.", isFormatError = true)
+        }
+        if (hasTemplateMarker(rawValue)) {
+            return ConfigProblem("$name still uses a template placeholder value.", isFormatError = false)
         }
         if (rawValue.contains("://") ||
             rawValue.contains('/') ||
             rawValue.contains('?') ||
             rawValue.contains('#') ||
             rawValue.contains('@') ||
+            rawValue.contains(':') ||
             rawValue.any(Char::isWhitespace)
         ) {
-            return "$name must be a bare hostname without a scheme, path, or whitespace."
+            return ConfigProblem(
+                "$name must be a bare hostname without a scheme, port, path, or whitespace.",
+                isFormatError = true
+            )
         }
-        val host = try {
-            URI("https://$rawValue").host
-        } catch (_: URISyntaxException) {
-            null
+        if (!HOSTNAME_REGEX.matches(rawValue)) {
+            return ConfigProblem("$name is not a valid hostname.", isFormatError = true)
         }
-        if (host.isNullOrBlank()) return "$name is not a valid hostname."
-        if (isReservedExampleHost(host)) {
-            return "$name still points to the reserved/example placeholder host '$host'."
+        if (rawValue.contains("samosa-ai.example", ignoreCase = true)) {
+            return ConfigProblem(
+                "$name still references the placeholder domain 'samosa-ai.example'.",
+                isFormatError = false
+            )
+        }
+        if (isReservedExampleHost(rawValue)) {
+            return ConfigProblem(
+                "$name still points to the reserved/example placeholder host '$rawValue'.",
+                isFormatError = false
+            )
         }
         return null
     }
 
-    private fun validateWebClientId(name: String, rawValue: String): String? {
-        if (rawValue.isBlank()) return "$name is blank."
-        if (rawValue != rawValue.trim()) return "$name has leading or trailing whitespace."
+    private fun validateWebClientId(name: String, rawValue: String): ConfigProblem? {
+        if (rawValue.isBlank()) return ConfigProblem("$name is blank.", isFormatError = false)
+        if (rawValue != rawValue.trim()) {
+            return ConfigProblem("$name has leading or trailing whitespace.", isFormatError = true)
+        }
         if (hasTemplateMarker(rawValue) ||
             rawValue.contains("YOUR_GOOGLE_WEB_CLIENT_ID", ignoreCase = true) ||
             rawValue.contains("samosa-ai.example", ignoreCase = true)
         ) {
-            return "$name still uses a placeholder value."
+            return ConfigProblem("$name still uses a placeholder value.", isFormatError = false)
+        }
+        if (!WEB_CLIENT_ID_REGEX.matches(rawValue)) {
+            return ConfigProblem(
+                "$name must match Google web OAuth format (<digits>-<alphanum>.apps.googleusercontent.com).",
+                isFormatError = true
+            )
         }
         return null
+    }
+
+    private companion object {
+        val HOSTNAME_REGEX = Regex(
+            "^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?" +
+                "(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+        )
+        val WEB_CLIENT_ID_REGEX = Regex("^[0-9]+-[A-Za-z0-9]+\\.apps\\.googleusercontent\\.com$")
     }
 }
 

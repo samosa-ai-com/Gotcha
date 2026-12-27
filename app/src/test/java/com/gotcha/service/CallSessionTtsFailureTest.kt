@@ -102,15 +102,21 @@ class CallSessionTtsFailureTest {
     }
 
     private fun invokeFinishTurn(text: String) {
+        val tokenField = CallSessionController::class.java.getDeclaredField("callToken").apply { isAccessible = true }
+        val genField = CallSessionController::class.java.getDeclaredField("turnGeneration").apply { isAccessible = true }
+        val token = tokenField.getLong(controller)
+        val gen = genField.getLong(controller)
         val m: Method = CallSessionController::class.java.getDeclaredMethod(
             "finishTurn",
             String::class.java,
+            Long::class.javaPrimitiveType,
+            Long::class.javaPrimitiveType,
             kotlin.coroutines.Continuation::class.java
         )
         m.isAccessible = true
         runBlocking {
             kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
-                m.invoke(controller, text, cont)
+                m.invoke(controller, text, token, gen, cont)
             }
         }
     }
@@ -192,14 +198,15 @@ class CallSessionTtsFailureTest {
         assertTrue(await { controller.state.value == CallState.LISTENING || controller.state.value == CallState.READY })
 
         // Invoke finishTurn via the controller's own scope.
-        val done = CompletableDeferred<Unit>()
+        val done = CompletableDeferred<Throwable?>()
         scope.run {
             val job = async {
                 invokeFinishTurn("When does my package arrive?")
             }
-            job.invokeOnCompletion { done.complete(Unit) }
+            job.invokeOnCompletion { done.complete(it) }
         }
         assertTrue(await { done.isCompleted })
+        assertNull("finishTurn failed: ${done.getCompleted()}", done.getCompleted())
 
         // Must stay active (not auto-ended), preserve unread reply + error card, and stop hands-free loop.
         assertTrue("hands-free auto-end must not hide failed reply", controller.isActive())

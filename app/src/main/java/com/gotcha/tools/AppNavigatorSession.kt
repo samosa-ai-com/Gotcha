@@ -61,7 +61,14 @@ internal sealed interface NavigatorReply {
                 return Invalid("Completion requires a status, a nonblank answer, and the current observation_id.")
             }
             if (status == "success" && observation.elements.none { it.index == index && it.text.isNotBlank() }) {
-                return Invalid("Success requires a labeled evidence_index from the current observation.")
+                val detail = if (observation.elements.isEmpty()) {
+                    "Success requires a labeled evidence_index from the current observation, " +
+                        "but this screenshot-only screen exposes no accessibility elements. " +
+                        "Wait with sleep if loading, or complete with status=blocked or no_match."
+                } else {
+                    "Success requires a labeled evidence_index from the current observation."
+                }
+                return Invalid(detail)
             }
             return Completion(requireNotNull(status), answer.take(1000), index)
         }
@@ -267,6 +274,13 @@ class AppNavigatorSession(
                 appendLine("Previous actions:")
                 appendLine(actionLog.takeLast(12).joinToString("\n"))
                 appendLine(feedback)
+                if (screen.elements.isEmpty() && screenshot != null) {
+                    appendLine(
+                        "Note: This screen exposes no accessibility elements (screenshot-only). " +
+                            "UI mutations and status=success cannot be verified here. Use sleep if the screen is still loading, " +
+                            "read-only actions, or ask_final_answer with status=blocked or no_match."
+                    )
+                }
                 correction?.let { reason ->
                     appendLine("Correction: the previous navigator response was rejected. $reason")
                     appendLine("Return exactly one tool call and no prose. Call one listed action OR " +
@@ -345,6 +359,14 @@ class AppNavigatorSession(
                     }
                     attempts += reply to screen
                     val mutates = reply.name !in READ_ONLY_ACTIONS
+                    if (mutates && screen.elements.isEmpty()) {
+                        attempts.removeLast()
+                        return stopped(
+                            "Screenshot-only navigation is unsupported because this screen exposes no accessibility elements " +
+                                "to verify actions or completion. No action was executed.",
+                            blocked = true
+                        )
+                    }
                     val result = if (reply.name == "sleep") {
                         val seconds = (reply.args["duration_seconds"] as JsonPrimitive).intOrNull ?: 1
                         awaitScreenChange(screen, seconds.coerceIn(1, 30) * 1000L)

@@ -392,4 +392,105 @@ class AudioApiTest {
                 "expected CancellationException, got $err"
             }
         }
+
+    @Test
+    fun `transcribeCancellable cancels latched in-flight upload quietly`() = kotlinx.coroutines.runBlocking {
+        val arrived = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                arrived.countDown()
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                return MockResponse().setResponseCode(200).setBody("""{"text":"too late"}""")
+            }
+        }
+        val audioFile = java.io.File.createTempFile("stt-cancel", ".m4a")
+        audioFile.writeBytes(ByteArray(128 * 1024) { 7 })
+        try {
+            var createdCall: okhttp3.Call? = null
+            var result: Result<String>? = null
+            var cancelled: Throwable? = null
+            val job = launch(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    result = audioApi.transcribeCancellable(
+                        audioFile = audioFile,
+                        model = "whisper-1",
+                        language = "en",
+                        onCallCreated = { createdCall = it }
+                    )
+                } catch (e: Throwable) {
+                    cancelled = e
+                }
+            }
+            assert(arrived.await(3, java.util.concurrent.TimeUnit.SECONDS)) { "upload did not reach server" }
+            val start = System.currentTimeMillis()
+            job.cancel()
+            job.join()
+            val elapsedMs = System.currentTimeMillis() - start
+            assert(elapsedMs < 2_000) { "cancel took ${elapsedMs}ms instead of aborting immediately" }
+            assert(createdCall != null && createdCall!!.isCanceled()) { "underlying OkHttp call was not cancelled" }
+            assert(result == null) { "cancelled upload must not return a failure result: $result" }
+            assert(cancelled is kotlin.coroutines.cancellation.CancellationException) {
+                "expected CancellationException, got $cancelled"
+            }
+            assert(audioFile.isFile)
+        } finally {
+            release.countDown()
+            audioFile.delete()
+        }
+    }
+
+    @Test
+    fun `transcribeCancellable maps caller cancellation flag to CancellationException and preserves callTimeout`() =
+        kotlinx.coroutines.runBlocking {
+            val audioFile = java.io.File.createTempFile("stt-cancel-flag", ".m4a")
+            audioFile.writeBytes(ByteArray(1024) { 3 })
+            try {
+                var cancelled = false
+                var createdCall: okhttp3.Call? = null
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setBodyDelay(5, java.util.concurrent.TimeUnit.SECONDS)
+                        .setBody("""{"text":"late"}""")
+                )
+                val deferred = async(kotlinx.coroutines.Dispatchers.IO) {
+                    audioApi.transcribeCancellable(
+                        audioFile = audioFile,
+                        model = "whisper-1",
+                        onCallCreated = { createdCall = it },
+                        isCallerCancelled = { cancelled }
+                    )
+                }
+                val deadline = System.currentTimeMillis() + 2_000
+                while (System.currentTimeMillis() < deadline && createdCall == null) {
+                    Thread.sleep(10)
+                }
+                cancelled = true
+                createdCall!!.cancel()
+                val err = deferred.await().exceptionOrNull()
+                assert(err is kotlin.coroutines.cancellation.CancellationException) {
+                    "expected CancellationException, got $err"
+                }
+
+                val shortDeadlineApi = AudioApi(
+                    baseUrl = server.url("/v1").toString(),
+                    apiKey = "key",
+                    timeoutSeconds = 5,
+                    connectTimeoutSeconds = 5,
+                    callTimeoutSeconds = 1
+                )
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setBodyDelay(3, java.util.concurrent.TimeUnit.SECONDS)
+                        .setBody("""{"text":"timeout"}""")
+                )
+                val timeoutErr = shortDeadlineApi.transcribeCancellable(audioFile, "whisper-1").exceptionOrNull()
+                assert(timeoutErr is java.io.InterruptedIOException) { "expected InterruptedIOException, got $timeoutErr" }
+                assert(timeoutErr !is kotlin.coroutines.cancellation.CancellationException)
+            } finally {
+                audioFile.delete()
+            }
+        }
 }

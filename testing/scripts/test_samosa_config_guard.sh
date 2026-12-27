@@ -133,6 +133,87 @@ run_case "fdroid build still rejects placeholder SAMOSA_API_URL" fail "SAMOSA_AP
     gradle_clean env SAMOSA_API_URL="https://api.samosa-ai.example" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" \
     ./gradlew --quiet :app:verifyReleaseSamosaConfig -Pfdroid
 
+# Malformed shapes must fail BOTH without and with -PallowPlaceholderSamosaConfig=true.
+run_case "SAMOSA_API_URL with path fails" fail "SAMOSA_API_URL must be an http(s) origin without a path." \
+    gradle_clean env SAMOSA_API_URL="$VALID_API/v1" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="$VALID_WEB_CLIENT_ID" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig
+
+run_case "SAMOSA_API_URL with path fails even with opt-out" fail "SAMOSA_API_URL must be an http(s) origin without a path." \
+    gradle_clean env SAMOSA_API_URL="$VALID_API/v1" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="$VALID_WEB_CLIENT_ID" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig -PallowPlaceholderSamosaConfig=true
+
+run_case "placeholder SAMOSA_API_URL with path fails even with opt-out" fail "SAMOSA_API_URL must be an http(s) origin without a path." \
+    gradle_clean env SAMOSA_API_URL="https://api.samosa-ai.example/v1" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="$VALID_WEB_CLIENT_ID" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig -PallowPlaceholderSamosaConfig=true
+
+run_case "SAMOSA_API_URL with trailing slash fails even with opt-out" fail "SAMOSA_API_URL must be an http(s) origin without a trailing slash." \
+    gradle_clean env SAMOSA_API_URL="$VALID_API/" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="$VALID_WEB_CLIENT_ID" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig -PallowPlaceholderSamosaConfig=true
+
+run_case "SAMOSA_API_URL with query fails even with opt-out" fail "SAMOSA_API_URL must be an http(s) origin without a query string." \
+    gradle_clean env SAMOSA_API_URL="$VALID_API?foo=bar" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="$VALID_WEB_CLIENT_ID" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig -PallowPlaceholderSamosaConfig=true
+
+run_case "SAMOSA_API_URL with empty query fails even with opt-out" fail "SAMOSA_API_URL must be an http(s) origin without a query string." \
+    gradle_clean env SAMOSA_API_URL="$VALID_API?" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="$VALID_WEB_CLIENT_ID" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig -PallowPlaceholderSamosaConfig=true
+
+run_case "SAMOSA_API_URL with fragment fails even with opt-out" fail "SAMOSA_API_URL must be an http(s) origin without a fragment." \
+    gradle_clean env SAMOSA_API_URL="$VALID_API#frag" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="$VALID_WEB_CLIENT_ID" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig -PallowPlaceholderSamosaConfig=true
+
+run_case "SAMOSA_API_URL with userinfo fails even with opt-out" fail "SAMOSA_API_URL must be an http(s) origin without userinfo." \
+    gradle_clean env SAMOSA_API_URL="https://user:pass@api.gotcha-guard-check.test" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="$VALID_WEB_CLIENT_ID" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig -PallowPlaceholderSamosaConfig=true
+
+run_case "SAMOSA_API_URL with invalid port fails even with opt-out" fail "SAMOSA_API_URL has an invalid port." \
+    gradle_clean env SAMOSA_API_URL="https://api.gotcha-guard-check.test:99999" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="$VALID_WEB_CLIENT_ID" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig -PallowPlaceholderSamosaConfig=true
+
+run_case "SAMOSA_DASHBOARD_URL with path fails even with opt-out" fail "SAMOSA_DASHBOARD_URL must be an http(s) origin without a path." \
+    gradle_clean env SAMOSA_API_URL="$VALID_API" SAMOSA_DASHBOARD_URL="$VALID_DASHBOARD/login" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="$VALID_WEB_CLIENT_ID" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig -PallowPlaceholderSamosaConfig=true
+
+run_case "SAMOSA_SKILL_HOST with port fails" fail "SAMOSA_SKILL_HOST must be a bare hostname without a scheme, port, path, or whitespace." \
+    gradle_clean env SAMOSA_API_URL="$VALID_API" SAMOSA_SKILL_HOST="skills.gotcha-guard-check.test:8080" SAMOSA_WEB_CLIENT_ID="$VALID_WEB_CLIENT_ID" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig
+
+run_case "localhost SAMOSA_SKILL_HOST with port fails even with opt-out" fail "SAMOSA_SKILL_HOST must be a bare hostname without a scheme, port, path, or whitespace." \
+    gradle_clean env SAMOSA_API_URL="$VALID_API" SAMOSA_SKILL_HOST="localhost:3000" SAMOSA_WEB_CLIENT_ID="$VALID_WEB_CLIENT_ID" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig -PallowPlaceholderSamosaConfig=true
+
+run_case "SAMOSA_SKILL_HOST with invalid empty label fails even with opt-out" fail "SAMOSA_SKILL_HOST is not a valid hostname." \
+    gradle_clean env SAMOSA_API_URL="$VALID_API" SAMOSA_SKILL_HOST="skills..gotcha-guard-check.test" SAMOSA_WEB_CLIENT_ID="$VALID_WEB_CLIENT_ID" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig -PallowPlaceholderSamosaConfig=true
+
+run_case "SAMOSA_WEB_CLIENT_ID short junk fails" fail "SAMOSA_WEB_CLIENT_ID must match Google web OAuth format" \
+    gradle_clean env SAMOSA_API_URL="$VALID_API" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="abc" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig
+
+run_case "SAMOSA_WEB_CLIENT_ID short junk fails even with opt-out" fail "SAMOSA_WEB_CLIENT_ID must match Google web OAuth format" \
+    gradle_clean env SAMOSA_API_URL="$VALID_API" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="abc" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig -PallowPlaceholderSamosaConfig=true
+
+run_case "SAMOSA_WEB_CLIENT_ID non-numeric prefix fails even with opt-out" fail "SAMOSA_WEB_CLIENT_ID must match Google web OAuth format" \
+    gradle_clean env SAMOSA_API_URL="$VALID_API" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="abc-123.apps.googleusercontent.com" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig -PallowPlaceholderSamosaConfig=true
+
+run_case "SAMOSA_WEB_CLIENT_ID non-alnum suffix fails even with opt-out" fail "SAMOSA_WEB_CLIENT_ID must match Google web OAuth format" \
+    gradle_clean env SAMOSA_API_URL="$VALID_API" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="123456-ab_c.apps.googleusercontent.com" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig -PallowPlaceholderSamosaConfig=true
+
+run_case "SAMOSA_WEB_CLIENT_ID wrong domain suffix fails even with opt-out" fail "SAMOSA_WEB_CLIENT_ID must match Google web OAuth format" \
+    gradle_clean env SAMOSA_API_URL="$VALID_API" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="123456-abc.apps.googleusercontent.com.evil.test" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig -PallowPlaceholderSamosaConfig=true
+
+run_case "fdroid build still rejects malformed SAMOSA_SKILL_HOST with port" fail "SAMOSA_SKILL_HOST must be a bare hostname without a scheme, port, path, or whitespace." \
+    gradle_clean env SAMOSA_API_URL="$VALID_API" SAMOSA_SKILL_HOST="skills.gotcha-guard-check.test:8080" \
+    ./gradlew --quiet :app:verifyReleaseSamosaConfig -Pfdroid
+
+run_case "real-shaped Google web client ID passes debug and release guards" pass "" \
+    gradle_clean env SAMOSA_API_URL="$VALID_API" SAMOSA_DASHBOARD_URL="$VALID_DASHBOARD" SAMOSA_SKILL_HOST="$VALID_SKILL_HOST" SAMOSA_WEB_CLIENT_ID="123456789012-a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6.apps.googleusercontent.com" \
+    ./gradlew --quiet :app:verifyDebugSamosaConfig :app:verifyReleaseSamosaConfig
+
 echo
 echo "Summary: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

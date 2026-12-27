@@ -38,6 +38,14 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
     private var panelView: View? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var panelShadowPad: Int = 0
+    private var nextSessionId = 0L
+    @Volatile
+    private var activeSessionId = 0L
+    private var shownSessionId = 0L
+
+    /** Identifier for the currently open panel session, or `0L` when closed. */
+    val currentSessionId: Long
+        get() = activeSessionId
     private var responseTextView: TextView? = null
     private var inputEditText: EditText? = null
     private var micButton: TextView? = null
@@ -66,6 +74,19 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         val onRetry: () -> Unit,
         val onDismiss: () -> Unit,
         val onOpenSettings: (() -> Unit)? = null
+    )
+
+    /** Sticky recoverable transcript waiting after a previous panel session closed. */
+    private var pendingTranscriptCard: LinearLayout? = null
+    private var pendingTranscriptText: TextView? = null
+    private var pendingInsertBtn: TextView? = null
+    private var pendingDismissBtn: TextView? = null
+    private var pendingTranscript: PendingTranscriptContent? = null
+
+    private data class PendingTranscriptContent(
+        val text: String,
+        val onInsert: () -> Unit,
+        val onDismiss: () -> Unit
     )
 
     /**
@@ -132,6 +153,9 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             } catch (_: Exception) {}
             panelView = null
         }
+        val sessionId = ++nextSessionId
+        activeSessionId = sessionId
+        shownSessionId = sessionId
 
         val colors = skin()
         currentColors = colors
@@ -256,6 +280,11 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         voiceCard = failureCard
         container.addView(failureCard)
         voiceFailure?.let { pending -> applyVoiceFailure(failureCard, pending) }
+
+        val savedTranscriptCard = buildPendingTranscriptCard(colors)
+        pendingTranscriptCard = savedTranscriptCard
+        container.addView(savedTranscriptCard)
+        pendingTranscript?.let { pending -> applyPendingTranscript(savedTranscriptCard, pending) }
 
         val speechFailureCard = buildTtsFailureCard(colors)
         ttsCard = speechFailureCard
@@ -464,16 +493,27 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         }
     }
 
-    /** Append recognised speech to the follow-up input field (voice typing). */
-    fun appendVoiceInput(text: String) {
-        if (text.isBlank()) return
+    /**
+     * Append recognised speech to the follow-up input field only if [sessionId]
+     * is still the open panel session. Always invokes [onAck] with `true` when
+     * the text was inserted and `false` if the panel closed or changed session.
+     */
+    fun appendVoiceInputForSession(sessionId: Long, text: String, onAck: (delivered: Boolean) -> Unit) {
+        if (text.isBlank() || sessionId == 0L || activeSessionId != sessionId) {
+            onAck(false)
+            return
+        }
         mainHandler.post {
-            inputEditText?.let { et ->
-                val existing = et.text?.toString().orEmpty()
-                val joined = if (existing.isBlank()) text else "$existing $text"
-                et.setText(joined)
-                et.setSelection(joined.length)
+            val et = inputEditText
+            if (panelView == null || activeSessionId != sessionId || et == null) {
+                onAck(false)
+                return@post
             }
+            val existing = et.text?.toString().orEmpty()
+            val joined = if (existing.isBlank()) text else "$existing $text"
+            et.setText(joined)
+            et.setSelection(joined.length)
+            onAck(true)
         }
     }
 
@@ -686,6 +726,93 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         }
     }
 
+    /** Shows a sticky recoverable voice note saved from a closed panel session. */
+    fun showPendingTranscript(
+        text: String,
+        onInsert: () -> Unit,
+        onDismiss: () -> Unit
+    ) {
+        val content = PendingTranscriptContent(text, onInsert, onDismiss)
+        mainHandler.post {
+            pendingTranscript = content
+            val card = pendingTranscriptCard ?: return@post
+            applyPendingTranscript(card, content)
+        }
+    }
+
+    /** Removes the sticky recoverable voice note card. */
+    fun hidePendingTranscript() {
+        mainHandler.post {
+            pendingTranscript = null
+            pendingTranscriptCard?.visibility = View.GONE
+        }
+    }
+
+    private fun applyPendingTranscript(card: LinearLayout, content: PendingTranscriptContent) {
+        pendingTranscriptText?.text = content.text
+        pendingInsertBtn?.setOnClickListener { content.onInsert() }
+        pendingDismissBtn?.setOnClickListener { content.onDismiss() }
+        card.visibility = View.VISIBLE
+    }
+
+    private fun buildPendingTranscriptCard(colors: OverlaySkin): LinearLayout {
+        val title = TextView(appContext).apply {
+            setTextColor(colors.accent)
+            textSize = colors.labelSp
+            typeface = Typeface.DEFAULT_BOLD
+            setText(R.string.voice_saved_transcript_title)
+            setPadding(dp(10), dp(6), dp(10), 0)
+        }
+        val text = TextView(appContext).apply {
+            setTextColor(Color.WHITE)
+            textSize = colors.labelSp
+            typeface = colors.sans
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+        }
+        val dismiss = TextView(appContext).apply {
+            setTextColor(Color.parseColor("#FFB4AB"))
+            textSize = colors.labelSp
+            typeface = colors.sans
+            setText(R.string.tts_action_dismiss)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        val insert = TextView(appContext).apply {
+            setTextColor(Color.WHITE)
+            textSize = colors.labelSp
+            typeface = Typeface.DEFAULT_BOLD
+            setText(R.string.voice_insert_transcript)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        val buttons = LinearLayout(appContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            addView(dismiss)
+            addView(insert)
+        }
+        pendingTranscriptText = text
+        pendingInsertBtn = insert
+        pendingDismissBtn = dismiss
+        return LinearLayout(appContext).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(colors.buttonRadiusDp.toInt()).toFloat()
+                setColor(Color.parseColor("#F2181820"))
+                setStroke(dp(1), colors.outline)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(4), 0, dp(4)) }
+            addView(title)
+            addView(text)
+            addView(buttons)
+        }
+    }
+
     /** Removes the sticky voice card: a successful retry or an explicit cancel. */
     fun hideVoiceFailure() {
         mainHandler.post {
@@ -767,7 +894,12 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
     }
 
     fun dismiss() {
+        val closingSession = shownSessionId
+        activeSessionId = 0L
         mainHandler.post {
+            if (closingSession != 0L && shownSessionId != closingSession) {
+                return@post
+            }
             rotationWatcher.stop()
             panelView?.let {
                 try {
@@ -776,17 +908,22 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             }
             panelView = null
             panelParams = null
+            shownSessionId = 0L
             voiceCard = null
             voiceCardText = null
             voiceRetryBtn = null
             voiceCancelBtn = null
             voiceUsePartialBtn = null
+            pendingTranscriptCard = null
+            pendingTranscriptText = null
+            pendingInsertBtn = null
+            pendingDismissBtn = null
             ttsCard = null
             ttsCardText = null
             ttsRetryBtn = null
             ttsSettingsBtn = null
             ttsDismissBtn = null
-            // voiceFailure and isTranscribing are deliberately kept across dismiss/show.
+            // voiceFailure, pendingTranscript, and isTranscribing are deliberately kept across dismiss/show.
             micRingDrawable?.stop()
             micRingDrawable = null
             micRingView = null

@@ -18,8 +18,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Which stage a voice-input surface is in. */
 enum class VoiceInputPhase { IDLE, RECORDING, TRANSCRIBING, FAILED }
@@ -44,10 +46,23 @@ data class VoiceFailureUi(
     val createdAtMs: Long = 0L
 )
 
+/**
+ * A completed transcript whose destination has not yet acknowledged receipt
+ * (for example, the companion panel closed before the result arrived). The
+ * audio and transcript stay on disk until the user inserts or dismisses it.
+ */
+data class PendingTranscriptUi(
+    val recordingId: String,
+    val origin: VoiceOrigin,
+    val text: String,
+    val createdAtMs: Long = 0L
+)
+
 data class VoiceInputUiState(
     val phase: VoiceInputPhase = VoiceInputPhase.IDLE,
     val recordingId: String? = null,
-    val failure: VoiceFailureUi? = null
+    val failure: VoiceFailureUi? = null,
+    val pendingTranscript: PendingTranscriptUi? = null
 )
 
 /** A recording whose file is already reserved on disk and can be written to. */
@@ -150,6 +165,10 @@ class VoiceInputController(
         owned.filter { it.isPending }.reversed().forEach { recording ->
             val currentPhase = _states.value[recording.origin]?.phase
             if (currentPhase == VoiceInputPhase.RECORDING || currentPhase == VoiceInputPhase.TRANSCRIBING) {
+                return@forEach
+            }
+            if (recording.state == VoiceRecordingState.TRANSCRIBED && recording.partialTranscript.isNotBlank()) {
+                setPendingTranscript(recording, recording.partialTranscript, skipIfActive = true)
                 return@forEach
             }
             val failure = recording.failure?.let { SttFailures.fromStored(it, stringLookup()) }
@@ -261,11 +280,18 @@ class VoiceInputController(
      * Transcribes [recording] from its saved audio. [transcriber] is the
      * caller's engine (so each flow keeps its own provider wiring); failures
      * keep the file, successes delete it once [onResult] has run.
+     *
+     * When [onDeliver] is supplied, the transcript and audio are persisted as
+     * [VoiceRecordingState.TRANSCRIBED] and kept until the caller invokes
+     * `ack(true)`. Invoking `ack(false)` exposes [VoiceInputUiState.pendingTranscript]
+     * so a closed or replaced surface never discards the result.
      */
+    @Suppress("CyclomaticComplexMethod")
     fun transcribe(
         recording: VoiceRecording,
         transcriber: suspend (File) -> Result<String>,
-        onResult: ((Result<String>) -> Unit)? = null
+        onResult: ((Result<String>) -> Unit)? = null,
+        onDeliver: ((text: String, ack: (delivered: Boolean) -> Unit) -> Unit)? = null
     ) {
         if (!recording.hasAudio) {
             setFailure(recording, SttFailures.of(SttFailureType.MISSING_AUDIO, stringLookup()))
@@ -316,19 +342,31 @@ class VoiceInputController(
             // The user may have cancelled (or a newer attempt replaced this
             // job) while the endpoint was answering. Nothing may be published
             // or delivered for a recording that is no longer ours.
-            val stillCurrent = jobs[started.id] === currentCoroutineContext()[Job] &&
+            val currentJob = currentCoroutineContext()[Job]
+            val stillCurrent = jobs[started.id] === currentJob &&
                 store.load(started.id) != null
             if (!stillCurrent) return@launch
             val text = outcome.getOrNull()
             if (outcome.isSuccess && !text.isNullOrBlank()) {
-                store.update(started.id) {
-                    it.copy(state = VoiceRecordingState.TRANSCRIBED, failure = null)
+                val saved = persistTranscribed(started, text)
+                jobs.remove(started.id, currentJob)
+                if (onDeliver != null) {
+                    onDeliver.invoke(text, deliveryAck(saved, text))
+                } else {
+                    onResult?.invoke(Result.success(text))
+                    // Hand-off confirmed: the audio is no longer needed. Without a
+                    // listener the recording stays on disk (recoverable), never lost.
+                    if (onResult != null) {
+                        store.delete(saved)
+                        clear(saved.origin)
+                    } else {
+                        setPendingTranscript(saved, text)
+                    }
                 }
-                onResult?.invoke(Result.success(text))
-                // Hand-off confirmed: the audio is no longer needed. Without a
-                // listener the recording stays on disk (recoverable), never lost.
-                if (onResult != null) store.delete(started)
-                clear(started.origin)
+            } else if (outcome.exceptionOrNull() is kotlinx.coroutines.CancellationException) {
+                // Caller-side cancellation must not resurrect a failure card.
+                jobs.remove(started.id, currentJob)
+                return@launch
             } else {
                 val failure = if (outcome.isSuccess) {
                     SttFailures.of(SttFailureType.EMPTY_TRANSCRIPT, stringLookup())
@@ -337,22 +375,24 @@ class VoiceInputController(
                 }
                 fail(started, failure, partial = started.partialTranscript)
                 onResult?.invoke(Result.failure(SttFailureException(failure)))
+                jobs.remove(started.id, currentJob)
             }
-            jobs.remove(started.id)
         }
         jobs[started.id] = job
         job.start()
     }
 
     /**
-     * Retries the SAME saved file, using its recorded provider/model/language
-     * and falling back to the current settings when the sidecar has none.
+     * Retries the SAME saved file, using the current settings endpoint and
+     * credentials together (only reusing endpoint-specific metadata like model
+     * when the saved and current provider/endpoint match).
      * Returns false when there is no audio to retry (see [VoiceFailureUi.requiresReRecord]).
      */
     fun retry(
         recordingId: String,
         onResult: ((Result<String>) -> Unit)? = null,
-        transcriber: (suspend (File) -> Result<String>)? = null
+        transcriber: (suspend (File) -> Result<String>)? = null,
+        onDeliver: ((text: String, ack: (delivered: Boolean) -> Unit) -> Unit)? = null
     ): Boolean {
         val recording = store.load(recordingId) ?: return false
         if (!recording.hasAudio) {
@@ -368,7 +408,7 @@ class VoiceInputController(
             setFailure(recording, SttFailures.of(SttFailureType.MISSING_AUDIO, stringLookup()))
             return false
         }
-        transcribe(recording, transcriber ?: defaultTranscriber(recording), onResult)
+        transcribe(recording, transcriber ?: defaultTranscriber(recording), onResult, onDeliver)
         return true
     }
 
@@ -469,6 +509,35 @@ class VoiceInputController(
         setFailure(stored, failure)
     }
 
+    /**
+     * Persists [text] against [recording] as [VoiceRecordingState.TRANSCRIBED]
+     * without deleting the audio, then invokes [deliver] with an idempotent ack
+     * callback. Delivery confirmation (`ack(true)`) deletes the recording;
+     * rejection (`ack(false)`) exposes [VoiceInputUiState.pendingTranscript].
+     */
+    fun deliverTranscript(
+        recording: VoiceRecording,
+        text: String,
+        deliver: (text: String, ack: (delivered: Boolean) -> Unit) -> Unit
+    ) {
+        if (text.isBlank()) return
+        val saved = persistTranscribed(recording, text)
+        deliver(text, deliveryAck(saved, text))
+    }
+
+    /** Confirms delivery of a [VoiceRecordingState.TRANSCRIBED] recording and deletes its audio. */
+    fun acknowledgeTranscript(recordingId: String) {
+        val recording = store.load(recordingId) ?: return
+        if (recording.state != VoiceRecordingState.TRANSCRIBED) return
+        store.delete(recording)
+        synchronized(stateDispatchLock) {
+            if (_states.value[recording.origin]?.recordingId == recordingId) {
+                _states.update { it + (recording.origin to VoiceInputUiState()) }
+                notifyListeners()
+            }
+        }
+    }
+
     /** Discards the recording after a successful hand-off. */
     fun succeed(recording: VoiceRecording) {
         store.delete(recording)
@@ -476,6 +545,58 @@ class VoiceInputController(
     }
 
     // ---- Internals ----
+
+    private fun persistTranscribed(recording: VoiceRecording, text: String): VoiceRecording =
+        store.update(recording.id) {
+            it.copy(
+                state = VoiceRecordingState.TRANSCRIBED,
+                partialTranscript = text,
+                failure = null
+            )
+        } ?: recording.copy(
+            state = VoiceRecordingState.TRANSCRIBED,
+            partialTranscript = text,
+            failure = null
+        )
+
+    private fun deliveryAck(saved: VoiceRecording, text: String): (Boolean) -> Unit {
+        val acked = AtomicBoolean(false)
+        return { delivered ->
+            if (acked.compareAndSet(false, true)) {
+                if (delivered) {
+                    acknowledgeTranscript(saved.id)
+                } else {
+                    val current = store.load(saved.id)
+                    if (current != null && current.state == VoiceRecordingState.TRANSCRIBED) {
+                        setPendingTranscript(current, text)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun setPendingTranscript(
+        recording: VoiceRecording,
+        text: String,
+        skipIfActive: Boolean = false
+    ) {
+        val next = VoiceInputUiState(
+            phase = VoiceInputPhase.IDLE,
+            recordingId = recording.id,
+            failure = null,
+            pendingTranscript = PendingTranscriptUi(
+                recordingId = recording.id,
+                origin = recording.origin,
+                text = text,
+                createdAtMs = recording.createdAtMs
+            )
+        )
+        if (skipIfActive) {
+            setStateIfInactive(recording.origin, next)
+        } else {
+            setState(recording.origin, next)
+        }
+    }
 
     private fun setFailure(
         recording: VoiceRecording,
@@ -603,22 +724,22 @@ class VoiceInputController(
     }
 
     /**
-     * Builds the retry path from the sidecar's metadata: the endpoint recorded
-     * with the audio is used while the provider still matches. A credential is
-     * never stored in the sidecar, so the current key for that same provider is
-     * used; if the provider changed, the current settings win end to end.
+     * Builds the retry path using the current settings endpoint and credentials
+     * together so a new API key is never uploaded to a previously saved host.
+     * Endpoint-specific metadata (model) is reused only when the provider still
+     * matches and the saved endpoint matches the current endpoint (or no
+     * endpoint was recorded in the sidecar).
      */
     private fun defaultTranscriber(recording: VoiceRecording): suspend (File) -> Result<String> = { file ->
         withContext(Dispatchers.IO) {
             val settings = settingsProvider()
+            val baseUrl = settings.effectiveSttBaseUrl
+            val apiKey = settings.effectiveSttApiKey
             val recorded = runCatching { AudioProvider.valueOf(recording.provider) }.getOrNull()
-            val recordedStillSelected = recorded != null && recorded.isApiBased() &&
+            val sameProvider = recorded != null && recorded.isApiBased() &&
                 recorded == settings.sttProvider
-            val baseUrl = if (recordedStillSelected) {
-                recording.baseUrl.ifBlank { settings.effectiveSttBaseUrl }
-            } else {
-                settings.effectiveSttBaseUrl
-            }
+            val sameEndpoint = sameProvider &&
+                (recording.baseUrl.isBlank() || sameBaseUrl(recording.baseUrl, baseUrl))
             if (baseUrl.isBlank()) {
                 Result.failure(
                     SttFailureException(
@@ -626,7 +747,11 @@ class VoiceInputController(
                     )
                 )
             } else {
-                val model = recording.model.ifBlank { settings.sttApiModel }
+                val model = if (sameEndpoint) {
+                    recording.model.ifBlank { settings.sttApiModel }
+                } else {
+                    settings.sttApiModel
+                }
                 if (model.isBlank()) {
                     Result.failure(
                         SttFailureException(
@@ -642,9 +767,9 @@ class VoiceInputController(
                     }
                     AudioApi(
                         baseUrl = baseUrl,
-                        apiKey = settings.effectiveSttApiKey,
+                        apiKey = apiKey,
                         onUnauthorized = onUnauthorized
-                    ).transcribe(
+                    ).transcribeCancellable(
                         audioFile = file,
                         model = model,
                         language = language,
@@ -652,6 +777,18 @@ class VoiceInputController(
                     )
                 }
             }
+        }
+    }
+
+    private fun sameBaseUrl(saved: String, current: String): Boolean {
+        val savedTrimmed = saved.trim().trimEnd('/')
+        val currentTrimmed = current.trim().trimEnd('/')
+        val savedUrl = savedTrimmed.toHttpUrlOrNull()
+        val currentUrl = currentTrimmed.toHttpUrlOrNull()
+        return if (savedUrl != null && currentUrl != null) {
+            savedUrl == currentUrl
+        } else {
+            savedTrimmed.equals(currentTrimmed, ignoreCase = true)
         }
     }
 

@@ -326,7 +326,7 @@ class SttEngine(
         val api = audioApi ?: return@withContext Result.failure(
             SttFailureException(SttFailures.of(SttFailureType.CONFIG, strings()))
         )
-        api.transcribe(
+        api.transcribeCancellable(
             audioFile = audioFile,
             model = model,
             language = language,

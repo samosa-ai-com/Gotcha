@@ -61,8 +61,10 @@ data class VoiceRecording(
     val durationMs: Long = 0L,
     val provider: String = "",
     /**
-     * The endpoint this recording was captured against, so a retry after the
-     * settings changed still goes to the provider that was chosen at the time.
+     * The endpoint this recording was captured against, recorded for
+     * diagnostics and to decide whether endpoint-specific metadata (such as
+     * model) matches the current settings on retry. Retries always pair the
+     * current settings endpoint with the current credentials.
      * Never a credential — the API key is not stored, only the URL.
      */
     val baseUrl: String = "",
@@ -78,7 +80,8 @@ data class VoiceRecording(
     val isPending: Boolean
         get() = state == VoiceRecordingState.FAILED ||
             state == VoiceRecordingState.READY ||
-            state == VoiceRecordingState.RECORDING
+            state == VoiceRecordingState.RECORDING ||
+            (state == VoiceRecordingState.TRANSCRIBED && partialTranscript.isNotBlank())
 
     val isFailed: Boolean get() = state == VoiceRecordingState.FAILED
 }

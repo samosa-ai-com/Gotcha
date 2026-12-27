@@ -200,6 +200,97 @@ class AudioApi(
         language: String? = null,
         contentType: String = "audio/m4a"
     ): Result<String> = try {
+        val request = buildTranscriptionRequest(
+            audioFile = audioFile,
+            model = model,
+            language = language,
+            contentType = contentType
+        )
+        client.newCall(request).execute().use { response ->
+            Result.success(parseTranscriptionResponse(response))
+        }
+    } catch (e: CancellationException) {
+        // Cancelling the caller's job must cancel the request, not become a
+        // "transcription failed" result that the failure card reports.
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    /**
+     * Cancellable speech-to-text: cancels the underlying OkHttp call when the
+     * coroutine is cancelled or when [onCallCreated]'s caller invokes `call.cancel()`.
+     *
+     * OkHttp's internal `callTimeout` deadline also sets `call.isCanceled() == true`
+     * while delivering `InterruptedIOException("timeout")`, so only explicit caller
+     * cancellation ([isCallerCancelled] or coroutine cancellation) maps to
+     * [CancellationException]; internal deadlines stay as timeout failures.
+     */
+    suspend fun transcribeCancellable(
+        audioFile: File,
+        model: String,
+        language: String? = null,
+        contentType: String = "audio/m4a",
+        onCallCreated: ((Call) -> Unit)? = null,
+        isCallerCancelled: () -> Boolean = { false }
+    ): Result<String> = suspendCancellableCoroutine { cont ->
+        val coroutineCancelled = AtomicBoolean(false)
+        val request = try {
+            buildTranscriptionRequest(
+                audioFile = audioFile,
+                model = model,
+                language = language,
+                contentType = contentType,
+                isCancelled = { coroutineCancelled.get() || isCallerCancelled() }
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            cont.resume(Result.failure(e))
+            return@suspendCancellableCoroutine
+        }
+        val call = client.newCall(request)
+        onCallCreated?.invoke(call)
+        cont.invokeOnCancellation {
+            coroutineCancelled.set(true)
+            call.cancel()
+        }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (!cont.isActive) return
+                if (coroutineCancelled.get() || isCallerCancelled()) {
+                    cont.resume(Result.failure(CancellationException("Transcription request cancelled")))
+                } else {
+                    cont.resume(Result.failure(e))
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val text = response.use { parseTranscriptionResponse(it) }
+                    if (!cont.isActive) return
+                    cont.resume(Result.success(text))
+                } catch (e: CancellationException) {
+                    if (cont.isActive) cont.resume(Result.failure(e))
+                } catch (e: Exception) {
+                    if (!cont.isActive) return
+                    if (coroutineCancelled.get() || isCallerCancelled()) {
+                        cont.resume(Result.failure(CancellationException("Transcription request cancelled")))
+                    } else {
+                        cont.resume(Result.failure(e))
+                    }
+                }
+            }
+        })
+    }
+
+    private fun buildTranscriptionRequest(
+        audioFile: File,
+        model: String,
+        language: String?,
+        contentType: String,
+        isCancelled: () -> Boolean = { false }
+    ): Request {
         if (!audioFile.isFile) {
             throw FileNotFoundException("Recording not found: ${audioFile.name}")
         }
@@ -217,29 +308,25 @@ class AudioApi(
             extraFields["language"] = language.trim()
         }
         val body = buildMultipartBody(
-            boundary,
-            audioFile,
-            "file",
-            contentType,
-            extraFields
+            boundary = boundary,
+            file = audioFile,
+            fieldName = "file",
+            contentType = contentType,
+            extraFields = extraFields,
+            isCancelled = isCancelled
         )
-        val request = Request.Builder()
+        return Request.Builder()
             .url(url)
             .header("Content-Type", "multipart/form-data; boundary=$boundary")
             .post(body)
             .build()
-        client.newCall(request).execute().use { response ->
-            val responseBody = response.body?.string() ?: throw IOException("Empty response")
-            if (!response.isSuccessful) throw AudioHttpException(response.code, responseBody)
-            val jsonObj = jsonParser.parseToJsonElement(responseBody).jsonObject
-            Result.success(jsonObj["text"]?.jsonPrimitive?.contentOrNull ?: "")
-        }
-    } catch (e: CancellationException) {
-        // Cancelling the caller's job must cancel the request, not become a
-        // "transcription failed" result that the failure card reports.
-        throw e
-    } catch (e: Exception) {
-        Result.failure(e)
+    }
+
+    private fun parseTranscriptionResponse(response: Response): String {
+        val responseBody = response.body?.string() ?: throw IOException("Empty response")
+        if (!response.isSuccessful) throw AudioHttpException(response.code, responseBody)
+        val jsonObj = jsonParser.parseToJsonElement(responseBody).jsonObject
+        return jsonObj["text"]?.jsonPrimitive?.contentOrNull ?: ""
     }
 
     /**
@@ -353,7 +440,8 @@ class AudioApi(
         file: File,
         fieldName: String,
         contentType: String,
-        extraFields: Map<String, String>
+        extraFields: Map<String, String>,
+        isCancelled: () -> Boolean = { false }
     ): RequestBody {
         val prefix = StringBuilder()
         for ((key, value) in extraFields) {
@@ -376,7 +464,16 @@ class AudioApi(
 
             override fun writeTo(sink: BufferedSink) {
                 sink.write(prefixBytes)
-                file.source().use { source -> sink.writeAll(source) }
+                file.source().use { source ->
+                    val buffer = okio.Buffer()
+                    while (true) {
+                        if (isCancelled()) throw IOException("Transcription request cancelled")
+                        val read = source.read(buffer, UPLOAD_CHUNK_BYTES)
+                        if (read == -1L) break
+                        sink.write(buffer, read)
+                    }
+                }
+                if (isCancelled()) throw IOException("Transcription request cancelled")
                 sink.write(suffixBytes)
             }
         }
@@ -396,5 +493,7 @@ class AudioApi(
 
         /** Hard client-side ceiling for one upload; the store caps recordings far below this. */
         const val MAX_UPLOAD_BYTES = 200L * 1024 * 1024
+
+        private const val UPLOAD_CHUNK_BYTES = 64L * 1024
     }
 }

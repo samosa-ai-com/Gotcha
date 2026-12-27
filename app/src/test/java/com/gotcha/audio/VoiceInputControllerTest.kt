@@ -869,4 +869,176 @@ class VoiceInputControllerTest {
         assertTrue(state.failure!!.requiresReRecord)
         assertEquals(application.getString(com.gotcha.R.string.voice_error_storage), state.failure!!.message)
     }
+
+    @Test
+    fun `retry after changing URL and key on same provider sends new key only to current host`() {
+        val oldServer = okhttp3.mockwebserver.MockWebServer().apply { start() }
+        val newServer = okhttp3.mockwebserver.MockWebServer().apply { start() }
+        try {
+            newServer.enqueue(
+                okhttp3.mockwebserver.MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""{"text":"from new host"}""")
+            )
+            settings = Settings(
+                sttProvider = AudioProvider.API,
+                sttApiBaseUrl = newServer.url("/v1").toString(),
+                sttApiKey = "new-secret-key",
+                sttApiModel = "new-whisper-model"
+            )
+            val voice = controller(CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+            val capture = voice.beginCapture(
+                origin = VoiceOrigin.CHAT,
+                provider = AudioProvider.API,
+                model = "old-whisper-model",
+                language = "en",
+                contentType = "audio/m4a",
+                baseUrl = oldServer.url("/v1").toString()
+            )!!
+            capture.file.writeBytes(ByteArray(4096) { 2 })
+            val recording = voice.markCaptured(capture, 1000)
+            voice.fail(recording, SttFailures.of(SttFailureType.SERVER, application.stringLookup()))
+
+            var delivered: String? = null
+            assertTrue(voice.retry(recording.id, onResult = { delivered = it.getOrNull() }))
+
+            val deadline = System.currentTimeMillis() + 5_000
+            while (System.currentTimeMillis() < deadline && delivered == null) {
+                Thread.sleep(20)
+            }
+
+            assertEquals("from new host", delivered)
+            assertEquals("old host must never receive the new API key", 0, oldServer.requestCount)
+            assertEquals(1, newServer.requestCount)
+            val request = newServer.takeRequest(1, TimeUnit.SECONDS)!!
+            assertEquals("Bearer new-secret-key", request.getHeader("Authorization"))
+            val body = request.body.readUtf8()
+            assertTrue("changed endpoint should use current model", body.contains("new-whisper-model"))
+            assertFalse("changed endpoint must not send stale model", body.contains("old-whisper-model"))
+            assertFalse(capture.file.exists())
+        } finally {
+            oldServer.shutdown()
+            newServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `retry on matching endpoint reuses recorded model with current key`() {
+        val server = okhttp3.mockwebserver.MockWebServer().apply { start() }
+        try {
+            server.enqueue(
+                okhttp3.mockwebserver.MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""{"text":"same endpoint"}""")
+            )
+            val endpoint = server.url("/v1").toString()
+            settings = Settings(
+                sttProvider = AudioProvider.API,
+                sttApiBaseUrl = endpoint,
+                sttApiKey = "rotated-key",
+                sttApiModel = "fallback-model"
+            )
+            val voice = controller(CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+            val capture = voice.beginCapture(
+                origin = VoiceOrigin.CHAT,
+                provider = AudioProvider.API,
+                model = "recorded-model",
+                language = "en",
+                contentType = "audio/m4a",
+                baseUrl = endpoint.trimEnd('/')
+            )!!
+            capture.file.writeBytes(ByteArray(4096) { 5 })
+            val recording = voice.markCaptured(capture, 1000)
+            voice.fail(recording, SttFailures.of(SttFailureType.SERVER, application.stringLookup()))
+
+            var delivered: String? = null
+            assertTrue(voice.retry(recording.id, onResult = { delivered = it.getOrNull() }))
+
+            val deadline = System.currentTimeMillis() + 5_000
+            while (System.currentTimeMillis() < deadline && delivered == null) {
+                Thread.sleep(20)
+            }
+
+            assertEquals("same endpoint", delivered)
+            val request = server.takeRequest(1, TimeUnit.SECONDS)!!
+            assertEquals("Bearer rotated-key", request.getHeader("Authorization"))
+            assertTrue(request.body.readUtf8().contains("recorded-model"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `restore recovers a TRANSCRIBED recording as pendingTranscript without deleting audio`() = runTest {
+        val seed = store.create(
+            origin = VoiceOrigin.BALL_PANEL,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en"
+        )!!
+        store.audioFile(seed).writeBytes(ByteArray(2048) { 6 })
+        store.update(seed.id) {
+            it.copy(
+                state = VoiceRecordingState.TRANSCRIBED,
+                partialTranscript = "saved after panel closed"
+            )
+        }
+
+        val voice = controller(this)
+
+        val state = voice.state(VoiceOrigin.BALL_PANEL)
+        assertEquals(VoiceInputPhase.IDLE, state.phase)
+        assertNull(state.failure)
+        assertEquals(seed.id, state.pendingTranscript?.recordingId)
+        assertEquals("saved after panel closed", state.pendingTranscript?.text)
+        assertTrue(store.audioFile(seed).isFile)
+
+        voice.acknowledgeTranscript(seed.id)
+        assertFalse(store.audioFile(seed).exists())
+        assertNull(voice.state(VoiceOrigin.BALL_PANEL).pendingTranscript)
+    }
+
+    @Test
+    fun `cancel during defaultTranscriber upload aborts request quietly with no failure card`() {
+        val arrived = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val server = okhttp3.mockwebserver.MockWebServer().apply {
+            dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                    arrived.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    return okhttp3.mockwebserver.MockResponse()
+                        .setResponseCode(500)
+                        .setBody("should be aborted")
+                }
+            }
+            start()
+        }
+        try {
+            settings = Settings(
+                sttProvider = AudioProvider.API,
+                sttApiBaseUrl = server.url("/v1").toString(),
+                sttApiKey = "test-key",
+                sttApiModel = "whisper-1"
+            )
+            val voice = controller(CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+            val capture = newCapture(voice)
+            val recording = voice.markCaptured(capture, 1000)
+            voice.fail(recording, SttFailures.of(SttFailureType.SERVER, application.stringLookup()))
+
+            assertTrue(voice.retry(recording.id))
+            assertTrue("upload never reached server", arrived.await(5, TimeUnit.SECONDS))
+
+            voice.cancel(recording.id)
+            release.countDown()
+            Thread.sleep(100)
+
+            assertEquals(VoiceInputPhase.IDLE, voice.state(VoiceOrigin.CHAT).phase)
+            assertNull(voice.state(VoiceOrigin.CHAT).failure)
+            assertFalse(capture.file.exists())
+        } finally {
+            release.countDown()
+            server.shutdown()
+        }
+    }
 }

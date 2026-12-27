@@ -374,6 +374,79 @@ class NavigationExecutionTest {
         assertTrue(failure is CancellationException)
     }
 
+    @Test fun `screenshot-only screen blocks coordinate mutation before dispatch`() = runTest {
+        enqueueCalls("tap" to """{"x":500,"y":500}""")
+        var dispatched = false
+        val emptyScreen = ScreenPerception.Observation(
+            id = 1L,
+            window = ScreenPerception.WindowIdentity(1, 1, "canvas.app", 1080, 2340),
+            elements = emptyList()
+        )
+        val output = session(
+            read = { emptyScreen.copyId(it) },
+            capture = { _, _ -> ScreenPerception.CompressedScreenshot("AAAA", 1080, 2340, "jpeg", 4L) },
+            execute = { _, _, _ ->
+                dispatched = true
+                ToolResult.ok("should not run")
+            }
+        ).run()
+        assertFalse("coordinate mutation must not dispatch on screenshot-only screen", dispatched)
+        assertEquals(NavigationOutcome.BLOCKED, output.outcome)
+        assertTrue(output.finalAnswer.contains("Screenshot-only navigation is unsupported"))
+        assertFalse(output.finalAnswer.contains("may already have taken effect"))
+    }
+
+    @Test fun `screenshot-only screen allows sleep and succeeds once elements appear`() = runTest {
+        enqueueCalls("sleep" to """{"duration_seconds":1}""")
+        enqueueCalls(complete(2))
+        val output = session(
+            read = { id ->
+                if (id >= 2L) {
+                    navigatorObservation(id, label = "Wi-Fi on")
+                } else {
+                    ScreenPerception.Observation(
+                        id = id,
+                        window = ScreenPerception.WindowIdentity(1, 1, "loading.app", 1080, 2340),
+                        elements = emptyList()
+                    )
+                }
+            },
+            capture = { _, _ -> ScreenPerception.CompressedScreenshot("AAAA", 1080, 2340, "jpeg", 4L) }
+        ).run()
+        assertTrue(output.finalAnswer, output.success)
+        assertTrue(output.finalAnswer.contains("Wi-Fi on"))
+        assertEquals(1, output.steps.size)
+        val firstPrompt = server.takeRequest().body.readUtf8()
+        assertTrue(firstPrompt.contains("no accessibility elements (screenshot-only)"))
+    }
+
+    @Test fun `screenshot-only screen rejects success completion with clear hint and accepts blocked`() = runTest {
+        enqueueCalls(
+            "ask_final_answer" to """{"status":"success","answer":"Looks done","observation_id":1}"""
+        )
+        enqueueCalls(
+            "ask_final_answer" to """{"status":"blocked","answer":"Canvas has no labels","observation_id":2}"""
+        )
+        val output = session(
+            read = { id ->
+                ScreenPerception.Observation(
+                    id = id,
+                    window = ScreenPerception.WindowIdentity(1, 1, "canvas.app", 1080, 2340),
+                    elements = emptyList()
+                )
+            },
+            capture = { _, _ -> ScreenPerception.CompressedScreenshot("AAAA", 1080, 2340, "jpeg", 4L) }
+        ).run()
+        assertEquals(NavigationOutcome.BLOCKED, output.outcome)
+        assertTrue(output.finalAnswer.contains("Canvas has no labels"))
+        server.takeRequest()
+        val retry = server.takeRequest().body.readUtf8()
+        assertTrue(retry.contains("screenshot-only screen exposes no accessibility elements"))
+    }
+
+    private fun ScreenPerception.Observation.copyId(newId: Long) =
+        ScreenPerception.Observation(newId, window, elements)
+
     private fun session(
         steps: Int = 5,
         state: () -> AccessibilityState = { AccessibilityState.AVAILABLE },

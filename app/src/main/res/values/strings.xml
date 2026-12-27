@@ -1796,6 +1796,8 @@
     <string name="voice_try_again">Try again</string>
     <string name="voice_cancel">Cancel</string>
     <string name="voice_use_partial">Use the partial text</string>
+    <string name="voice_saved_transcript_title">Saved voice note</string>
+    <string name="voice_insert_transcript">Insert</string>
     <string name="voice_mic_in_use_call">A call is using the microphone. End the call before using voice input here.</string>
     <string name="voice_mic_in_use_panel">Finish or cancel the voice input in the side panel before starting a call.</string>
 

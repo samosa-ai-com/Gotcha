@@ -921,7 +921,11 @@ class AssistiveBallService : Service() {
     /** Start voice typing in the panel using the configured STT provider. */
     private fun startPanelVoiceInput() {
         val panelState = voice.state(VoiceOrigin.BALL_PANEL)
-        if (panelVoiceActive || panelState.phase == VoiceInputPhase.TRANSCRIBING || panelState.failure != null) {
+        if (panelVoiceActive ||
+            panelState.phase == VoiceInputPhase.TRANSCRIBING ||
+            panelState.failure != null ||
+            panelState.pendingTranscript != null
+        ) {
             screenCompanionPanel.setListening(panelVoiceActive)
             return
         }
@@ -1039,6 +1043,7 @@ class AssistiveBallService : Service() {
             return
         }
         sttEngine.configureApi(s.effectiveSttBaseUrl, s.effectiveSttApiKey)
+        val targetSession = screenCompanionPanel.currentSessionId
         if (provider == AudioProvider.ANDROID) {
             val recording = panelRecognizerRecording
             panelRecognizerRecording = null
@@ -1060,11 +1065,14 @@ class AssistiveBallService : Service() {
                         }
                         return@launch
                     }
-                    screenCompanionPanel.appendVoiceInput(result.text)
                     if (recording != null) {
-                        voice.succeed(recording)
+                        voice.deliverTranscript(recording, result.text) { text, ack ->
+                            screenCompanionPanel.appendVoiceInputForSession(targetSession, text, ack)
+                        }
                     } else {
-                        screenCompanionPanel.setTranscribing(false)
+                        screenCompanionPanel.appendVoiceInputForSession(targetSession, result.text) {
+                            screenCompanionPanel.setTranscribing(false)
+                        }
                     }
                 } catch (e: CancellationException) {
                     if (recording == null) {
@@ -1112,10 +1120,8 @@ class AssistiveBallService : Service() {
                         contentType = recording.contentType
                     )
                 },
-                onResult = { result ->
-                    result.onSuccess { text ->
-                        if (text.isNotBlank()) screenCompanionPanel.appendVoiceInput(text)
-                    }
+                onDeliver = { text, ack ->
+                    screenCompanionPanel.appendVoiceInputForSession(targetSession, text, ack)
                 }
             )
         }
@@ -1132,11 +1138,13 @@ class AssistiveBallService : Service() {
             startPanelVoiceInput()
             return
         }
-        voice.retry(failure.recordingId, onResult = { result ->
-            result.onSuccess { text ->
-                if (text.isNotBlank()) screenCompanionPanel.appendVoiceInput(text)
+        val targetSession = screenCompanionPanel.currentSessionId
+        voice.retry(
+            failure.recordingId,
+            onDeliver = { text, ack ->
+                screenCompanionPanel.appendVoiceInputForSession(targetSession, text, ack)
             }
-        })
+        )
     }
 
     /**
@@ -1182,12 +1190,26 @@ class AssistiveBallService : Service() {
         val failure = voice.state(VoiceOrigin.BALL_PANEL).failure ?: return
         val partial = failure.partialTranscript
         if (partial.isBlank()) return
-        if (failure.recordingId.isNotBlank()) {
-            voice.cancel(failure.recordingId)
-        } else {
-            voice.cancel(null, VoiceOrigin.BALL_PANEL)
+        val targetSession = screenCompanionPanel.currentSessionId
+        screenCompanionPanel.appendVoiceInputForSession(targetSession, partial) { delivered ->
+            if (!delivered) return@appendVoiceInputForSession
+            if (failure.recordingId.isNotBlank()) {
+                voice.cancel(failure.recordingId)
+            } else {
+                voice.cancel(null, VoiceOrigin.BALL_PANEL)
+            }
         }
-        screenCompanionPanel.appendVoiceInput(partial)
+    }
+
+    private fun insertPendingPanelTranscript(recordingId: String, text: String) {
+        val targetSession = screenCompanionPanel.currentSessionId
+        screenCompanionPanel.appendVoiceInputForSession(targetSession, text) { delivered ->
+            if (delivered) voice.acknowledgeTranscript(recordingId)
+        }
+    }
+
+    private fun dismissPendingPanelTranscript(recordingId: String) {
+        voice.cancel(recordingId)
     }
 
     private fun cancelPanelVoiceInput() {
@@ -1201,7 +1223,7 @@ class AssistiveBallService : Service() {
         }
     }
 
-    /** Keeps the panel's sticky voice card in step with the recording's state. */
+    /** Keeps the panel's sticky voice cards in step with the recording's state. */
     private fun observePanelVoiceFailures() {
         scope.launch {
             voice.states.collect { states ->
@@ -1221,6 +1243,16 @@ class AssistiveBallService : Service() {
                         } else {
                             ::usePartialPanelVoiceInput
                         }
+                    )
+                }
+                val pending = panelState?.pendingTranscript
+                if (pending == null) {
+                    screenCompanionPanel.hidePendingTranscript()
+                } else {
+                    screenCompanionPanel.showPendingTranscript(
+                        text = pending.text,
+                        onInsert = { insertPendingPanelTranscript(pending.recordingId, pending.text) },
+                        onDismiss = { dismissPendingPanelTranscript(pending.recordingId) }
                     )
                 }
             }

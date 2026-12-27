@@ -191,6 +191,8 @@ class VoiceRecordingStore(
                 recording.failure != null -> write(
                     recording.copy(state = VoiceRecordingState.FAILED)
                 )
+                recording.state == VoiceRecordingState.TRANSCRIBED && recording.partialTranscript.isNotBlank() ->
+                    write(recording)
                 else -> {
                     // Nothing was captured and nothing failed before the
                     // process died: there is no audio and no transcript to

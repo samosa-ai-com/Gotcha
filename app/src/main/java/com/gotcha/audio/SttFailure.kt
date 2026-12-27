@@ -291,6 +291,9 @@ object SttFailures {
     @Suppress("CyclomaticComplexMethod", "ReturnCount")
     fun fromThrowable(error: Throwable?, strings: StringLookup): SttFailure {
         if (error == null) return of(SttFailureType.UNKNOWN, strings)
+        if (error is kotlinx.coroutines.CancellationException) {
+            return of(SttFailureType.CANCELLED, strings, error.message)
+        }
         if (error is SttFailureException) return error.failure
         if (error is AudioHttpException) return fromHttpCode(error.code, error.body, strings)
         if (error is AudioTooLargeException) {
