@@ -47,6 +47,8 @@ import org.robolectric.shadows.ShadowSpeechRecognizer
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -598,5 +600,91 @@ class CallSessionVoiceFailureTest {
         assertTrue(controller.currentVoiceFailure()?.canRetry == true)
         assertTrue(targetFiles.last().isFile)
         controller.endCall()
+    }
+
+    @Test
+    fun `hands-free onUploadStart from IO racing endCall never leaves TRANSCRIBING stuck`() {
+        settingsRepository.save(apiSettings())
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            repeat(25) {
+                val spiedStt = spyk(SttEngine(application))
+                val uploadCallback = CompletableDeferred<() -> Unit>()
+                val releaseListen = CompletableDeferred<ListenResult>()
+                coEvery {
+                    spiedStt.listenForUtterance(
+                        provider = AudioProvider.API,
+                        model = any(),
+                        language = any(),
+                        silenceTimeoutMs = any(),
+                        targetWav = any(),
+                        onUploadStart = any()
+                    )
+                } coAnswers {
+                    val target = arg<File?>(4)!!
+                    target.writeBytes(ByteArray(2048) { 6 })
+                    uploadCallback.complete(arg(5))
+                    releaseListen.await()
+                }
+                voice = VoiceInputController(
+                    store = store,
+                    settingsProvider = { settingsRepository.load() },
+                    stringLookup = { application.stringLookup() },
+                    scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+                )
+                VoiceInputController.installForTests(voice)
+                controller = CallSessionController(
+                    appContext = application,
+                    scope = scope,
+                    settingsRepository = settingsRepository,
+                    sttEngine = spiedStt,
+                    ttsEngine = TtsEngine(application)
+                )
+
+                assertTrue(controller.startWakeWordCall())
+                val deadline = System.currentTimeMillis() + 5_000
+                while (System.currentTimeMillis() < deadline && !uploadCallback.isCompleted) {
+                    shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+                }
+                assertTrue("onUploadStart callback was never captured", uploadCallback.isCompleted)
+                val onUploadStart = uploadCallback.getCompleted()
+
+                // Release endCall() and the IO-thread onUploadStart() simultaneously.
+                val barrier = CyclicBarrier(2)
+                val ioDone = CountDownLatch(1)
+                executor.execute {
+                    try {
+                        barrier.await(5, TimeUnit.SECONDS)
+                        onUploadStart()
+                    } finally {
+                        ioDone.countDown()
+                    }
+                }
+                barrier.await(5, TimeUnit.SECONDS)
+                controller.endCall()
+                assertTrue(ioDone.await(5, TimeUnit.SECONDS))
+                releaseListen.complete(
+                    ListenResult(
+                        failure = SttFailures.of(SttFailureType.CANCELLED, application.stringLookup()),
+                        audioCaptured = true
+                    )
+                )
+                val endDeadline = System.currentTimeMillis() + 5_000
+                while (System.currentTimeMillis() < endDeadline && controller.state.value != CallState.IDLE) {
+                    shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+                }
+                idle()
+
+                assertEquals(CallState.IDLE, controller.state.value)
+                assertEquals(
+                    "ended call must never remain TRANSCRIBING",
+                    VoiceInputPhase.IDLE,
+                    voice.state(VoiceOrigin.CALL_HANDS_FREE).phase
+                )
+                assertFalse(controller.isVoiceTranscribing.value)
+            }
+        } finally {
+            executor.shutdownNow()
+        }
     }
 }

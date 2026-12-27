@@ -25,6 +25,8 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The shared voice-input pipeline: a failed transcription keeps its file and
@@ -617,5 +619,69 @@ class VoiceInputControllerTest {
         assertEquals(VoiceInputPhase.TRANSCRIBING, voice.state(VoiceOrigin.CHAT).phase)
         assertEquals(active.recording.id, voice.state(VoiceOrigin.CHAT).recordingId)
         assertNull(voice.state(VoiceOrigin.CHAT).failure)
+    }
+
+    @Test
+    fun `restore never overwrites an origin that becomes active between check and setFailure`() = runTest {
+        val older = store.create(
+            origin = VoiceOrigin.CHAT,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en"
+        )!!
+        store.audioFile(older).writeBytes(ByteArray(1024) { 6 })
+        store.update(older.id) {
+            it.copy(
+                state = VoiceRecordingState.FAILED,
+                failure = StoredFailure(SttFailureType.SERVER.name, provider = AudioProvider.API.name),
+                attempts = 1
+            )
+        }
+
+        // Test both RECORDING and TRANSCRIBING winning the race inside restore().
+        for (targetPhase in listOf(VoiceInputPhase.RECORDING, VoiceInputPhase.TRANSCRIBING)) {
+            val triggered = AtomicBoolean(false)
+            val activeId = AtomicReference<String?>(null)
+            val sawFailedAfterActive = AtomicBoolean(false)
+            lateinit var voice: VoiceInputController
+            val lookupHook: () -> com.gotcha.i18n.StringLookup = {
+                // Runs after restore()'s pre-check passed and before setFailure().
+                if (triggered.compareAndSet(false, true)) {
+                    val active = voice.beginCapture(
+                        origin = VoiceOrigin.CHAT,
+                        provider = AudioProvider.API,
+                        model = "whisper-1",
+                        language = "en",
+                        contentType = "audio/m4a"
+                    )!!
+                    activeId.set(active.recording.id)
+                    if (targetPhase == VoiceInputPhase.TRANSCRIBING) {
+                        voice.markTranscribing(active.recording)
+                    }
+                }
+                application.stringLookup()
+            }
+            voice = VoiceInputController(
+                store = store,
+                settingsProvider = { settings },
+                stringLookup = lookupHook,
+                scope = this,
+                restoreOnInit = false
+            )
+            voice.addListener { states ->
+                if (activeId.get() != null && states[VoiceOrigin.CHAT]?.phase == VoiceInputPhase.FAILED) {
+                    sawFailedAfterActive.set(true)
+                }
+            }
+
+            voice.restore()
+
+            assertTrue("race hook never ran for $targetPhase", triggered.get())
+            assertFalse("restore must never emit FAILED after origin became $targetPhase", sawFailedAfterActive.get())
+            assertEquals(targetPhase, voice.state(VoiceOrigin.CHAT).phase)
+            assertEquals(activeId.get(), voice.state(VoiceOrigin.CHAT).recordingId)
+            assertNull(voice.state(VoiceOrigin.CHAT).failure)
+            activeId.get()?.let { voice.cancel(it) }
+        }
     }
 }

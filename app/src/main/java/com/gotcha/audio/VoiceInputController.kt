@@ -139,8 +139,9 @@ class VoiceInputController(
         }
         // Newest last: if two attempts for one origin are on disk, the latest
         // failure is the one the card shows. Never overwrite an origin that is
-        // actively recording or transcribing right now — even with an older
-        // failed sidecar from the same origin.
+        // actively recording or transcribing right now — checked atomically
+        // inside setStateIfInactive so an origin started concurrently on Main
+        // cannot be clobbered by this IO scan.
         owned.filter { it.isPending }.reversed().forEach { recording ->
             val currentPhase = _states.value[recording.origin]?.phase
             if (currentPhase == VoiceInputPhase.RECORDING || currentPhase == VoiceInputPhase.TRANSCRIBING) {
@@ -150,7 +151,7 @@ class VoiceInputController(
                 ?: SttFailures.of(SttFailureType.UNKNOWN, stringLookup()).copy(
                     message = stringLookup()(com.gotcha.R.string.voice_error_interrupted)
                 )
-            setFailure(recording, failure)
+            setFailure(recording, failure, skipIfActive = true)
         }
     }
 
@@ -461,31 +462,37 @@ class VoiceInputController(
 
     // ---- Internals ----
 
-    private fun setFailure(recording: VoiceRecording, failure: SttFailure) {
+    private fun setFailure(
+        recording: VoiceRecording,
+        failure: SttFailure,
+        skipIfActive: Boolean = false
+    ) {
         val file = store.audioFile(recording)
         val audioAvailable = recording.hasAudio && file.isFile && file.length() > 0
-        setState(
-            recording.origin,
-            VoiceInputUiState(
-                phase = VoiceInputPhase.FAILED,
+        val next = VoiceInputUiState(
+            phase = VoiceInputPhase.FAILED,
+            recordingId = recording.id,
+            failure = VoiceFailureUi(
                 recordingId = recording.id,
-                failure = VoiceFailureUi(
-                    recordingId = recording.id,
-                    origin = recording.origin,
-                    message = if (recording.hasAudio) {
-                        failure.message
-                    } else {
-                        "${failure.message}\n" + stringLookup()(com.gotcha.R.string.voice_error_no_audio)
-                    },
-                    detail = failure.detail,
-                    partialTranscript = recording.partialTranscript,
-                    canRetry = audioAvailable,
-                    requiresReRecord = !recording.hasAudio,
-                    attempts = recording.attempts,
-                    createdAtMs = recording.createdAtMs
-                )
+                origin = recording.origin,
+                message = if (recording.hasAudio) {
+                    failure.message
+                } else {
+                    "${failure.message}\n" + stringLookup()(com.gotcha.R.string.voice_error_no_audio)
+                },
+                detail = failure.detail,
+                partialTranscript = recording.partialTranscript,
+                canRetry = audioAvailable,
+                requiresReRecord = !recording.hasAudio,
+                attempts = recording.attempts,
+                createdAtMs = recording.createdAtMs
             )
         )
+        if (skipIfActive) {
+            setStateIfInactive(recording.origin, next)
+        } else {
+            setState(recording.origin, next)
+        }
     }
 
     private fun setFailure(
@@ -518,6 +525,34 @@ class VoiceInputController(
             runCatching { listener(updated) }
                 .onFailure { Log.w(TAG, "Voice state listener failed", it) }
         }
+    }
+
+    /**
+     * Atomically installs [state] for [origin] only while [origin] is neither
+     * `RECORDING` nor `TRANSCRIBING`, resetting per-attempt flags on CAS retry.
+     */
+    private fun setStateIfInactive(origin: VoiceOrigin, state: VoiceInputUiState): Boolean {
+        var applied = false
+        var snapshot: Map<VoiceOrigin, VoiceInputUiState>? = null
+        _states.update { current ->
+            val phase = current[origin]?.phase
+            if (phase == VoiceInputPhase.RECORDING || phase == VoiceInputPhase.TRANSCRIBING) {
+                applied = false
+                snapshot = null
+                current
+            } else {
+                applied = true
+                (current + (origin to state)).also { snapshot = it }
+            }
+        }
+        val updated = snapshot
+        if (applied && updated != null) {
+            listeners.forEach { listener ->
+                runCatching { listener(updated) }
+                    .onFailure { Log.w(TAG, "Voice state listener failed", it) }
+            }
+        }
+        return applied
     }
 
     private fun clear(origin: VoiceOrigin) {

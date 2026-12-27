@@ -94,7 +94,10 @@ class CallSessionController(
      */
     private val voice: VoiceInputController = VoiceInputController.of(appContext)
 
-    /** The push-to-talk recording being captured, if any. */
+    /** Serializes capture ownership checks against endCall/stopAgent transitions. */
+    private val captureTransitionLock = Any()
+
+    /** The push-to-talk or hands-free recording being captured, if any. */
     private var callCapture: VoiceCapture? = null
 
     /** The Android-recognizer push-to-talk session, if any (no audio to keep). */
@@ -386,7 +389,7 @@ class CallSessionController(
                         language = s.sttLanguage.ifBlank { language.iso639 },
                         baseUrl = s.effectiveSttBaseUrl
                     )
-                    val capture = callCapture
+                    val capture = synchronized(captureTransitionLock) { callCapture }
                     if (provider.isApiBased() && capture == null) {
                         // The store refused the recording (no space / read failure)
                         // and already published the reason. Don't open the mic to
@@ -406,16 +409,14 @@ class CallSessionController(
                         },
                         targetWav = capture?.file,
                         onUploadStart = {
-                            if (listenJob?.isActive == true &&
-                                capture != null &&
-                                callCapture?.recording?.id == capture.recording.id
-                            ) {
-                                _state.value = CallState.THINKING
-                                voice.markTranscribing(capture.recording)
-                            }
+                            markHandsFreeUploadStarted(listenJob, capture)
                         }
                     )
-                    callCapture = null
+                    synchronized(captureTransitionLock) {
+                        if (callCapture?.recording?.id == capture?.recording?.id) {
+                            callCapture = null
+                        }
+                    }
                     val text = outcome.text
                     if (text.isNotBlank()) {
                         capture?.let { voice.succeed(it.recording) }
@@ -505,10 +506,17 @@ class CallSessionController(
             ) ?: return null
             if (origin == VoiceOrigin.CALL_HANDS_FREE) {
                 // The VAD writes the WAV itself; the capture is just its target.
-                capture.recording.also { callCapture = capture }
+                synchronized(captureTransitionLock) {
+                    if (handsFree && isActive()) {
+                        callCapture = capture
+                    }
+                }
+                capture.recording
             } else {
                 if (sttEngine.startRecording(capture.file)) {
-                    callCapture = capture
+                    synchronized(captureTransitionLock) {
+                        callCapture = capture
+                    }
                     capture.recording
                 } else {
                     voice.fail(
@@ -602,12 +610,17 @@ class CallSessionController(
     /** End the call and delete its chat session + working directory. */
     fun endCall() {
         engine?.let { trackCallEnd(it) }
-        handsFree = false
-        handsFreeAutoListen?.cancel()
-        handsFreeAutoListen = null
-        autoEndOnReply = false
-        val endingEngine = engine ?: return
-        _state.value = CallState.ENDING
+        val endingEngine: AgentEngine
+        synchronized(captureTransitionLock) {
+            handsFree = false
+            handsFreeAutoListen?.cancel()
+            handsFreeAutoListen = null
+            autoEndOnReply = false
+            endingEngine = engine ?: return
+            _state.value = CallState.ENDING
+            callCapture = null
+            callRecognizerRecording = null
+        }
         narrationJob?.cancel()
         narrationJob = null
         loopJob?.cancel()
@@ -617,8 +630,6 @@ class CallSessionController(
         ttsEngine.stop()
         val s = settingsRepository.load()
         sttEngine.cancelListening(s.sttProvider, discardRecording = false)
-        callCapture = null
-        callRecognizerRecording = null
         // Nothing may be deleted by ending a call. Every recording behind a
         // call failure (audio or a recognizer's partial text) moves to the
         // chat, which shows the same Retry/Cancel card; a failure with no
@@ -759,21 +770,47 @@ class CallSessionController(
     }
 
     /**
+     * Atomically verifies that the hands-free listen job still owns [capture]
+     * and transitions the call into `THINKING` / `TRANSCRIBING`, so a callback
+     * arriving from `Dispatchers.IO` cannot resurrect `TRANSCRIBING` after
+     * [endCall] or [stopAgent] cancels and hands off the recording.
+     */
+    internal fun markHandsFreeUploadStarted(listenJob: Job?, capture: VoiceCapture?) {
+        if (capture == null) return
+        synchronized(captureTransitionLock) {
+            if (listenJob?.isActive != true ||
+                callCapture?.recording?.id != capture.recording.id ||
+                !handsFree ||
+                !isActive()
+            ) {
+                return
+            }
+            _state.value = CallState.THINKING
+            voice.markTranscribing(capture.recording)
+        }
+    }
+
+    /**
      * Interrupting the agent is not Cancel: stop the mic and hand whatever was
      * being recorded to the chat, where it can be transcribed, retried or
      * explicitly discarded.
      */
     private fun settleInFlightCaptures() {
-        callCapture?.let { capture ->
+        val (settledCapture, settledRecognizer) = synchronized(captureTransitionLock) {
+            val capture = callCapture
+            val recognizer = callRecognizerRecording
             callCapture = null
+            callRecognizerRecording = null
+            capture to recognizer
+        }
+        settledCapture?.let { capture ->
             if (voice.detach(capture.recording.id, VoiceOrigin.CHAT) == null) {
-                voice.clearOrigin(VoiceOrigin.CALL_PTT)
+                voice.clearOrigin(capture.recording.origin)
             }
         }
-        callRecognizerRecording?.let { recording ->
-            callRecognizerRecording = null
+        settledRecognizer?.let { recording ->
             if (voice.detach(recording.id, VoiceOrigin.CHAT, sttEngine.lastPartialTranscript) == null) {
-                voice.clearOrigin(VoiceOrigin.CALL_PTT)
+                voice.clearOrigin(recording.origin)
             }
         }
     }
