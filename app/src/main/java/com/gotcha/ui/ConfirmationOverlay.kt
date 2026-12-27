@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.gotcha.R
 import com.gotcha.data.SettingsRepository
@@ -25,6 +26,9 @@ import com.gotcha.ui.theme.overlaySkin
  * to another app (e.g. after `open_app` launches Settings), so a sensitive accessibility
  * action can still be approved instead of the tool loop blocking on a dialog the user
  * can no longer see. All window work is posted to the main thread.
+ *
+ * The user approves what the text says, so all of it can be read: a long text scrolls between
+ * the title and the buttons, which stay on screen, and a line under it says there is more.
  */
 class ConfirmationOverlay(context: Context) {
 
@@ -106,7 +110,24 @@ class ConfirmationOverlay(context: Context) {
             setTextColor(colors.onSurfaceVariant)
             textSize = colors.bodySp
             typeface = colors.sans
+            // Room for the scroll bar, which is drawn over the text.
+            setPaddingRelative(0, 0, dp(8), 0)
         }
+        val scroll = ScrollView(appContext).apply { addView(body) }
+        val moreBelow = TextView(appContext).apply {
+            text = appContext.getString(R.string.confirmation_more_below)
+            setTextColor(colors.accent)
+            textSize = colors.labelSp
+            typeface = colors.sans
+            setPadding(0, dp(8), 0, 0)
+            visibility = View.GONE
+        }
+        val showWhetherMore = {
+            moreBelow.visibility = if (scroll.canScrollVertically(1)) View.VISIBLE else View.GONE
+        }
+        scroll.setOnScrollChangeListener { _, _, _, _, _ -> showWhetherMore() }
+        // Posted: changing visibility inside a layout pass would be lost.
+        scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> scroll.post(showWhetherMore) }
 
         val buttonRow = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -120,7 +141,17 @@ class ConfirmationOverlay(context: Context) {
         buttonRow.addView(choice(allowLabel, colors, filled = true, onClick = onAllow))
 
         container.addView(title)
-        container.addView(body)
+        // The weight lets the text, and nothing else, give up height when the card meets the
+        // edge of the screen.
+        container.addView(
+            scroll,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+        )
+        container.addView(moreBelow)
         container.addView(buttonRow)
         return container
     }

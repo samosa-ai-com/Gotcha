@@ -1,5 +1,8 @@
 package com.gotcha.connectors.mail
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.gotcha.i18n.stringLookup
 import com.gotcha.tools.ToolResult
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -8,8 +11,13 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 private class FakeBackend(override val idPrefix: String) : MailBackend {
     var lastListQuery: String? = null
@@ -39,6 +47,8 @@ private class FakeBackend(override val idPrefix: String) : MailBackend {
     }
 }
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class EmailToolsTest {
 
     private fun buildArgs(block: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): JsonObject =
@@ -227,6 +237,127 @@ class EmailToolsTest {
         val result = tools.executeSendConfirmed(payload)
         assertTrue(result.success)
         assertEquals("x@y.com", gmail.sentMessage?.to?.first())
+    }
+
+    /** The CONFIRM payload send_email returns for [args]. */
+    private suspend fun EmailTools.pendingSend(args: JsonObject): String =
+        execute("send_email", args).message.removePrefix(EmailTools.CONFIRM_SEND_PREFIX)
+
+    private fun gmailTools(backend: FakeBackend = FakeBackend("gmail")) = EmailTools(
+        gmailBackend = { backend },
+        microsoftBackend = { null },
+        imapBackend = { null },
+        composeLauncher = { _, _, _ -> ToolResult.ok("composed") }
+    )
+
+    private val strings = ApplicationProvider.getApplicationContext<Context>().stringLookup()
+
+    @Test
+    fun `the send question names every recipient before the text`() = runTest {
+        val gmail = FakeBackend("gmail")
+        val tools = gmailTools(gmail)
+        val payload = tools.pendingSend(
+            buildArgs {
+                putJsonArray("to") {
+                    add("to1@example.com")
+                    add("to2@example.com")
+                }
+                putJsonArray("cc") { add("cc@example.com") }
+                putJsonArray("bcc") {
+                    add("bcc1@example.com")
+                    add("bcc2@example.com")
+                }
+                put("subject", "Lunch")
+                put("body", "See you at noon.")
+            }
+        )
+
+        assertEquals(
+            """
+            Send an email
+
+            To: to1@example.com, to2@example.com
+            Cc: cc@example.com
+            Bcc (hidden from the others): bcc1@example.com, bcc2@example.com
+            Subject: Lunch
+
+            See you at noon.
+            """.trimIndent(),
+            tools.describeSend(payload, strings)
+        )
+        // What was shown is what goes out.
+        tools.executeSendConfirmed(payload)
+        assertEquals(listOf("bcc1@example.com", "bcc2@example.com"), gmail.sentMessage?.bcc)
+    }
+
+    @Test
+    fun `the send question shows a bcc given as one string`() = runTest {
+        val tools = gmailTools()
+        val payload = tools.pendingSend(
+            buildArgs {
+                put("to", "to@example.com")
+                put("bcc", "a@example.com, b@example.com")
+                put("subject", "S")
+                put("body", "B")
+            }
+        )
+        assertTrue(tools.describeSend(payload, strings)!!.contains("others): a@example.com, b@example.com\n"))
+    }
+
+    @Test
+    fun `the send question leaves out cc and bcc when there are none`() = runTest {
+        val tools = gmailTools()
+        val payload = tools.pendingSend(
+            buildArgs {
+                put("to", "to@example.com")
+                put("subject", "S")
+                put("body", "B")
+            }
+        )
+        assertFalse(tools.describeSend(payload, strings)!!.contains("cc", ignoreCase = true))
+    }
+
+    @Test
+    fun `the send question shows a long body to the last line`() = runTest {
+        val body = (1..200).joinToString("\n") { "Line $it of the message." } + "\n\n\n\nThe very end."
+        val tools = gmailTools()
+        val payload = tools.pendingSend(
+            buildArgs {
+                put("to", "to@example.com")
+                put("bcc", "bcc@example.com")
+                put("subject", "Long")
+                put("body", body)
+            }
+        )
+        val question = tools.describeSend(payload, strings)!!
+        assertTrue("the body must be whole, with its line breaks", question.endsWith("\n\n$body"))
+        assertTrue(question.indexOf("bcc@example.com") < question.indexOf("Line 1 "))
+    }
+
+    @Test
+    fun `the send question writes out characters an address could hide behind`() = runTest {
+        val tools = gmailTools()
+        val payload = tools.pendingSend(
+            buildArgs {
+                putJsonArray("to") { add("to@example.com\n\nBcc: x@example.com") }
+                putJsonArray("bcc") { add("\u202Emoc.elpmaxe@a\uDB40\uDC41") }
+                put("subject", "One\nBcc: nobody")
+                put("body", "B")
+            }
+        )
+        val lines = tools.describeSend(payload, strings)!!.lines()
+        assertEquals("To: to@example.com[U+000A][U+000A]Bcc: x@example.com", lines[2])
+        assertEquals("Bcc (hidden from the others): [U+202E]moc.elpmaxe@a[U+E0041]", lines[3])
+        assertEquals("Subject: One Bcc: nobody", lines[4])
+    }
+
+    @Test
+    fun `a send that cannot be read has no question and is not sent`() = runTest {
+        val gmail = FakeBackend("gmail")
+        val tools = gmailTools(gmail)
+        assertNull(tools.describeSend("not base64!", strings))
+        assertFalse(tools.executeSendConfirmed("not base64!").success)
+        assertNull(gmail.sentMessage)
     }
 
     @Test

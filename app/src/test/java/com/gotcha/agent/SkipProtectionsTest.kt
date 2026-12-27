@@ -2,6 +2,9 @@ package com.gotcha.agent
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.gotcha.connectors.ConnectorRegistry
+import com.gotcha.connectors.imap.ImapConnector
+import com.gotcha.connectors.imap.ImapCredentials
 import com.gotcha.data.ChatHistoryRepository
 import com.gotcha.data.LlmProvider
 import com.gotcha.data.Settings
@@ -14,6 +17,7 @@ import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -147,6 +151,33 @@ class SkipProtectionsTest {
             "the skip must be audited as pre-approved:\n$audit",
             audit.contains("uninstall_app") && audit.contains("pre-approved")
         )
+    }
+
+    @Test
+    fun `skip on still asks before an email is sent`() = runTest {
+        val imap = ConnectorRegistry.byId("imap") as ImapConnector
+        // Port 1 on this machine: nothing could go out even if the ask were missed.
+        imap.connect(ImapCredentials("me@example.com", "pw", "127.0.0.1", 1, "127.0.0.1", 1))
+        try {
+            engine.skipProtections = true
+            events.confirmationAnswer = false
+            enqueueToolCall(
+                "send_email",
+                """{"to":["to@example.com"],"bcc":["bcc@example.com"],"subject":"S","body":"B"}"""
+            )
+            enqueueTextReply("Left it.")
+
+            engine.run(AgentMode.OPERATOR)
+
+            assertEquals("${events.uiMessages}", 1, events.confirmationRequests.size)
+            assertTrue(events.confirmationRequests.single().contains("bcc@example.com"))
+            assertTrue(
+                "a refusal must stop the send: ${events.uiMessages}",
+                events.uiMessages.any { it.contains("User declined to send the email") }
+            )
+        } finally {
+            imap.disconnect()
+        }
     }
 
     @Test

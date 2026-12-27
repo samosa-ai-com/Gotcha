@@ -751,6 +751,12 @@
     <string name="confirmation_title">Gotcha: conferma azione</string>
     <string name="action_allow">Consenti</string>
     <string name="action_deny">Nega</string>
+    <string name="confirmation_more_below">Scorri verso il basso per leggere il resto</string>
+    <string name="email_confirm_heading">Inviare un\'email</string>
+    <string name="email_confirm_to">A: %1$s</string>
+    <string name="email_confirm_cc">Cc: %1$s</string>
+    <string name="email_confirm_bcc">Ccn (nascosto agli altri): %1$s</string>
+    <string name="email_confirm_subject">Oggetto: %1$s</string>
     <string name="question_dialog_title">Gotcha ha una domanda</string>
     <string name="call_status_connecting">✨ Connessione…</string>
     <string name="call_status_listening">🎙️ In ascolto…</string>

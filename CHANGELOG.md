@@ -4,6 +4,10 @@ All notable changes to Gotcha are documented here.
 
 ## [Unreleased]
 ### Changed
+- **You see the whole email before it is sent.** The question lists everyone
+  who gets it (To, Cc and Bcc), then the subject and the full message, which
+  scrolls. It now also appears in chats that skip protections. Other long
+  questions scroll too, in the chat and during voice calls.
 - **Smaller release APKs.** Release builds now run R8, which removes unused
   library code: the F-Droid APK drops from 77 MB to 21 MB. Class and method
   names are kept, so crash reports stay readable.
