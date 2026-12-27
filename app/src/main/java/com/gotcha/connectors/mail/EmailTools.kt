@@ -3,10 +3,12 @@ package com.gotcha.connectors.mail
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.gotcha.R
 import com.gotcha.connectors.ToolRouter
 import com.gotcha.connectors.google.GoogleConnector
 import com.gotcha.connectors.imap.ImapConnector
 import com.gotcha.connectors.microsoft.MicrosoftConnector
+import com.gotcha.i18n.StringLookup
 import com.gotcha.tools.ToolResult
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -46,6 +48,14 @@ class EmailTools(
         const val CONFIRM_SEND_PREFIX = "CONFIRM_SEND_EMAIL:"
         private const val DEFAULT_LIST_MAX = 10
         private const val MAX_LIST_MAX = 50
+
+        /** Types of character that would not show on a line, or would break or reorder it. */
+        private val UNSEEN = setOf(
+            Character.CONTROL,
+            Character.FORMAT,
+            Character.LINE_SEPARATOR,
+            Character.PARAGRAPH_SEPARATOR
+        ).map { it.toInt() }.toSet()
 
         private fun launchCompose(
             context: Context,
@@ -172,10 +182,7 @@ class EmailTools(
     /** Executes a send the user already approved. [argsBase64] is the CONFIRM payload body. */
     suspend fun executeSendConfirmed(argsBase64: String): ToolResult {
         return try {
-            val args = json.parseToJsonElement(
-                String(java.util.Base64.getDecoder().decode(argsBase64), Charsets.UTF_8)
-            ) as JsonObject
-            val message = parseOutgoing(args)
+            val message = decodeOutgoing(argsBase64)
                 ?: return ToolResult.error("Send confirmation payload was malformed.")
             val backend = primaryBackend()
                 ?: return ToolResult.error("No email account is connected anymore.")
@@ -185,22 +192,46 @@ class EmailTools(
         }
     }
 
-    /** Human-readable summary of a pending send, for the confirmation dialog. */
-    fun describeSend(argsBase64: String): String = runCatching {
-        val args = json.parseToJsonElement(
+    /**
+     * The pending send as the confirmation dialog shows it: every recipient first, then the
+     * subject and the whole body. The user approves exactly this, so nothing is shortened or
+     * left out; the dialog scrolls. Null when the payload can't be read, and then there is
+     * nothing to approve.
+     */
+    fun describeSend(argsBase64: String, strings: StringLookup): String? {
+        val message = decodeOutgoing(argsBase64) ?: return null
+        return buildList {
+            add(strings(R.string.email_confirm_heading))
+            add("")
+            add(strings(R.string.email_confirm_to, recipients(message.to)))
+            if (message.cc.isNotEmpty()) add(strings(R.string.email_confirm_cc, recipients(message.cc)))
+            if (message.bcc.isNotEmpty()) add(strings(R.string.email_confirm_bcc, recipients(message.bcc)))
+            add(strings(R.string.email_confirm_subject, message.subject.replace(Regex("\\s+"), " ").trim()))
+            add("")
+            add(message.body)
+        }.joinToString("\n")
+    }
+
+    /**
+     * Addresses for the dialog, with characters that would not show, or would reorder or break
+     * the line, written out as their code. No real address has one.
+     */
+    private fun recipients(addresses: List<String>): String = addresses.joinToString { address ->
+        address.trim().codePoints().toArray().joinToString("") { point ->
+            if (Character.getType(point) in UNSEEN) {
+                "[U+${point.toString(radix = 16).uppercase().padStart(4, '0')}]"
+            } else {
+                String(Character.toChars(point))
+            }
+        }
+    }
+
+    /** The message in a CONFIRM payload, or null when it can't be read. */
+    private fun decodeOutgoing(argsBase64: String): OutgoingEmail? = runCatching {
+        json.parseToJsonElement(
             String(java.util.Base64.getDecoder().decode(argsBase64), Charsets.UTF_8)
         ) as JsonObject
-        val message = parseOutgoing(args)
-            ?: return@runCatching "Send an email (details unavailable)."
-        val bodyPreview = message.body.replace(Regex("\\s+"), " ").trim().take(200)
-        buildString {
-            append("Send email to ${message.to.joinToString()}")
-            if (message.cc.isNotEmpty()) append(" (cc: ${message.cc.joinToString()})")
-            append("\nSubject: ${message.subject}")
-            append("\n\n$bodyPreview")
-            if (message.body.length > 200) append("…")
-        }
-    }.getOrDefault("Send an email (details unavailable).")
+    }.mapCatching { parseOutgoing(it) }.getOrNull()
 
     private fun parseOutgoing(args: JsonObject): OutgoingEmail? {
         val to = args.optStringList("to")

@@ -1097,22 +1097,7 @@ fun ChatScreen(
     }
 
     state.pendingConfirmation?.let { pending ->
-        SkinAlertDialog(
-            onDismissRequest = { onConfirm(false) },
-            title = { Text(stringResource(R.string.chat_allow_these_actions)) },
-            text = {
-                Text(
-                    stringResource(R.string.chat_wants_to_run, pending.description),
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            },
-            confirmButton = {
-                Button(onClick = { onConfirm(true) }) { Text(stringResource(R.string.chat_allow)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { onConfirm(false) }) { Text(stringResource(R.string.chat_deny)) }
-            }
-        )
+        ConfirmationDialog(pending, onConfirm)
     }
 
     state.pendingForegroundControl?.let { pending ->

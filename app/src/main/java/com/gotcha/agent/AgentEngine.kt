@@ -1339,14 +1339,23 @@ class AgentEngine(
 
     /**
      * Handles a tool result prefixed with CONFIRM_SEND_EMAIL:base64(args).
-     * Shows the recipient/subject/body preview and, if approved, performs the send.
+     * Shows every recipient, the subject and the whole body, and sends if approved.
+     *
+     * Asks even in a chat that skips its approvals: a sent email can't be taken back, and the
+     * text that led to it may come from a mail or page Gotcha read rather than from the user.
+     * An email that can't be shown is not sent.
      */
     private suspend fun handleSendEmailConfirm(call: ToolCall, result: ToolResult) {
         val payload = result.message.removePrefix("CONFIRM_SEND_EMAIL:")
         val description = toolExecutor.describeSendEmail(payload)
-        val (approved, _) = confirmOrSkip(listOf("send_email"), description)
+        if (description == null) {
+            val msg = "The email could not be shown to the user for approval, so it was not sent."
+            history += ChatMessage(role = "tool", content = JsonPrimitive(msg), toolCallId = call.id)
+            events.onUi(MessageKind.ERROR, "${call.function.name}: $msg")
+            return
+        }
 
-        if (approved) {
+        if (events.awaitConfirmation(listOf("send_email"), description)) {
             val actualResult = toolExecutor.executeSendEmail(payload)
             history += ChatMessage(
                 role = "tool",
@@ -1879,7 +1888,8 @@ class AgentEngine(
                 "Protections are OFF for this chat: the user has pre-approved every app " +
                 "control and every confirmation for this conversation, including settings " +
                 "screens (open_setting with confirmed=true). Proceed with the task without " +
-                "asking for such approvals. The question tool remains for genuine questions " +
+                "asking for such approvals. Only send_email still shows the user its own " +
+                "dialog; call it as usual. The question tool remains for genuine questions " +
                 "you need the user to answer — keep using it for those.\n" +
                 "</system-reminder>"
         }

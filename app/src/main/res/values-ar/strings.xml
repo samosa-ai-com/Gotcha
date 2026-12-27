@@ -1052,6 +1052,12 @@
     <string name="confirmation_title">Gotcha — تأكيد الإجراء</string>
     <string name="action_allow">السماح</string>
     <string name="action_deny">رفض</string>
+    <string name="confirmation_more_below">مرّر لأسفل لقراءة الباقي</string>
+    <string name="email_confirm_heading">إرسال بريد إلكتروني</string>
+    <string name="email_confirm_to">إلى: %1$s</string>
+    <string name="email_confirm_cc">نسخة: %1$s</string>
+    <string name="email_confirm_bcc">نسخة مخفية (لا يراها الآخرون): %1$s</string>
+    <string name="email_confirm_subject">الموضوع: %1$s</string>
     <string name="question_dialog_title">لدى Gotcha سؤال</string>
 
     <!-- Call window, attachments, tour -->
@@ -1210,7 +1216,7 @@
     <string name="chat_keep_out_of_notifications">استبعاد من الإشعارات</string>
     <string name="chat_skip_protections">تخطّي الحمايات</string>
     <string name="chat_skip_protections_danger_title">تخطّي كل الحمايات لهذه المحادثة؟</string>
-    <string name="chat_skip_protections_danger_text">سيعمل Gotcha دون سؤال: التحكم بأي تطبيق، الإرسال، إلغاء التثبيت، الحذف وتغيير الإعدادات. تظهر نوافذ Android نفسها (مثل موافقة إلغاء التثبيت). شغّل هذا فقط لمهمة تثق بها، وأوقفه فورًا بعدها.</string>
+    <string name="chat_skip_protections_danger_text">سيعمل Gotcha دون سؤال: التحكم بأي تطبيق، إرسال الرسائل، إلغاء التثبيت، الحذف وتغيير الإعدادات. سيظل يسأل قبل إرسال أي بريد إلكتروني، وتظهر نوافذ Android نفسها (مثل موافقة إلغاء التثبيت). شغّل هذا فقط لمهمة تثق بها، وأوقفه فورًا بعدها.</string>
     <string name="chat_skip_protections_turn_on">تخطّي الحمايات</string>
     <string name="chat_skip_protections_banner">الحمايات متوقفة لهذه المحادثة. يعمل Gotcha دون سؤال.</string>
     <string name="chat_skip_protections_turn_off">إعادة التشغيل</string>

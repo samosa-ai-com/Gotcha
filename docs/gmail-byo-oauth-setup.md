@@ -70,7 +70,8 @@ at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
 - [ ] Connect completes and the card shows "Connected as <email>."
 - [ ] `list_emails` returns recent messages; `unread_only` and `query` filter correctly.
 - [ ] `read_email` shows the plain-text body (including for HTML-only messages).
-- [ ] `send_email` shows a confirmation with To/Subject/body preview before sending.
+- [ ] `send_email` shows a confirmation with every To/Cc/Bcc recipient, the subject and the whole
+      body before sending, also in a chat with Skip protections on.
 - [ ] `mark_email_read` toggles the unread flag (verify in the Gmail app).
 - [ ] Revoke access at myaccount.google.com/permissions, then retry a tool call →
       connector reports "Reconnect needed" instead of crashing.

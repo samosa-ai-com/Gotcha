@@ -751,6 +751,12 @@
     <string name="confirmation_title">Gotcha — काम की पुष्टि करें</string>
     <string name="action_allow">अनुमति दें</string>
     <string name="action_deny">मना करें</string>
+    <string name="confirmation_more_below">बाकी पढ़ने के लिए नीचे स्क्रोल करें</string>
+    <string name="email_confirm_heading">ईमेल भेजना</string>
+    <string name="email_confirm_to">प्रति: %1$s</string>
+    <string name="email_confirm_cc">Cc: %1$s</string>
+    <string name="email_confirm_bcc">Bcc (दूसरों को नहीं दिखता): %1$s</string>
+    <string name="email_confirm_subject">विषय: %1$s</string>
     <string name="question_dialog_title">Gotcha का एक सवाल है</string>
     <string name="call_status_connecting">✨ कनेक्ट हो रहा है…</string>
     <string name="call_status_listening">🎙️ सुन रहा है…</string>

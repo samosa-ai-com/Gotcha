@@ -262,10 +262,9 @@ class ToolExecutor(
         return result
     }
 
-    /** Human-readable description of a pending send, for the confirmation dialog. */
-    fun describeSendEmail(argsBase64: String): String =
-        com.gotcha.connectors.ConnectorRegistry.email()?.describeSend(argsBase64)
-            ?: "Send an email (details unavailable)."
+    /** The pending send in full, for the confirmation dialog; null when it can't be shown. */
+    fun describeSendEmail(argsBase64: String): String? =
+        com.gotcha.connectors.ConnectorRegistry.email()?.describeSend(argsBase64, appContext.stringLookup())
 
     // Single when-dispatch over the entire fixed tool catalog; size and branch count are
     // inherent to the design.

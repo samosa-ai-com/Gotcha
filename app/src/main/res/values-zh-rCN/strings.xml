@@ -751,6 +751,12 @@
     <string name="confirmation_title">Gotcha：确认操作</string>
     <string name="action_allow">允许</string>
     <string name="action_deny">拒绝</string>
+    <string name="confirmation_more_below">向下滚动阅读其余内容</string>
+    <string name="email_confirm_heading">发送电子邮件</string>
+    <string name="email_confirm_to">收件人：%1$s</string>
+    <string name="email_confirm_cc">抄送：%1$s</string>
+    <string name="email_confirm_bcc">密送（其他收件人看不到）：%1$s</string>
+    <string name="email_confirm_subject">主题：%1$s</string>
     <string name="question_dialog_title">Gotcha 有个问题</string>
     <string name="call_status_connecting">✨ 正在连接…</string>
     <string name="call_status_listening">🎙️ 正在聆听…</string>

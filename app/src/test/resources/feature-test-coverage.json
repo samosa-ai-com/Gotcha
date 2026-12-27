@@ -776,9 +776,10 @@
       "tier": "UNIT",
       "tests": [
         "com.gotcha.connectors.mail.EmailToolsTest",
+        "com.gotcha.agent.SkipProtectionsTest",
         "com.gotcha.tools.MimeMessageBuilderTest"
       ],
-      "notes": "confirmation flow, recipient handling, MIME construction with attachments"
+      "notes": "confirmation flow (all recipients and the whole body, asked even when a chat skips protections), recipient handling, MIME construction with attachments"
     },
     {
       "tool": "mark_email_read",
