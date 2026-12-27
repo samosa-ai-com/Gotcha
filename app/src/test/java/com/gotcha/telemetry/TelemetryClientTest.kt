@@ -58,7 +58,8 @@ class TelemetryClientTest {
 
     private fun client(
         url: String = server.url("/").toString(),
-        key: String = "enrollment-key"
+        key: String = "enrollment-key",
+        registerBeforeConsent: Boolean = true
     ): TelemetryClient {
         val config = TelemetryConfig(url, key)
         return TelemetryClient(
@@ -70,7 +71,8 @@ class TelemetryClientTest {
             network = { network },
             clock = { now },
             random = { 0.5 },
-            executor = { it.run() }
+            executor = { it.run() },
+            registerBeforeConsent = registerBeforeConsent
         )
     }
 
@@ -424,6 +426,21 @@ class TelemetryClientTest {
         server.enqueue(accepted())
         assertEquals(FlushOutcome.SENT, runBlocking { c.flush(force = true) })
         assertEquals(0, queue.size())
+    }
+
+    @Test
+    fun `the F-Droid build sends nothing before the terms are accepted`() {
+        val c = client(registerBeforeConsent = false)
+        assertFalse(runBlocking { c.ensureRegistered() })
+        runBlocking { c.flush(force = true) }
+        assertEquals(0, server.requestCount)
+        // The region is unknown until then, so the first screen offers the usage-data choice.
+        assertEquals(null, c.region)
+
+        c.recordConsent(false, ConsentSurface.FIRST_RUN)
+        server.enqueue(registration())
+        assertTrue(runBlocking { c.ensureRegistered() })
+        assertEquals("/v1/install", server.takeRequest().path)
     }
 
     @Test
