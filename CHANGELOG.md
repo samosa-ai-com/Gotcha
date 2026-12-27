@@ -15,6 +15,11 @@ All notable changes to Gotcha are documented here.
   library code: the F-Droid APK drops from 77 MB to 21 MB. Class and method
   names are kept, so crash reports stay readable.
 
+### Fixed
+- **The first start no longer stalls after "I agree".** The tour read every
+  setting again for each one that was saved; it now reads them once per save.
+  On slow devices this could end in "Gotcha isn't responding".
+
 ## [2.1.3]
 ### Changed
 - **Release APKs no longer carry Google's dependency metadata.** Android's
