@@ -277,7 +277,7 @@ internal class AndroidTtsAudioPlayer(
             }
             built.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
                 override fun onMarkerReached(t: AudioTrack?) {
-                    done.complete(TtsResult.Success)
+                    done.complete(TtsResult.Success())
                 }
                 override fun onPeriodicNotification(t: AudioTrack?) {}
             })
@@ -426,7 +426,12 @@ class TtsEngine(
     private var configuredBaseUrl: String = apiBaseUrl.trim()
     private var configuredApiKey: String = apiKey
     private var configuredApiProvider: AudioProvider = AudioProvider.API
-    private var audioApi: AudioApi? = buildAudioApi(configuredBaseUrl, configuredApiKey)
+
+    /** Overall OkHttp call deadline for speech requests (initialized before building [audioApi]). */
+    internal var speechCallTimeoutSeconds: Long = AudioApi.DEFAULT_SPEECH_CALL_TIMEOUT_SECONDS
+
+    internal var audioApi: AudioApi? = buildAudioApi(configuredBaseUrl, configuredApiKey)
+        private set
 
     private var androidTts: TextToSpeech? = null
 
@@ -516,8 +521,9 @@ class TtsEngine(
     /** Slack after expected PCM duration waiting for AudioTrack marker callback. */
     internal var playbackTimeoutSlackMs = 1_500L
 
-    /** Overall OkHttp call deadline for speech requests (overridable in timeout tests). */
-    internal var speechCallTimeoutSeconds: Long = AudioApi.DEFAULT_SPEECH_CALL_TIMEOUT_SECONDS
+    /** Test seam invoked immediately before acquiring [requestLock] to publish `isSpeaking = true`. */
+    @Volatile
+    internal var beforeMarkSpeakingHook: (() -> Unit)? = null
 
     init {
         bindAndroidTts("")
@@ -666,8 +672,18 @@ class TtsEngine(
             val result = speakMutex.withLock {
                 if (request.cancelled) return@withLock TtsResult.Cancelled
                 currentCoroutineContext().ensureActive()
-                if (!isCurrent(request)) return@withLock TtsResult.Cancelled
-                _isSpeaking.value = true
+                beforeMarkSpeakingHook?.invoke()
+                // Check ownership and publish isSpeaking under requestLock so a
+                // concurrent stop() can never leave isSpeaking stuck true.
+                val markedSpeaking = synchronized(requestLock) {
+                    if (currentRequest !== request || request.cancelled) {
+                        false
+                    } else {
+                        _isSpeaking.value = true
+                        true
+                    }
+                }
+                if (!markedSpeaking) return@withLock TtsResult.Cancelled
                 if (provider != AudioProvider.ANDROID) {
                     lastLanguageUnavailable = null
                 }
@@ -689,7 +705,7 @@ class TtsEngine(
                         request,
                         failure = null,
                         missingLanguage = null,
-                        fallbackNotice = lastVoiceFallbackNotice
+                        fallbackNotice = result.fallbackNotice
                     )
                     is TtsResult.Cancelled -> Unit
                     is TtsResult.Failure -> recordOutcomeIfCurrent(
@@ -890,7 +906,7 @@ class TtsEngine(
             override fun onDone(id: String?) {
                 if (id != utteranceId) return
                 startedGate.complete(Unit)
-                doneGate.complete(TtsResult.Success)
+                doneGate.complete(TtsResult.Success())
             }
 
             @Deprecated("Deprecated in Java")
@@ -1040,6 +1056,7 @@ class TtsEngine(
                     lastVoiceFallbackNotice = fallbackNotice
                 }
             }
+            return TtsResult.Success(fallbackNotice = fallbackNotice)
         }
         return outcome
     }

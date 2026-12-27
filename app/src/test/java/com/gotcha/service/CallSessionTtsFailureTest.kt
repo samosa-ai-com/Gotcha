@@ -132,7 +132,7 @@ class CallSessionTtsFailureTest {
         settingsRepo.save(validApiSettings())
         val errors = mutableListOf<String>()
         controller.onError = { errors += it }
-        coEvery { ttsEngine.speakResult(any(), any(), any(), any(), any(), any(), any()) } returns TtsResult.Success
+        coEvery { ttsEngine.speakResult(any(), any(), any(), any(), any(), any(), any()) } returns TtsResult.Success()
         assertTrue(controller.startCall())
         assertTrue(await { controller.state.value == CallState.READY || controller.state.value == CallState.LISTENING })
 
@@ -174,7 +174,7 @@ class CallSessionTtsFailureTest {
         coEvery { ttsEngine.speakResult(any(), any(), any(), any(), any(), any(), any()) } coAnswers {
             if (!greetingSent) {
                 greetingSent = true
-                TtsResult.Success
+                TtsResult.Success()
             } else {
                 TtsResult.Failure(
                     TtsFailures.of(TtsFailureType.SERVER, app.stringLookup())
@@ -212,7 +212,7 @@ class CallSessionTtsFailureTest {
         assertTrue(controller.transcript.value.any { it.kind == MessageKind.ERROR && it.text.contains("Your package arrives at 5pm.") })
 
         // Retry replays the exact reply and clears the card on success.
-        coEvery { ttsEngine.speakResult(any(), any(), any(), any(), any(), any(), any()) } returns TtsResult.Success
+        coEvery { ttsEngine.speakResult(any(), any(), any(), any(), any(), any(), any()) } returns TtsResult.Success()
         controller.retryTts()
         assertTrue(await { controller.ttsFailure.value == null && controller.state.value == CallState.READY })
     }
@@ -253,7 +253,7 @@ class CallSessionTtsFailureTest {
         settingsRepo.save(validApiSettings())
         val errors = mutableListOf<String>()
         controller.onError = { errors += it }
-        coEvery { ttsEngine.speakResult(any(), any(), any(), any(), any(), any(), any()) } returns TtsResult.Success
+        coEvery { ttsEngine.speakResult(any(), any(), any(), any(), any(), any(), any()) } returns TtsResult.Success()
         assertTrue(controller.startCall())
         assertTrue(await { controller.state.value == CallState.READY || controller.state.value == CallState.LISTENING })
 
@@ -296,7 +296,7 @@ class CallSessionTtsFailureTest {
         }
         coEvery { ttsEngine.speakResult(any(), any(), any(), any(), any(), any(), any()) } coAnswers {
             speakCalls++
-            TtsResult.Success
+            TtsResult.Success()
         }
 
         assertTrue(controller.startCall())
@@ -322,7 +322,7 @@ class CallSessionTtsFailureTest {
         }
         coEvery { ttsEngine.speakResult(any(), any(), any(), any(), any(), any(), any()) } coAnswers {
             speakCalls++
-            TtsResult.Success
+            TtsResult.Success()
         }
 
         assertTrue(controller.startCall())
@@ -334,5 +334,146 @@ class CallSessionTtsFailureTest {
         assertEquals("late greeting must not speak after endCall", 0, speakCalls)
         assertFalse(controller.isActive())
         assertEquals(CallState.IDLE, controller.state.value)
+    }
+
+    @Test
+    fun `panel speech survives call greeting timeout during API model discovery`() {
+        val mock = MockWebServer().apply { start() }
+        server = mock
+        settingsRepo.save(validApiSettings(ttsUrl = mock.url("/v1").toString()).copy(ttsVoice = ""))
+        val discoveryStarted = CompletableDeferred<Unit>()
+        val releaseDiscovery = CompletableDeferred<Unit>()
+        val errors = mutableListOf<String>()
+        controller.onError = { errors += it }
+        controller.shortSpeechTimeoutMs = 150L
+        controller.replySpeechTimeoutBaseMs = 150L
+
+        coEvery { ttsEngine.refreshApiModelsResult() } coAnswers {
+            discoveryStarted.complete(Unit)
+            releaseDiscovery.await()
+            Result.success(emptyList())
+        }
+
+        // Start call; greeting suspends in model discovery before claiming ttsEngine.
+        assertTrue(controller.startCall())
+        assertTrue(await { discoveryStarted.isCompleted })
+
+        // Panel starts speaking on the shared real ttsEngine while call is waiting on discovery.
+        val wav = TtsFailureTest.buildWav(ByteArray(4800))
+        mock.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(wav)))
+        val panelStarted = CompletableDeferred<Unit>()
+        val releasePanel = CompletableDeferred<Unit>()
+        var panelCancelled = false
+        ttsEngine.trackPlayer = object : TtsAudioPlayer {
+            override suspend fun play(
+                audio: ParsedPcmAudio,
+                request: ActiveTtsRequest,
+                strings: com.gotcha.i18n.StringLookup,
+                timeoutSlackMs: Long
+            ): TtsResult {
+                panelStarted.complete(Unit)
+                return try {
+                    releasePanel.await()
+                    if (request.cancelled) {
+                        panelCancelled = true
+                        TtsResult.Cancelled
+                    } else {
+                        TtsResult.Success()
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    panelCancelled = true
+                    throw e
+                }
+            }
+
+            override fun stopCurrent() {}
+        }
+        val panelJob = scope.async {
+            ttsEngine.speakResult("Panel read aloud", AudioProvider.API, apiModel = "kokoro", voice = "af_heart")
+        }
+        assertTrue(await { panelStarted.isCompleted })
+
+        // Wait for call greeting discovery timeout to fire.
+        val timeoutMsg = app.getString(com.gotcha.R.string.tts_error_callback_timeout)
+        assertTrue(await { controller.state.value == CallState.READY || controller.state.value == CallState.LISTENING })
+        assertTrue("expected timeout error from call greeting, got $errors", errors.any { it.contains(timeoutMsg) })
+        assertFalse("call timeout must not cancel active panel speech", panelJob.isCompleted)
+        assertTrue("panel should still be marked speaking", ttsEngine.isSpeaking.value)
+
+        // Release both panel playback and blocked discovery; panel must complete cleanly as Success.
+        releasePanel.complete(Unit)
+        releaseDiscovery.complete(Unit)
+        assertTrue(await { panelJob.isCompleted })
+        assertFalse(panelCancelled)
+        assertEquals(TtsResult.Success(), panelJob.getCompleted())
+    }
+
+    @Test
+    fun `panel speech survives call narration timeout during API model discovery`() {
+        val mock = MockWebServer().apply { start() }
+        server = mock
+        settingsRepo.save(validApiSettings(ttsUrl = mock.url("/v1").toString()).copy(ttsVoice = "af_heart"))
+        val errors = mutableListOf<String>()
+        controller.onError = { errors += it }
+        controller.shortSpeechTimeoutMs = 150L
+        coEvery { ttsEngine.speakResult(any(), any(), any(), any(), any(), any(), any()) } returns TtsResult.Success()
+        assertTrue(controller.startCall())
+        assertTrue(await { controller.state.value == CallState.READY || controller.state.value == CallState.LISTENING })
+
+        // Switch to blank voice so narration suspends in model discovery before claiming ttsEngine.
+        settingsRepo.save(validApiSettings(ttsUrl = mock.url("/v1").toString()).copy(ttsVoice = ""))
+        // Restore real speakResult for panel speech while stalling model discovery for narration.
+        io.mockk.clearMocks(ttsEngine, answers = true)
+        val discoveryStarted = CompletableDeferred<Unit>()
+        val releaseDiscovery = CompletableDeferred<Unit>()
+        coEvery { ttsEngine.refreshApiModelsResult() } coAnswers {
+            discoveryStarted.complete(Unit)
+            releaseDiscovery.await()
+            Result.success(emptyList())
+        }
+
+        val stateField = CallSessionController::class.java.getDeclaredField("_state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (stateField.get(controller) as kotlinx.coroutines.flow.MutableStateFlow<CallState>).value = CallState.THINKING
+
+        val narrate = CallSessionController::class.java.getDeclaredMethod(
+            "narrate",
+            String::class.java,
+            com.gotcha.i18n.Language::class.java
+        ).apply { isAccessible = true }
+        narrate.invoke(controller, "Checking screen", com.gotcha.i18n.Language.ENGLISH)
+        assertTrue(await { discoveryStarted.isCompleted })
+
+        val wav = TtsFailureTest.buildWav(ByteArray(4800))
+        mock.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(wav)))
+        val panelStarted = CompletableDeferred<Unit>()
+        val releasePanel = CompletableDeferred<Unit>()
+        ttsEngine.trackPlayer = object : TtsAudioPlayer {
+            override suspend fun play(
+                audio: ParsedPcmAudio,
+                request: ActiveTtsRequest,
+                strings: com.gotcha.i18n.StringLookup,
+                timeoutSlackMs: Long
+            ): TtsResult {
+                panelStarted.complete(Unit)
+                releasePanel.await()
+                return if (request.cancelled) TtsResult.Cancelled else TtsResult.Success()
+            }
+
+            override fun stopCurrent() {}
+        }
+        val panelJob = scope.async {
+            ttsEngine.speakResult("Panel read aloud", AudioProvider.API, apiModel = "kokoro", voice = "af_heart")
+        }
+        assertTrue(await { panelStarted.isCompleted })
+
+        // Let narration time out while panel is speaking.
+        val timeoutMsg = app.getString(com.gotcha.R.string.tts_error_callback_timeout)
+        assertTrue(await { errors.any { it.contains(timeoutMsg) } })
+        assertFalse("narration timeout must not cancel active panel speech", panelJob.isCompleted)
+        releasePanel.complete(Unit)
+        releaseDiscovery.complete(Unit)
+        assertTrue(await { panelJob.isCompleted })
+        assertEquals(TtsResult.Success(), panelJob.getCompleted())
     }
 }

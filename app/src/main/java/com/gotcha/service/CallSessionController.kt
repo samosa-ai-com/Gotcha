@@ -1559,7 +1559,9 @@ class CallSessionController(
                 speakTextResult(text, language, token, speechGen)
             }
             bounded ?: run {
-                if (isSpeechOwned(token, speechGen)) ttsEngine.stop()
+                // Coroutine cancellation from withTimeoutOrNull already cleans up
+                // this call's own TtsEngine request (if it ever claimed one); never
+                // call global stop() here or a timeout during discovery kills panel speech.
                 TtsResult.Failure(
                     TtsFailures.of(
                         TtsFailureType.TIMEOUT,
@@ -1690,7 +1692,8 @@ class CallSessionController(
             val result = withTimeoutOrNull(shortSpeechTimeoutMs) {
                 speakTextResult(text, language, token, speechGen)
             } ?: run {
-                if (isSpeechOwned(token, speechGen)) ttsEngine.stop()
+                // Coroutine cancellation unwinds only this call request; do not
+                // issue a global ttsEngine.stop() that could preempt panel speech.
                 TtsResult.Failure(
                     TtsFailures.of(
                         TtsFailureType.TIMEOUT,

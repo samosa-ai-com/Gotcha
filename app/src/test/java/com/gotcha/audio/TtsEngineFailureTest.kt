@@ -236,12 +236,12 @@ class TtsEngineFailureTest {
                 request: ActiveTtsRequest,
                 strings: StringLookup,
                 timeoutSlackMs: Long
-            ): TtsResult = TtsResult.Success
+            ): TtsResult = TtsResult.Success()
 
             override fun stopCurrent() {}
         }
         mock.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(wav)))
-        assertEquals(TtsResult.Success, ttsEngine.speakResult("Hi", AudioProvider.API, apiModel = "kokoro"))
+        assertEquals(TtsResult.Success(), ttsEngine.speakResult("Hi", AudioProvider.API, apiModel = "kokoro"))
         assertFalse(ttsEngine.isSpeaking.value)
     }
 
@@ -278,11 +278,11 @@ class TtsEngineFailureTest {
                 return if (calls.incrementAndGet() == 1) {
                     firstEntered.complete(Unit)
                     releaseFirst.await()
-                    TtsResult.Success
+                    TtsResult.Success()
                 } else {
                     secondEntered.complete(Unit)
                     releaseSecond.await()
-                    TtsResult.Success
+                    TtsResult.Success()
                 }
             }
 
@@ -302,7 +302,7 @@ class TtsEngineFailureTest {
         secondEntered.await()
         assertTrue("newer request must keep isSpeaking true after stale completion", ttsEngine.isSpeaking.value)
         releaseSecond.complete(Unit)
-        assertEquals(TtsResult.Success, second.await())
+        assertEquals(TtsResult.Success(), second.await())
         assertFalse(ttsEngine.isSpeaking.value)
 
         // Stop during HTTP synthesis cancels cleanly without starting playback.
@@ -405,7 +405,7 @@ class TtsEngineFailureTest {
         assertEquals(audio.frameCount, track.markerFrames)
 
         track.listener!!.onMarkerReached(null)
-        assertEquals(TtsResult.Success, playback.await())
+        assertEquals(TtsResult.Success(), playback.await())
         assertEquals(1, track.releaseCalls)
     }
 
@@ -520,7 +520,7 @@ class TtsEngineFailureTest {
         assertEquals(0, track2.flushCalls)
 
         track2.listener!!.onMarkerReached(null)
-        assertEquals(TtsResult.Success, play2.await())
+        assertEquals(TtsResult.Success(), play2.await())
     }
 
     // ---- MAJOR 1: Overall OkHttp callTimeout maps to TIMEOUT, not Cancelled ----
@@ -592,7 +592,96 @@ class TtsEngineFailureTest {
 
         listener.onStart(secondId)
         listener.onDone(secondId)
-        assertEquals(TtsResult.Success, second.await())
+        assertEquals(TtsResult.Success(), second.await())
         assertFalse(ttsEngine.isSpeaking.value)
     }
+
+    // ---- Re-review MAJOR 1: Initial API client callTimeout initialized before construction ----
+
+    @Test
+    fun `constructor-built API client initializes overall callTimeout without requiring configureApi`() {
+        val mock = MockWebServer().apply { start() }
+        server = mock
+        val constructed = TtsEngine(app, apiBaseUrl = mock.url("/v1").toString(), apiKey = "key")
+        try {
+            val expectedMs = (AudioApi.DEFAULT_SPEECH_CALL_TIMEOUT_SECONDS * 1000L).toInt()
+            assertTrue("expected positive callTimeoutMillis", expectedMs > 0)
+            assertEquals(expectedMs, constructed.audioApi?.callTimeoutMillis)
+        } finally {
+            constructed.shutdown()
+        }
+    }
+
+    // ---- Re-review MAJOR 2: stop() between ownership check and _isSpeaking=true ----
+
+    @Test
+    fun `stop winning right before publishing isSpeaking never leaves isSpeaking stuck true`() = runBlocking {
+        initAndroid()
+        var fired = false
+        ttsEngine.beforeMarkSpeakingHook = {
+            if (!fired) {
+                fired = true
+                ttsEngine.stop()
+            }
+        }
+        try {
+            val result = ttsEngine.speakResult("Should be cancelled", AudioProvider.ANDROID)
+            assertTrue("expected hook to fire", fired)
+            assertEquals(TtsResult.Cancelled, result)
+            assertFalse("isSpeaking must not be stuck true", ttsEngine.isSpeaking.value)
+            assertNull("cancelled request must not queue tts.speak", shadowTts.lastSpokenText)
+        } finally {
+            ttsEngine.beforeMarkSpeakingHook = null
+        }
+
+        // Stress concurrent speakResult/stop interleavings: final state must never stay stuck speaking.
+        repeat(20) { idx ->
+            val job = async { ttsEngine.speakResult("Burst $idx", AudioProvider.ANDROID) }
+            ttsEngine.stop()
+            val res = job.await()
+            assertTrue(
+                res is TtsResult.Cancelled || res is TtsResult.Success || res is TtsResult.Failure
+            )
+            assertFalse("isSpeaking stuck true after iteration $idx", ttsEngine.isSpeaking.value)
+        }
+    }
+
+    // ---- Re-review MINOR 5: Per-request fallbackNotice survives later request clearing shared field ----
+
+    @Test
+    fun `TtsResult Success retains voice fallbackNotice even after a later request clears lastVoiceFallbackNotice`() =
+        runBlocking {
+            val frenchVoice = android.speech.tts.Voice(
+                "fr-fr-x-other",
+                Language.FRENCH.locale,
+                android.speech.tts.Voice.QUALITY_HIGH,
+                android.speech.tts.Voice.LATENCY_NORMAL,
+                false,
+                emptySet()
+            )
+            ShadowTextToSpeech.addVoice(frenchVoice)
+            initAndroid()
+
+            val first = async {
+                ttsEngine.speakResult(
+                    "Hello",
+                    provider = AudioProvider.ANDROID,
+                    language = Language.ENGLISH,
+                    androidVoice = "fr-fr-x-other"
+                )
+            }
+            assertTrue(awaitCondition { shadowTts.lastSpokenText == "Hello" && ttsEngine.lastUtteranceId != null })
+            val id = captureLastUtteranceId()
+            val listener = captureListener()
+            listener.onStart(id)
+            listener.onDone(id)
+            // Wait until speakAndroidLocked finishes via a new claimRequest() that clears the shared field.
+            delay(20)
+            ttsEngine.speakResult("Clear", AudioProvider.NONE)
+            assertNull(ttsEngine.lastVoiceFallbackNotice)
+
+            val res = first.await() as TtsResult.Success
+            assertTrue("expected fallback notice on per-request result", !res.fallbackNotice.isNullOrBlank())
+            assertTrue(res.fallbackNotice!!.contains("fr-fr-x-other"))
+        }
 }

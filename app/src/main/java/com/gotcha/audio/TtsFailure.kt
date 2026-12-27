@@ -93,7 +93,7 @@ data class TtsFailure(
 
 /** Outcome of a single TTS request. User/stop/preemption produces [Cancelled], never an error. */
 sealed class TtsResult {
-    data object Success : TtsResult()
+    data class Success(val fallbackNotice: String? = null) : TtsResult()
     data object Cancelled : TtsResult()
     data class Failure(val failure: TtsFailure) : TtsResult()
 

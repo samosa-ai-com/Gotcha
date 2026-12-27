@@ -910,6 +910,7 @@ class ChatRunner(private val app: Application) : AgentEvents {
     private var lastTtsConfigSignature: String? = null
 
     private data class TtsAutoFailureKey(
+        val sessionId: String?,
         val type: TtsFailureType,
         val provider: AudioProvider,
         val httpCode: Int?,
@@ -1016,6 +1017,7 @@ class ChatRunner(private val app: Application) : AgentEvents {
         sessionId: String?
     ) {
         val key = TtsAutoFailureKey(
+            sessionId = sessionId,
             type = failure.type,
             provider = currentSettings.ttsProvider,
             httpCode = failure.httpCode,

@@ -153,7 +153,7 @@ class ChatViewModelTtsFailureTest {
                 timeoutSlackMs: Long
             ): com.gotcha.audio.TtsResult {
                 played = true
-                return com.gotcha.audio.TtsResult.Success
+                return com.gotcha.audio.TtsResult.Success()
             }
             override fun stopCurrent() {}
         }
@@ -181,7 +181,7 @@ class ChatViewModelTtsFailureTest {
                 timeoutSlackMs: Long
             ): com.gotcha.audio.TtsResult {
                 played = true
-                return com.gotcha.audio.TtsResult.Success
+                return com.gotcha.audio.TtsResult.Success()
             }
             override fun stopCurrent() {}
         }
@@ -247,7 +247,7 @@ class ChatViewModelTtsFailureTest {
                 request: com.gotcha.audio.ActiveTtsRequest,
                 strings: com.gotcha.i18n.StringLookup,
                 timeoutSlackMs: Long
-            ): com.gotcha.audio.TtsResult = com.gotcha.audio.TtsResult.Success
+            ): com.gotcha.audio.TtsResult = com.gotcha.audio.TtsResult.Success()
             override fun stopCurrent() {}
         }
         val ok = viewModel.testVoice(
@@ -417,5 +417,86 @@ class ChatViewModelTtsFailureTest {
                 val res = job.await() as VoiceTestResult.Success
                 assertNull(res.fallbackNotice)
             }
+        }
+
+    @Test
+    fun `auto-read dedupe is scoped per session so a second chat still shows its own failure card`() = runBlocking {
+        val sessionA = ChatSession(id = "session-a", title = "Chat A", lastModified = 10L, messages = emptyList())
+        val sessionB = ChatSession(id = "session-b", title = "Chat B", lastModified = 20L, messages = emptyList())
+        viewModel.runner.historyRepository.saveSession(sessionA)
+        viewModel.runner.historyRepository.saveSession(sessionB)
+        saveAndRefresh { it.copy(ttsProvider = AudioProvider.NONE, autoReadReplies = true) }
+
+        // First auto-read failure in session A publishes session A's card.
+        viewModel.openSession("session-a")
+        assertTrue(await { viewModel.uiState.value.activeSessionId == "session-a" })
+        viewModel.runner.speak("Reply A1", isAutoRead = true, sessionId = "session-a")
+        assertEquals("session-a", viewModel.uiState.value.ttsFailure?.sessionId)
+        assertEquals("Reply A1", viewModel.uiState.value.ttsFailure?.text)
+
+        // Repeated auto-read failure in session A with identical config is still deduped.
+        viewModel.dismissTtsFailure()
+        viewModel.runner.speak("Reply A2", isAutoRead = true, sessionId = "session-a")
+        assertNull("duplicate auto-read failure in same session must dedupe", viewModel.uiState.value.ttsFailure)
+
+        // Same config/error in session B must NOT be hidden by session A's dedupe key.
+        viewModel.openSession("session-b")
+        assertTrue(await { viewModel.uiState.value.activeSessionId == "session-b" })
+        viewModel.runner.speak("Reply B1", isAutoRead = true, sessionId = "session-b")
+        val failureB = viewModel.uiState.value.ttsFailure
+        assertNotNull("session B must receive its own auto-read failure card", failureB)
+        assertEquals("session-b", failureB!!.sessionId)
+        assertEquals("Reply B1", failureB.text)
+
+        // Repeat in session B still dedupes.
+        viewModel.dismissTtsFailure()
+        viewModel.runner.speak("Reply B2", isAutoRead = true, sessionId = "session-b")
+        assertNull("duplicate auto-read failure in session B must dedupe", viewModel.uiState.value.ttsFailure)
+    }
+
+    @Test
+    fun `testVoice preserves fallbackNotice even when an overlapping request clears shared lastVoiceFallbackNotice`() =
+        runBlocking {
+            val frenchVoice = Voice(
+                "fr-fr-x-other",
+                Language.FRENCH.locale,
+                Voice.QUALITY_HIGH,
+                Voice.LATENCY_NORMAL,
+                false,
+                emptySet()
+            )
+            ShadowTextToSpeech.addVoice(frenchVoice)
+            val tts = ShadowTextToSpeech.getLastTextToSpeechInstance()
+            val shadowTts = shadowOf(tts)
+            shadowTts.onInitListener.onInit(TextToSpeech.SUCCESS)
+
+            val prevId = viewModel.runner.ttsEngine.lastUtteranceId
+            val testJob = async {
+                viewModel.testVoice(
+                    Language.ENGLISH,
+                    settingsRepo.load().copy(
+                        ttsProvider = AudioProvider.ANDROID,
+                        androidTtsVoice = "missing-voice-xyz"
+                    )
+                )
+            }
+            val deadline = System.currentTimeMillis() + 2_000
+            while (System.currentTimeMillis() < deadline && viewModel.runner.ttsEngine.lastUtteranceId == prevId) {
+                delay(10)
+            }
+            val id = viewModel.runner.ttsEngine.lastUtteranceId!!
+            shadowTts.utteranceProgressListener.onStart(id)
+            shadowTts.utteranceProgressListener.onDone(id)
+
+            // Wait briefly for the IO coroutine to write lastVoiceFallbackNotice, then
+            // let a newer request clear the shared field before testJob resumes on Main.
+            delay(20)
+            viewModel.runner.ttsEngine.speakResult("Overlap", AudioProvider.NONE)
+            assertNull(viewModel.runner.ttsEngine.lastVoiceFallbackNotice)
+
+            val res = testJob.await() as VoiceTestResult.Success
+            assertNotNull("fallback notice must come from per-request TtsResult.Success", res.fallbackNotice)
+            assertTrue(res.fallbackNotice!!.contains("missing-voice-xyz"))
+            assertTrue(res.fallbackNotice!!.contains("not found", ignoreCase = true))
         }
 }

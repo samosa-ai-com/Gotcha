@@ -931,7 +931,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
             apiOverride = apiOverride
         )
         return when (result) {
-            is TtsResult.Success -> VoiceTestResult.Success(fallbackNotice = ttsEngine.lastVoiceFallbackNotice)
+            is TtsResult.Success -> VoiceTestResult.Success(fallbackNotice = result.fallbackNotice)
             is TtsResult.Cancelled -> VoiceTestResult.Cancelled
             is TtsResult.Failure -> VoiceTestResult.Failure(result.failure)
         }

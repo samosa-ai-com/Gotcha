@@ -75,6 +75,7 @@ class AudioApi(
     private val onUnauthorized: (() -> Unit)? = null
 ) {
     private val client: OkHttpClient
+    internal val callTimeoutMillis: Int get() = client.callTimeoutMillis
     private val jsonParser = Json {
         ignoreUnknownKeys = true
         isLenient = true
