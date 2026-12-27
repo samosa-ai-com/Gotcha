@@ -8,6 +8,10 @@ All notable changes to Gotcha are documented here.
   who gets it (To, Cc and Bcc), then the subject and the full message, which
   scrolls. It now also appears in chats that skip protections. Other long
   questions scroll too, in the chat and during voice calls.
+- **Gotcha asks before every call and text.** The question shows the number,
+  with the name if it is in your contacts, and for a text the whole message and
+  when it goes out. It also appears in chats that skip protections. Tasks Gotcha
+  hands to a sub-agent can no longer call or text.
 - **The F-Droid build registers the install only after you accept the terms.**
   Until then it sends no usage data and no registration, and its first screen
   always offers the usage-data choice.

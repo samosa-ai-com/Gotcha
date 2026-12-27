@@ -432,8 +432,9 @@ object ToolDefinitions {
 
     val callNumber = tool(
         "call_number",
-        "Dial a number immediately. The default tool for any 'call X' request — resolve names " +
-            "with find_contact first. Use dial_number only if the user wants to press call.",
+        "Call a number. The default tool for any 'call X' request — resolve names with " +
+            "find_contact first. The user always sees a confirmation dialog before the call, so " +
+            "don't ask separately. Use dial_number only if the user wants to press call.",
         schema {
             putJsonObject("properties") {
                 putJsonObject("number") {
@@ -544,8 +545,9 @@ object ToolDefinitions {
 
     val sendSms = tool(
         "send_sms",
-        "Send an SMS, immediately or scheduled. Reports whether it was sent, the segment count " +
-            "and recent conversation context.",
+        "Send an SMS, immediately or scheduled. The user always sees a confirmation dialog " +
+            "before anything is sent, so don't ask separately. Reports whether it was sent, the " +
+            "segment count and recent conversation context.",
         schema {
             putJsonObject("properties") {
                 putJsonObject("number") {

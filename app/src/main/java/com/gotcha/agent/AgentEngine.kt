@@ -22,6 +22,7 @@ import com.gotcha.llm.withValidToolCallArguments
 import com.gotcha.tools.AccessibilityState
 import com.gotcha.tools.AgentMode
 import com.gotcha.tools.AppNavigatorSession
+import com.gotcha.tools.CallOrTextTool
 import com.gotcha.tools.DeviceCapabilities
 import com.gotcha.tools.FileResolver
 import com.gotcha.tools.GotchaSettingsUpdate
@@ -901,6 +902,11 @@ class AgentEngine(
                     } else if (result.success && result.message.startsWith("CONFIRM_SEND_EMAIL:")) {
                         handleSendEmailConfirm(call, result)
                     } else if (result.success &&
+                        call.function.name in setOf(CallOrTextTool.CALL, CallOrTextTool.TEXT) &&
+                        result.message.startsWith(CallOrTextTool.CONFIRM_PREFIX)
+                    ) {
+                        handleCallOrTextConfirm(call, result)
+                    } else if (result.success &&
                         result.message.startsWith(GotchaSettingsUpdate.CONFIRM_PREFIX)
                     ) {
                         handleSettingsUpdateConfirm(call, result)
@@ -1106,8 +1112,9 @@ class AgentEngine(
 
     /**
      * Sensitive-action confirmation is disabled. Permissions are pre-configured
-     * in Settings → Permissions. Only destructive tools (e.g. uninstall_app)
-     * have their own dedicated confirmation flow via [executeCall].
+     * in Settings → Permissions. Destructive tools (e.g. uninstall_app) and those
+     * that reach other people (send_email, send_sms, call_number) have their own
+     * dedicated confirmation flow via [executeCall].
      */
     private fun requestConfirmation(@Suppress("UNUSED_PARAMETER") toolCalls: List<ToolCall>): ConfirmDecision {
         return ConfirmDecision.APPROVED
@@ -1371,6 +1378,36 @@ class AgentEngine(
             history += ChatMessage(role = "tool", content = JsonPrimitive(msg), toolCallId = call.id)
             events.onUi(MessageKind.TOOL, "${call.function.name}: $msg")
         }
+    }
+
+    /**
+     * Handles a `call_number` or `send_sms` marker: shows who would be called, or who gets which
+     * text and when, and goes ahead only if the user allows it.
+     *
+     * Asks even in a chat that skips its approvals, for the reasons in [handleSendEmailConfirm].
+     */
+    private suspend fun handleCallOrTextConfirm(call: ToolCall, result: ToolResult) {
+        val name = call.function.name
+        val what = if (name == CallOrTextTool.CALL) "make the call" else "send the text"
+        val payload = result.message.removePrefix(CallOrTextTool.CONFIRM_PREFIX)
+        val description = toolExecutor.callOrText.describe(name, payload)
+        var declined = false
+        val outcome = when {
+            description == null ->
+                ToolResult.error("The request could not be shown to the user for approval, so nothing was done.")
+            events.awaitConfirmation(listOf(name), description) ->
+                toolExecutor.callOrText.executeConfirmed(name, payload)
+                    .also { toolExecutor.actionLog.record(name, "(confirmed)", it) }
+            else -> {
+                declined = true
+                ToolResult.error("User declined to $what. Do not retry unless the user asks again.")
+            }
+        }
+        history += ChatMessage(role = "tool", content = JsonPrimitive(outcome.message), toolCallId = call.id)
+        events.onUi(
+            if (outcome.success || declined) MessageKind.TOOL else MessageKind.ERROR,
+            "$name: ${outcome.message}"
+        )
     }
 
     /**
@@ -1888,8 +1925,8 @@ class AgentEngine(
                 "Protections are OFF for this chat: the user has pre-approved every app " +
                 "control and every confirmation for this conversation, including settings " +
                 "screens (open_setting with confirmed=true). Proceed with the task without " +
-                "asking for such approvals. Only send_email still shows the user its own " +
-                "dialog; call it as usual. The question tool remains for genuine questions " +
+                "asking for such approvals. Only send_email, send_sms and call_number still " +
+                "show the user their own dialog; call them as usual. The question tool remains for genuine questions " +
                 "you need the user to answer — keep using it for those.\n" +
                 "</system-reminder>"
         }

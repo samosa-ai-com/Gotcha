@@ -757,6 +757,11 @@
     <string name="email_confirm_cc">Cc: %1$s</string>
     <string name="email_confirm_bcc">Bcc (दूसरों को नहीं दिखता): %1$s</string>
     <string name="email_confirm_subject">विषय: %1$s</string>
+    <string name="call_confirm_heading">फ़ोन कॉल करना</string>
+    <string name="call_confirm_number">नंबर: %1$s</string>
+    <string name="sms_confirm_heading">SMS भेजना</string>
+    <string name="sms_confirm_to">प्रति: %1$s</string>
+    <string name="sms_confirm_time">भेजने का समय: %1$s</string>
     <string name="question_dialog_title">Gotcha का एक सवाल है</string>
     <string name="call_status_connecting">✨ कनेक्ट हो रहा है…</string>
     <string name="call_status_listening">🎙️ सुन रहा है…</string>

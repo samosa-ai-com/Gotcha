@@ -1072,6 +1072,11 @@
     <string name="email_confirm_cc">Cc: %1$s</string>
     <string name="email_confirm_bcc">Bcc (hidden from the others): %1$s</string>
     <string name="email_confirm_subject">Subject: %1$s</string>
+    <string name="call_confirm_heading">Make a phone call</string>
+    <string name="call_confirm_number">Number: %1$s</string>
+    <string name="sms_confirm_heading">Send a text message</string>
+    <string name="sms_confirm_to">To: %1$s</string>
+    <string name="sms_confirm_time">Send at: %1$s</string>
     <string name="question_dialog_title">Gotcha has a question</string>
 
     <!-- Call window, attachments, tour -->
@@ -1230,7 +1235,7 @@
     <string name="chat_keep_out_of_notifications">Keep out of notifications</string>
     <string name="chat_skip_protections">Skip protections</string>
     <string name="chat_skip_protections_danger_title">Skip all protections for this chat?</string>
-    <string name="chat_skip_protections_danger_text">Gotcha will run without asking: controlling any app, sending messages, uninstalling, deleting and changing settings. It still asks before it sends an email, and Android\u2019s own dialogs (like the uninstall OK) still appear. Only turn this on for a task you trust, and turn it off right after.</string>
+    <string name="chat_skip_protections_danger_text">Gotcha will run without asking: controlling any app, sending messages, uninstalling, deleting and changing settings. It still asks before it calls someone or sends a text or an email, and Android\u2019s own dialogs (like the uninstall OK) still appear. Only turn this on for a task you trust, and turn it off right after.</string>
     <string name="chat_skip_protections_turn_on">Skip protections</string>
     <string name="chat_skip_protections_banner">Protections off for this chat. Gotcha runs without asking.</string>
     <string name="chat_skip_protections_turn_off">Turn back on</string>

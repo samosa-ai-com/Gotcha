@@ -50,7 +50,8 @@ class PhoneTool(private val context: Context) {
         }
     }
 
-    fun callNumber(number: String, speakerphone: Boolean? = null, simSlot: String? = null): ToolResult {
+    /** Why [number] can't be called, or null when it can: asked before the user is, and again on the call. */
+    fun callProblem(number: String): ToolResult? {
         val trimmed = number.trim()
         if (trimmed.isEmpty() || !trimmed.matches(numberPattern)) {
             return ToolResult.error(
@@ -66,6 +67,12 @@ class PhoneTool(private val context: Context) {
                 "The Phone permission is not granted. Go to Settings → Permissions → Phone and enable it, then ask again."
             )
         }
+        return null
+    }
+
+    fun callNumber(number: String, speakerphone: Boolean? = null, simSlot: String? = null): ToolResult {
+        callProblem(number)?.let { return it }
+        val trimmed = number.trim()
         return try {
             val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$trimmed")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -244,7 +251,8 @@ class PhoneTool(private val context: Context) {
         }
     }
 
-    private fun resolveContactName(number: String): String? {
+    /** The name saved for [number], or null without one or without the Contacts permission. */
+    fun resolveContactName(number: String): String? {
         return try {
             val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
             context.contentResolver.query(

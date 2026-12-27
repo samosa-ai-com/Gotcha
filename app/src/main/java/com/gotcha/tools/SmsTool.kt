@@ -26,11 +26,8 @@ class SmsTool(private val context: Context) {
 
     private val numberPattern = Regex("^[+]?[0-9()\\-\\s#*]{2,20}$")
 
-    fun sendSms(
-        number: String,
-        message: String,
-        sendAt: String? = null
-    ): ToolResult {
+    /** Why this text can't be sent, or null when it can: asked before the user is, and again on the send. */
+    fun sendProblem(number: String, message: String, sendAt: String? = null): ToolResult? {
         val trimmed = number.trim()
         if (!trimmed.matches(numberPattern)) {
             return ToolResult.error(
@@ -51,18 +48,27 @@ class SmsTool(private val context: Context) {
                 "The SMS permission is not granted. Go to Settings → Permissions → SMS and enable it, then ask again."
             )
         }
-
-        // Scheduled send
         if (sendAt != null) {
-            val delayMs = parseSendAt(sendAt)
-            if (delayMs == null) {
-                return ToolResult.error(
-                    "Could not parse send_at. Use an ISO-8601 timestamp like '2026-01-15T14:30:00' or epoch millis."
-                )
-            }
+            val delayMs = parseSendAt(sendAt) ?: return ToolResult.error(
+                "Could not parse send_at. Use an ISO-8601 timestamp like '2026-01-15T14:30:00' or epoch millis."
+            )
             if (delayMs <= 0) {
                 return ToolResult.error("send_at must be in the future.")
             }
+        }
+        return null
+    }
+
+    /** When a text with this `send_at` goes out, or null when it can't be read. */
+    fun sendTime(sendAt: String): Date? = parseSendAt(sendAt)?.let { Date(System.currentTimeMillis() + it) }
+
+    fun sendSms(number: String, message: String, sendAt: String? = null): ToolResult {
+        sendProblem(number, message, sendAt)?.let { return it }
+        val trimmed = number.trim()
+
+        // Scheduled send
+        val delayMs = sendAt?.let { parseSendAt(it) }
+        if (delayMs != null) {
             scheduleSms(trimmed, message, delayMs)
             val eta = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
                 .format(Date(System.currentTimeMillis() + delayMs))

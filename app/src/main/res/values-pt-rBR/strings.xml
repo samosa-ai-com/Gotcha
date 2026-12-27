@@ -757,6 +757,11 @@
     <string name="email_confirm_cc">Cc: %1$s</string>
     <string name="email_confirm_bcc">Cco (oculto para os outros): %1$s</string>
     <string name="email_confirm_subject">Assunto: %1$s</string>
+    <string name="call_confirm_heading">Fazer uma ligação</string>
+    <string name="call_confirm_number">Número: %1$s</string>
+    <string name="sms_confirm_heading">Enviar um SMS</string>
+    <string name="sms_confirm_to">Para: %1$s</string>
+    <string name="sms_confirm_time">Enviar em: %1$s</string>
     <string name="question_dialog_title">O Gotcha tem uma pergunta</string>
     <string name="call_status_connecting">✨ Conectando…</string>
     <string name="call_status_listening">🎙️ Ouvindo…</string>

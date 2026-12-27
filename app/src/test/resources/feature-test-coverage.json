@@ -156,9 +156,12 @@
     },
     {
       "tool": "call_number",
-      "tier": "MANUAL_ONLY",
-      "reason": "Needs real device hardware; the emulator has no faithful stand-in for this sensor/radio.",
-      "manualSteps": "Ask the agent to call a number you control; confirm the call is actually placed (and hang up)."
+      "tier": "UNIT",
+      "tests": [
+        "com.gotcha.tools.CallOrTextToolTest",
+        "com.gotcha.agent.SkipProtectionsTest"
+      ],
+      "notes": "always asks first, showing the number and saved name, also when a chat skips protections; the call itself needs a real phone"
     },
     {
       "tool": "read_call_log",
@@ -180,9 +183,13 @@
     },
     {
       "tool": "send_sms",
-      "tier": "MANUAL_ONLY",
-      "reason": "Needs real device hardware; the emulator has no faithful stand-in for this sensor/radio.",
-      "manualSteps": "Ask the agent to text a number you control; confirm the message arrives and appears in the SMS app's sent list."
+      "tier": "UNIT",
+      "tests": [
+        "com.gotcha.tools.CallOrTextToolTest",
+        "com.gotcha.tools.SmsToolTest",
+        "com.gotcha.agent.SkipProtectionsTest"
+      ],
+      "notes": "always asks first, showing the recipient, time and whole text, also when a chat skips protections; reports a refused text as not sent"
     },
     {
       "tool": "read_recent_sms",

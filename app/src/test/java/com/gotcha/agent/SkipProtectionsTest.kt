@@ -1,6 +1,10 @@
 package com.gotcha.agent
 
+import android.Manifest
+import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.telephony.SmsManager
 import androidx.test.core.app.ApplicationProvider
 import com.gotcha.connectors.ConnectorRegistry
 import com.gotcha.connectors.imap.ImapConnector
@@ -19,11 +23,13 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 
@@ -121,7 +127,7 @@ class SkipProtectionsTest {
             this.name = label
             nonLocalizedLabel = label
         }
-        org.robolectric.Shadows.shadowOf(context.packageManager).installPackage(
+        shadowOf(context.packageManager).installPackage(
             android.content.pm.PackageInfo().apply {
                 this.packageName = packageName
                 this.applicationInfo = applicationInfo
@@ -178,6 +184,54 @@ class SkipProtectionsTest {
         } finally {
             imap.disconnect()
         }
+    }
+
+    /** Runs one tool call with protections skipped and the user saying no. */
+    private suspend fun runDeclined(tool: String, args: String, permission: String) {
+        shadowOf(context as Application).grantPermissions(permission)
+        engine.skipProtections = true
+        events.confirmationAnswer = false
+        enqueueToolCall(tool, args)
+        enqueueTextReply("Left it.")
+        engine.run(AgentMode.OPERATOR)
+    }
+
+    @Test
+    fun `skip on still asks before a call, and a no stops it`() = runTest {
+        runDeclined("call_number", """{"number":"+493023125017"}""", Manifest.permission.CALL_PHONE)
+
+        assertTrue(events.confirmationRequests.single().contains("+493023125017"))
+        assertNull("no call may start", shadowOf(context as Application).nextStartedActivity)
+        assertTrue("${events.uiMessages}", events.uiMessages.any { it.contains("User declined to make the call") })
+    }
+
+    @Test
+    fun `a call goes out once the user allows it`() = runTest {
+        shadowOf(context as Application).grantPermissions(Manifest.permission.CALL_PHONE)
+        enqueueToolCall("call_number", """{"number":"+493023125017"}""")
+        enqueueTextReply("Calling.")
+
+        engine.run(AgentMode.OPERATOR)
+
+        assertEquals(1, events.confirmationRequests.size)
+        val started = shadowOf(context as Application).nextStartedActivity
+        assertEquals(Intent.ACTION_CALL, started.action)
+        assertEquals("tel:+493023125017", started.data.toString())
+    }
+
+    @Test
+    fun `skip on still asks before a text, and a no stops it`() = runTest {
+        runDeclined(
+            "send_sms",
+            """{"number":"+4917604069017","message":"running late"}""",
+            Manifest.permission.SEND_SMS
+        )
+
+        val asked = events.confirmationRequests.single()
+        assertTrue(asked, asked.contains("+4917604069017") && asked.contains("running late"))
+        val sms = shadowOf(context.getSystemService(SmsManager::class.java))
+        assertNull("no text may go out", sms.lastSentTextMessageParams)
+        assertTrue("${events.uiMessages}", events.uiMessages.any { it.contains("User declined to send the text") })
     }
 
     @Test
