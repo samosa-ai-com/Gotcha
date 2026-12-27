@@ -93,12 +93,16 @@ class VoiceInputController(
      * never-ending `viewModelScope` child would keep a ViewModel's job tree
      * alive and break hosts that wait for their children to finish.
      */
+    private val stateDispatchLock = Any()
+
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<(Map<VoiceOrigin, VoiceInputUiState>) -> Unit>()
 
     /** Registers [listener], called with the current state at once and on every change. */
     fun addListener(listener: (Map<VoiceOrigin, VoiceInputUiState>) -> Unit): AutoCloseable {
-        listeners.add(listener)
-        listener(_states.value)
+        synchronized(stateDispatchLock) {
+            listeners.add(listener)
+            listener(_states.value)
+        }
         return AutoCloseable { listeners.remove(listener) }
     }
 
@@ -518,41 +522,36 @@ class VoiceInputController(
         )
     }
 
-    private fun setState(origin: VoiceOrigin, state: VoiceInputUiState) {
-        _states.update { it + (origin to state) }
-        val updated = _states.value
+    private fun notifyListeners() {
         listeners.forEach { listener ->
-            runCatching { listener(updated) }
+            runCatching { listener(_states.value) }
                 .onFailure { Log.w(TAG, "Voice state listener failed", it) }
+        }
+    }
+
+    private fun setState(origin: VoiceOrigin, state: VoiceInputUiState) {
+        synchronized(stateDispatchLock) {
+            _states.update { it + (origin to state) }
+            notifyListeners()
         }
     }
 
     /**
      * Atomically installs [state] for [origin] only while [origin] is neither
-     * `RECORDING` nor `TRANSCRIBING`, resetting per-attempt flags on CAS retry.
+     * `RECORDING` nor `TRANSCRIBING`, and delivers listener notifications under
+     * [stateDispatchLock] so a delayed failure update can never overwrite a
+     * newer active state in a listener.
      */
     private fun setStateIfInactive(origin: VoiceOrigin, state: VoiceInputUiState): Boolean {
-        var applied = false
-        var snapshot: Map<VoiceOrigin, VoiceInputUiState>? = null
-        _states.update { current ->
-            val phase = current[origin]?.phase
+        synchronized(stateDispatchLock) {
+            val phase = _states.value[origin]?.phase
             if (phase == VoiceInputPhase.RECORDING || phase == VoiceInputPhase.TRANSCRIBING) {
-                applied = false
-                snapshot = null
-                current
-            } else {
-                applied = true
-                (current + (origin to state)).also { snapshot = it }
+                return false
             }
+            _states.update { it + (origin to state) }
+            notifyListeners()
+            return true
         }
-        val updated = snapshot
-        if (applied && updated != null) {
-            listeners.forEach { listener ->
-                runCatching { listener(updated) }
-                    .onFailure { Log.w(TAG, "Voice state listener failed", it) }
-            }
-        }
-        return applied
     }
 
     private fun clear(origin: VoiceOrigin) {

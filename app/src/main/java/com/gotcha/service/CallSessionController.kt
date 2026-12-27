@@ -371,6 +371,7 @@ class CallSessionController(
     private fun startHandsFreeAutoListen() {
         handsFreeAutoListen?.cancel()
         handsFreeAutoListen = scope.launch {
+            val listenJob = currentCoroutineContext()[Job]
             try {
                 var silentStrikes = 0
                 while (isActive && handsFree && this@CallSessionController.isActive() && awaitHandsFreeInput()) {
@@ -397,7 +398,6 @@ class CallSessionController(
                         _state.value = CallState.READY
                         return@launch
                     }
-                    val listenJob = currentCoroutineContext()[Job]
                     val outcome = sttEngine.listenForUtterance(
                         provider = provider,
                         model = s.sttApiModel,
@@ -412,11 +412,26 @@ class CallSessionController(
                             markHandsFreeUploadStarted(listenJob, capture)
                         }
                     )
-                    synchronized(captureTransitionLock) {
-                        if (callCapture?.recording?.id == capture?.recording?.id) {
-                            callCapture = null
+                    val stillOwned = synchronized(captureTransitionLock) {
+                        val owned = listenJob?.isActive == true &&
+                            handsFree &&
+                            this@CallSessionController.isActive() &&
+                            if (capture != null) {
+                                callCapture?.recording?.id == capture.recording.id
+                            } else {
+                                recording != null && callRecognizerRecording?.id == recording.id
+                            }
+                        if (owned) {
+                            if (capture != null && callCapture?.recording?.id == capture.recording.id) {
+                                callCapture = null
+                            }
+                            if (capture == null && callRecognizerRecording?.id == recording?.id) {
+                                callRecognizerRecording = null
+                            }
                         }
+                        owned
                     }
+                    if (!stillOwned) return@launch
                     val text = outcome.text
                     if (text.isNotBlank()) {
                         capture?.let { voice.succeed(it.recording) }
@@ -464,7 +479,11 @@ class CallSessionController(
                     }
                 }
             } finally {
-                handsFreeAutoListen = null
+                synchronized(captureTransitionLock) {
+                    if (handsFreeAutoListen === listenJob) {
+                        handsFreeAutoListen = null
+                    }
+                }
             }
         }
     }
@@ -494,7 +513,15 @@ class CallSessionController(
                 model = ANDROID_RECOGNIZER_MODEL,
                 language = language,
                 partialTranscript = carried
-            )
+            )?.also { started ->
+                if (origin == VoiceOrigin.CALL_HANDS_FREE) {
+                    synchronized(captureTransitionLock) {
+                        if (handsFree && isActive()) {
+                            callRecognizerRecording = started
+                        }
+                    }
+                }
+            }
         } else {
             val capture = voice.beginCapture(
                 origin = origin,
@@ -565,15 +592,25 @@ class CallSessionController(
      * Mirrors the chat-mode Stop button (ChatViewModel.stopAgent()).
      */
     fun stopAgent() {
-        if (!isActive() || _state.value == CallState.ENDING) return
-        narrationJob?.cancel()
-        narrationJob = null
-        currentTurnJob?.cancel()
-        currentTurnJob = null
+        val settledCapture: VoiceCapture?
+        val settledRecognizer: VoiceRecording?
+        synchronized(captureTransitionLock) {
+            if (!isActive() || _state.value == CallState.ENDING) return
+            handsFreeAutoListen?.cancel()
+            handsFreeAutoListen = null
+            narrationJob?.cancel()
+            narrationJob = null
+            currentTurnJob?.cancel()
+            currentTurnJob = null
+            settledCapture = callCapture
+            settledRecognizer = callRecognizerRecording
+            callCapture = null
+            callRecognizerRecording = null
+        }
         ttsEngine.stop()
         val s = settingsRepository.load()
         sttEngine.cancelListening(s.sttProvider, discardRecording = false)
-        settleInFlightCaptures()
+        detachSettledCaptures(settledCapture, settledRecognizer)
         questionGate?.complete("")
         questionGate = null
         pendingReply = null
@@ -795,14 +832,7 @@ class CallSessionController(
      * being recorded to the chat, where it can be transcribed, retried or
      * explicitly discarded.
      */
-    private fun settleInFlightCaptures() {
-        val (settledCapture, settledRecognizer) = synchronized(captureTransitionLock) {
-            val capture = callCapture
-            val recognizer = callRecognizerRecording
-            callCapture = null
-            callRecognizerRecording = null
-            capture to recognizer
-        }
+    private fun detachSettledCaptures(settledCapture: VoiceCapture?, settledRecognizer: VoiceRecording?) {
         settledCapture?.let { capture ->
             if (voice.detach(capture.recording.id, VoiceOrigin.CHAT) == null) {
                 voice.clearOrigin(capture.recording.origin)

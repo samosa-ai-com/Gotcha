@@ -26,7 +26,9 @@ import io.mockk.spyk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -686,5 +688,98 @@ class CallSessionVoiceFailureTest {
         } finally {
             executor.shutdownNow()
         }
+    }
+
+    @Test
+    fun `stopAgent during in-flight hands-free upload ignores late result and keeps recording in chat`() {
+        val spiedStt = spyk(SttEngine(application))
+        val uploadStarted = CompletableDeferred<Unit>()
+        val uploadResult = CompletableDeferred<ListenResult>()
+        val lateHandlerFinished = CompletableDeferred<Unit>()
+        var capturedWav: File? = null
+        coEvery {
+            spiedStt.listenForUtterance(
+                provider = AudioProvider.API,
+                model = any(),
+                language = any(),
+                silenceTimeoutMs = any(),
+                targetWav = any(),
+                onUploadStart = any()
+            )
+        } coAnswers {
+            val target = arg<File?>(4)!!
+            capturedWav = target
+            target.writeBytes(ByteArray(2048) { 9 })
+            arg<() -> Unit>(5).invoke()
+            uploadStarted.complete(Unit)
+            // Keep running even after job cancellation so the ownership guard
+            // after listenForUtterance returns is genuinely exercised.
+            try {
+                withContext(NonCancellable) {
+                    uploadResult.await()
+                }
+            } finally {
+                lateHandlerFinished.complete(Unit)
+            }
+        }
+
+        settingsRepository.save(apiSettings())
+        voice = VoiceInputController(
+            store = store,
+            settingsProvider = { settingsRepository.load() },
+            stringLookup = { application.stringLookup() },
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        )
+        VoiceInputController.installForTests(voice)
+        controller = CallSessionController(
+            appContext = application,
+            scope = scope,
+            settingsRepository = settingsRepository,
+            sttEngine = spiedStt,
+            ttsEngine = TtsEngine(application)
+        )
+
+        assertTrue(controller.startWakeWordCall())
+        val startDeadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < startDeadline && !uploadStarted.isCompleted) {
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+        }
+        assertTrue(uploadStarted.isCompleted)
+        idle()
+        val recordingId = voice.state(VoiceOrigin.CALL_HANDS_FREE).recordingId!!
+        assertEquals(CallState.THINKING, controller.state.value)
+        assertTrue(controller.isVoiceTranscribing.value)
+
+        controller.stopAgent()
+        idle()
+        assertEquals(CallState.READY, controller.state.value)
+        assertFalse(controller.isVoiceTranscribing.value)
+        assertEquals(VoiceInputPhase.IDLE, voice.state(VoiceOrigin.CALL_HANDS_FREE).phase)
+        assertEquals(VoiceOrigin.CHAT, store.load(recordingId)?.origin)
+        assertEquals(recordingId, voice.state(VoiceOrigin.CHAT).failure?.recordingId)
+        assertTrue(capturedWav!!.isFile)
+
+        // Deliver a late successful upload result after stopAgent() detached the recording.
+        uploadResult.complete(ListenResult(text = "late hands free words", audioCaptured = true))
+        val finishDeadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < finishDeadline && !lateHandlerFinished.isCompleted) {
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
+        }
+        idle()
+        Thread.sleep(50)
+        idle()
+
+        assertTrue(
+            "late result must not start a turn or add a user transcript (got ${controller.transcript.value})",
+            controller.transcript.value.none { it.kind == MessageKind.USER }
+        )
+        assertEquals(CallState.READY, controller.state.value)
+        assertFalse(controller.isVoiceTranscribing.value)
+        assertEquals(VoiceInputPhase.IDLE, voice.state(VoiceOrigin.CALL_HANDS_FREE).phase)
+        assertEquals(VoiceOrigin.CHAT, store.load(recordingId)?.origin)
+        assertTrue("recording handed to chat must survive", capturedWav!!.isFile)
+        assertEquals(recordingId, voice.state(VoiceOrigin.CHAT).failure?.recordingId)
+        assertTrue(voice.state(VoiceOrigin.CHAT).failure?.canRetry == true)
+        controller.endCall()
     }
 }

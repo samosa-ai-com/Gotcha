@@ -25,6 +25,9 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -682,6 +685,78 @@ class VoiceInputControllerTest {
             assertEquals(activeId.get(), voice.state(VoiceOrigin.CHAT).recordingId)
             assertNull(voice.state(VoiceOrigin.CHAT).failure)
             activeId.get()?.let { voice.cancel(it) }
+        }
+    }
+
+    @Test
+    fun `concurrent restore and transcribing never deliver stale FAILED listener notification`() {
+        val older = store.create(
+            origin = VoiceOrigin.CHAT,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en"
+        )!!
+        store.audioFile(older).writeBytes(ByteArray(1024) { 7 })
+        store.update(older.id) {
+            it.copy(
+                state = VoiceRecordingState.FAILED,
+                failure = StoredFailure(SttFailureType.SERVER.name, provider = AudioProvider.API.name),
+                attempts = 1
+            )
+        }
+
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            repeat(50) {
+                val voice = VoiceInputController(
+                    store = store,
+                    settingsProvider = { settings },
+                    stringLookup = { application.stringLookup() },
+                    scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+                    restoreOnInit = false
+                )
+                val sawTranscribing = AtomicBoolean(false)
+                val sawFailedAfterTranscribing = AtomicBoolean(false)
+                val lastUiTranscribing = AtomicBoolean(false)
+                val lastUiFailure = AtomicReference<VoiceFailureUi?>(null)
+                voice.addListener { states ->
+                    val chat = states[VoiceOrigin.CHAT]
+                    val transcribing = chat?.phase == VoiceInputPhase.TRANSCRIBING
+                    val failure = chat?.failure
+                    if (transcribing) {
+                        sawTranscribing.set(true)
+                    } else if (sawTranscribing.get() && failure != null) {
+                        sawFailedAfterTranscribing.set(true)
+                    }
+                    lastUiTranscribing.set(transcribing)
+                    lastUiFailure.set(failure)
+                }
+
+                val barrier = CyclicBarrier(2)
+                val restoreFuture = executor.submit {
+                    barrier.await(5, TimeUnit.SECONDS)
+                    voice.restore()
+                }
+                barrier.await(5, TimeUnit.SECONDS)
+                val active = voice.beginCapture(
+                    origin = VoiceOrigin.CHAT,
+                    provider = AudioProvider.API,
+                    model = "whisper-1",
+                    language = "en",
+                    contentType = "audio/m4a"
+                )!!
+                voice.markTranscribing(active.recording)
+                restoreFuture.get(5, TimeUnit.SECONDS)
+
+                assertFalse("stale FAILED delivered after TRANSCRIBING", sawFailedAfterTranscribing.get())
+                assertTrue("listener final state must remain TRANSCRIBING", lastUiTranscribing.get())
+                assertNull("listener final state must have no failure", lastUiFailure.get())
+                assertEquals(VoiceInputPhase.TRANSCRIBING, voice.state(VoiceOrigin.CHAT).phase)
+                assertNull(voice.state(VoiceOrigin.CHAT).failure)
+                voice.cancel(active.recording.id)
+            }
+        } finally {
+            executor.shutdownNow()
         }
     }
 }

@@ -41,6 +41,8 @@ import org.robolectric.shadows.ShadowSpeechRecognizer
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -581,5 +583,65 @@ class ChatViewModelVoiceFailureTest {
         assertNull("cancelled finalization must not restore failure", viewModel.uiState.value.voiceFailure)
         assertFalse(viewModel.uiState.value.isTranscribing)
         assertTrue(store.list().isEmpty())
+    }
+
+    @Test
+    fun `concurrent restore notification never hides transcribing indicator or restores old failure`() {
+        val older = store.create(
+            origin = VoiceOrigin.CHAT,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en"
+        )!!
+        store.audioFile(older).writeBytes(ByteArray(1024) { 8 })
+        store.update(older.id) {
+            it.copy(
+                state = VoiceRecordingState.FAILED,
+                failure = StoredFailure(SttFailureType.SERVER.name, provider = AudioProvider.API.name),
+                attempts = 1
+            )
+        }
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            repeat(50) {
+                controller = VoiceInputController(
+                    store = store,
+                    settingsProvider = { settingsRepository.load() },
+                    stringLookup = { application.stringLookup() },
+                    scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+                    restoreOnInit = false
+                )
+                VoiceInputController.installForTests(controller)
+                val viewModel = newViewModel()
+                val barrier = CyclicBarrier(2)
+                val restoreFuture = executor.submit {
+                    barrier.await(5, TimeUnit.SECONDS)
+                    controller.restore()
+                }
+                barrier.await(5, TimeUnit.SECONDS)
+                val active = controller.beginCapture(
+                    origin = VoiceOrigin.CHAT,
+                    provider = AudioProvider.API,
+                    model = "whisper-1",
+                    language = "en",
+                    contentType = "audio/m4a"
+                )!!
+                controller.markTranscribing(active.recording)
+                restoreFuture.get(5, TimeUnit.SECONDS)
+                idle()
+
+                assertTrue(
+                    "composer indicator must remain transcribing",
+                    viewModel.uiState.value.isTranscribing
+                )
+                assertNull(
+                    "old failure must never replace active transcribing state",
+                    viewModel.uiState.value.voiceFailure
+                )
+                controller.cancel(active.recording.id)
+            }
+        } finally {
+            executor.shutdownNow()
+        }
     }
 }
