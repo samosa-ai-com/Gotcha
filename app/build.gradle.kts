@@ -1,4 +1,6 @@
 import com.android.build.api.artifact.SingleArtifact
+import java.net.URI
+import java.net.URISyntaxException
 import java.util.Properties
 import javax.xml.parsers.DocumentBuilderFactory
 import javax.xml.transform.TransformerFactory
@@ -34,6 +36,17 @@ fun samosaConfig(name: String, placeholder: String): String =
         ?: keystoreProps.getProperty(name)
         ?: placeholder
 
+val defaultSamosaApiUrl = "https://api.samosa-ai.example"
+val defaultSamosaDashboardUrl = "https://dashboard.samosa-ai.com"
+val defaultSamosaSkillHost = "samosa-ai.example"
+val defaultSamosaWebClientId = "YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com"
+
+// Explicit command-line opt-out only (e.g., CI/sample/contributor builds that do not talk to
+// Samosa AI). Require an explicit `=true` so a bare or mistyped flag never disables the guard.
+val allowPlaceholderSamosaConfig = providers.gradleProperty("allowPlaceholderSamosaConfig")
+    .map { it.trim().equals("true", ignoreCase = true) }
+    .getOrElse(false)
+
 /**
  * `-Pfdroid` builds the F-Droid version (docs/FDROID.md): the sources under src/fdroid replace
  * those under src/github, and the non-free and self-updating parts are left out. Without the
@@ -67,14 +80,14 @@ android {
         buildConfigField(
             "String",
             "SAMOSA_API_URL",
-            "\"${samosaConfig("SAMOSA_API_URL", "https://api.samosa-ai.example")}\""
+            "\"${samosaConfig("SAMOSA_API_URL", defaultSamosaApiUrl)}\""
         )
         // Samosa account website: hosts sign-in for the app and the account pages
         // (usage, devices, billing) that "Manage account" opens.
         buildConfigField(
             "String",
             "SAMOSA_DASHBOARD_URL",
-            "\"${samosaConfig("SAMOSA_DASHBOARD_URL", "https://dashboard.samosa-ai.com")}\""
+            "\"${samosaConfig("SAMOSA_DASHBOARD_URL", defaultSamosaDashboardUrl)}\""
         )
         // true: sign in through the account website, with Google as a fallback.
         // false: Google sign-in only, as before.
@@ -87,7 +100,7 @@ android {
         buildConfigField(
             "String",
             "SAMOSA_SKILL_HOST",
-            "\"${samosaConfig("SAMOSA_SKILL_HOST", "samosa-ai.example")}\""
+            "\"${samosaConfig("SAMOSA_SKILL_HOST", defaultSamosaSkillHost)}\""
         )
         // Skip the Shell tier check and treat every account as paying.
         //
@@ -95,7 +108,7 @@ android {
         // public checkout with no server behind it needs. Point the app at a real backend and the
         // default flips to false, so a debug build exercises the same tier gate a release does —
         // otherwise every account looks like Pro and a tier test proves nothing.
-        val samosaApiUrl = samosaConfig("SAMOSA_API_URL", "https://api.samosa-ai.example")
+        val samosaApiUrl = samosaConfig("SAMOSA_API_URL", defaultSamosaApiUrl)
         val placeholderBackend = samosaApiUrl.contains("samosa-ai.example")
         buildConfigField(
             "boolean",
@@ -107,10 +120,7 @@ android {
         buildConfigField(
             "String",
             "SAMOSA_WEB_CLIENT_ID",
-            "\"${samosaConfig(
-                "SAMOSA_WEB_CLIENT_ID",
-                "YOUR_GOOGLE_WEB_CLIENT_ID.apps.googleusercontent.com"
-            )}\""
+            "\"${samosaConfig("SAMOSA_WEB_CLIENT_ID", defaultSamosaWebClientId)}\""
         )
         // Developer LAN host for the local TTS/STT server. Overridable via the
         // DEV_LAN_HOST environment variable or local.properties; defaults to the
@@ -430,6 +440,278 @@ abstract class StripFdroidManifest : DefaultTask() {
         }
         TransformerFactory.newInstance().newTransformer()
             .transform(DOMSource(doc), StreamResult(updatedManifest.get().asFile))
+    }
+}
+
+/**
+ * Fails APK/AAB assembly when Samosa AI endpoints are blank, malformed, or still point at
+ * reserved/example placeholders, so an unconfigured checkout cannot silently produce a broken APK.
+ *
+ * Unit tests, detekt, and lint do not depend on this task so a public checkout stays testable.
+ * Pass `-PallowPlaceholderSamosaConfig=true` only for builds that intentionally do not connect
+ * to Samosa AI (such as CI compile checks or local OpenAI-compatible-only builds).
+ */
+abstract class VerifySamosaConfig : DefaultTask() {
+    @get:Input
+    abstract val variantName: Property<String>
+
+    @get:Input
+    abstract val samosaApiUrl: Property<String>
+
+    @get:Input
+    abstract val samosaDashboardUrl: Property<String>
+
+    @get:Input
+    abstract val samosaSkillHost: Property<String>
+
+    @get:Input
+    abstract val samosaWebClientId: Property<String>
+
+    @get:Input
+    abstract val fdroidBuild: Property<Boolean>
+
+    @get:Input
+    abstract val allowPlaceholder: Property<Boolean>
+
+    private data class ConfigProblem(val message: String, val isFormatError: Boolean)
+
+    @TaskAction
+    fun verify() {
+        val problems = buildList {
+            validateUrl("SAMOSA_API_URL", samosaApiUrl.get())?.let(::add)
+            validateUrl("SAMOSA_DASHBOARD_URL", samosaDashboardUrl.get())?.let(::add)
+            validateSkillHost("SAMOSA_SKILL_HOST", samosaSkillHost.get())?.let(::add)
+            // F-Droid leaves Google Sign-In out of the APK (see src/fdroid/.../GoogleSignIn.kt),
+            // and neither release.yml's F-Droid step nor docs/fdroid/com.gotcha.yml sets it.
+            if (!fdroidBuild.get()) {
+                validateWebClientId("SAMOSA_WEB_CLIENT_ID", samosaWebClientId.get())?.let(::add)
+            }
+        }
+        if (problems.isEmpty()) return
+
+        val variant = variantName.get()
+        val formatProblems = problems.filter { it.isFormatError }
+        val placeholderProblems = problems.filterNot { it.isFormatError }
+        val webClientRequirement = if (fdroidBuild.get()) {
+            "SAMOSA_WEB_CLIENT_ID (not required for -Pfdroid builds)"
+        } else {
+            "SAMOSA_WEB_CLIENT_ID (required for non-F-Droid builds; Google WEB OAuth client ID)"
+        }
+
+        if (formatProblems.isNotEmpty()) {
+            val bullets = problems.joinToString("\n") { "  - ${it.message}" }
+            throw GradleException(
+                """
+                |Cannot assemble the $variant APK with invalid Samosa AI config:
+                |$bullets
+                |
+                |Malformed values are rejected even when -PallowPlaceholderSamosaConfig=true is set.
+                |Supply valid values via environment variables (highest priority) or untracked
+                |local.properties (see local.properties.example and docs/RUNNING.md):
+                |  - SAMOSA_API_URL (required for all APK builds; http(s) origin only, no trailing slash/path/query/fragment/userinfo)
+                |  - SAMOSA_SKILL_HOST (required for all APK builds; bare hostname, no scheme/port/path)
+                |  - $webClientRequirement (<digits>-<alphanum>.apps.googleusercontent.com)
+                |  - SAMOSA_DASHBOARD_URL (optional; defaults to https://dashboard.samosa-ai.com; http(s) origin only)
+                """.trimMargin()
+            )
+        }
+
+        val bullets = placeholderProblems.joinToString("\n") { "  - ${it.message}" }
+        if (allowPlaceholder.get()) {
+            logger.warn(
+                "WARNING: Building $variant APK with -PallowPlaceholderSamosaConfig=true despite " +
+                    "missing or placeholder Samosa AI config:\n$bullets\n" +
+                    "This APK must not be shipped for Samosa AI users."
+            )
+            return
+        }
+
+        throw GradleException(
+            """
+            |Cannot assemble the $variant APK with missing or placeholder Samosa AI config:
+            |$bullets
+            |
+            |Placeholder defaults produce a broken APK (for example, DNS failures when refreshing
+            |Samosa AI audio models or signing in).
+            |
+            |Supply real values via environment variables (highest priority) or untracked
+            |local.properties (see local.properties.example and docs/RUNNING.md):
+            |  - SAMOSA_API_URL (required for all APK builds; http(s) origin only, no trailing slash/path/query/fragment/userinfo)
+            |  - SAMOSA_SKILL_HOST (required for all APK builds; bare hostname, no scheme/port/path)
+            |  - $webClientRequirement (<digits>-<alphanum>.apps.googleusercontent.com)
+            |  - SAMOSA_DASHBOARD_URL (optional; defaults to https://dashboard.samosa-ai.com; http(s) origin only)
+            |
+            |For CI, sample, or local builds that intentionally do not connect to Samosa AI,
+            |re-run with: -PallowPlaceholderSamosaConfig=true
+            """.trimMargin()
+        )
+    }
+
+    private fun isReservedExampleHost(host: String): Boolean {
+        val normalized = host.trim().trimEnd('.').lowercase()
+        return normalized == "example" ||
+            normalized.endsWith(".example") ||
+            normalized == "invalid" ||
+            normalized.endsWith(".invalid") ||
+            normalized == "example.com" ||
+            normalized.endsWith(".example.com") ||
+            normalized == "example.net" ||
+            normalized.endsWith(".example.net") ||
+            normalized == "example.org" ||
+            normalized.endsWith(".example.org")
+    }
+
+    private fun hasTemplateMarker(value: String): Boolean =
+        value.contains('<') || value.contains('>') || value.startsWith("YOUR_", ignoreCase = true)
+
+    private fun validateUrl(name: String, rawValue: String): ConfigProblem? {
+        if (rawValue.isBlank()) return ConfigProblem("$name is blank.", isFormatError = false)
+        if (rawValue != rawValue.trim()) {
+            return ConfigProblem("$name has leading or trailing whitespace.", isFormatError = true)
+        }
+        if (hasTemplateMarker(rawValue)) {
+            return ConfigProblem("$name still uses a template placeholder value.", isFormatError = false)
+        }
+        val uri = try {
+            URI(rawValue)
+        } catch (_: URISyntaxException) {
+            return ConfigProblem("$name is not a valid URL.", isFormatError = true)
+        }
+        val scheme = uri.scheme?.lowercase()
+        val host = uri.host
+        if (scheme !in setOf("http", "https") || host.isNullOrBlank()) {
+            return ConfigProblem("$name must be an http(s) URL with a valid host.", isFormatError = true)
+        }
+        if (uri.rawAuthority?.endsWith(':') == true || (uri.port != -1 && uri.port !in 1..65535)) {
+            return ConfigProblem("$name has an invalid port.", isFormatError = true)
+        }
+        if (uri.rawUserInfo != null) {
+            return ConfigProblem("$name must be an http(s) origin without userinfo.", isFormatError = true)
+        }
+        if (uri.rawQuery != null) {
+            return ConfigProblem("$name must be an http(s) origin without a query string.", isFormatError = true)
+        }
+        if (uri.rawFragment != null) {
+            return ConfigProblem("$name must be an http(s) origin without a fragment.", isFormatError = true)
+        }
+        val rawPath = uri.rawPath.orEmpty()
+        if (rawPath.isNotEmpty() && rawPath != "/") {
+            return ConfigProblem("$name must be an http(s) origin without a path.", isFormatError = true)
+        }
+        if (rawValue.contains("samosa-ai.example", ignoreCase = true)) {
+            return ConfigProblem(
+                "$name still references the placeholder domain 'samosa-ai.example'.",
+                isFormatError = false
+            )
+        }
+        if (isReservedExampleHost(host)) {
+            return ConfigProblem(
+                "$name still points to the reserved/example placeholder host '$host'.",
+                isFormatError = false
+            )
+        }
+        if (rawPath.isNotEmpty()) {
+            return ConfigProblem("$name must be an http(s) origin without a trailing slash.", isFormatError = true)
+        }
+        return null
+    }
+
+    private fun validateSkillHost(name: String, rawValue: String): ConfigProblem? {
+        if (rawValue.isBlank()) return ConfigProblem("$name is blank.", isFormatError = false)
+        if (rawValue != rawValue.trim()) {
+            return ConfigProblem("$name has leading or trailing whitespace.", isFormatError = true)
+        }
+        if (hasTemplateMarker(rawValue)) {
+            return ConfigProblem("$name still uses a template placeholder value.", isFormatError = false)
+        }
+        if (rawValue.contains("://") ||
+            rawValue.contains('/') ||
+            rawValue.contains('?') ||
+            rawValue.contains('#') ||
+            rawValue.contains('@') ||
+            rawValue.contains(':') ||
+            rawValue.any(Char::isWhitespace)
+        ) {
+            return ConfigProblem(
+                "$name must be a bare hostname without a scheme, port, path, or whitespace.",
+                isFormatError = true
+            )
+        }
+        if (!HOSTNAME_REGEX.matches(rawValue)) {
+            return ConfigProblem("$name is not a valid hostname.", isFormatError = true)
+        }
+        if (rawValue.contains("samosa-ai.example", ignoreCase = true)) {
+            return ConfigProblem(
+                "$name still references the placeholder domain 'samosa-ai.example'.",
+                isFormatError = false
+            )
+        }
+        if (isReservedExampleHost(rawValue)) {
+            return ConfigProblem(
+                "$name still points to the reserved/example placeholder host '$rawValue'.",
+                isFormatError = false
+            )
+        }
+        return null
+    }
+
+    private fun validateWebClientId(name: String, rawValue: String): ConfigProblem? {
+        if (rawValue.isBlank()) return ConfigProblem("$name is blank.", isFormatError = false)
+        if (rawValue != rawValue.trim()) {
+            return ConfigProblem("$name has leading or trailing whitespace.", isFormatError = true)
+        }
+        if (hasTemplateMarker(rawValue) ||
+            rawValue.contains("YOUR_GOOGLE_WEB_CLIENT_ID", ignoreCase = true) ||
+            rawValue.contains("samosa-ai.example", ignoreCase = true)
+        ) {
+            return ConfigProblem("$name still uses a placeholder value.", isFormatError = false)
+        }
+        if (!WEB_CLIENT_ID_REGEX.matches(rawValue)) {
+            return ConfigProblem(
+                "$name must match Google web OAuth format (<digits>-<alphanum>.apps.googleusercontent.com).",
+                isFormatError = true
+            )
+        }
+        return null
+    }
+
+    private companion object {
+        val HOSTNAME_REGEX = Regex(
+            "^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?" +
+                "(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+        )
+        val WEB_CLIENT_ID_REGEX = Regex("^[0-9]+-[A-Za-z0-9]+\\.apps\\.googleusercontent\\.com$")
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val cap = variant.name.replaceFirstChar { it.uppercase() }
+        val verifySamosaConfig = tasks.register<VerifySamosaConfig>("verify${cap}SamosaConfig") {
+            description = "Fail fast if Samosa AI build configuration for $cap is missing or placeholder."
+            group = "verification"
+            variantName.set(variant.name)
+            samosaApiUrl.set(samosaConfig("SAMOSA_API_URL", defaultSamosaApiUrl))
+            samosaDashboardUrl.set(samosaConfig("SAMOSA_DASHBOARD_URL", defaultSamosaDashboardUrl))
+            samosaSkillHost.set(samosaConfig("SAMOSA_SKILL_HOST", defaultSamosaSkillHost))
+            samosaWebClientId.set(samosaConfig("SAMOSA_WEB_CLIENT_ID", defaultSamosaWebClientId))
+            fdroidBuild.set(fdroid)
+            allowPlaceholder.set(allowPlaceholderSamosaConfig)
+        }
+        val gatedTasks = setOf(
+            "assemble$cap",
+            "package$cap",
+            "bundle$cap",
+            "package${cap}Bundle",
+        )
+        tasks.matching { it.name in gatedTasks }.configureEach {
+            dependsOn(verifySamosaConfig)
+        }
+        // Fail before compilation/R8 when an APK or AAB task is in the graph; standalone
+        // unit-test, detekt, and lint runs never pull verifySamosaConfig into the graph.
+        tasks.matching { it.name == "pre${cap}Build" }.configureEach {
+            mustRunAfter(verifySamosaConfig)
+        }
     }
 }
 

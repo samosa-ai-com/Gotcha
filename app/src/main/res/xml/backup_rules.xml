@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Voice recordings are the user's audio. They are kept only so a failed
+  transcription can be retried or explicitly cancelled, and they must never
+  leave the device through a cloud backup.
+-->
+<full-backup-content>
+    <exclude domain="file" path="voice_recordings/" />
+</full-backup-content>

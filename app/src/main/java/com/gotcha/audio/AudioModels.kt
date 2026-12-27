@@ -84,6 +84,16 @@ data class VoiceInfo(
         get() = language.trim().ifBlank { null } ?: AudioLanguageLabels.languageFromVoiceId(id)
 }
 
+/** Result of refreshing TTS/STT audio models, keeping per-side errors instead of collapsing to empty lists. */
+data class AudioModelDiscoveryResult(
+    val ttsModels: List<AudioModel> = emptyList(),
+    val sttModels: List<AudioModel> = emptyList(),
+    val ttsError: String? = null,
+    val sttError: String? = null
+) {
+    val hasError: Boolean get() = ttsError != null || sttError != null
+}
+
 /** A discovered audio model with its category, supported languages, and default voice (TTS only). */
 data class AudioModel(
     val id: String,

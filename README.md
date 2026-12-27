@@ -45,6 +45,8 @@ On first launch Gotcha registers the install (app and Android version, ABI, manu
 Building from source instead? 👇
 
 ```bash
+# Copy local.properties.example -> local.properties and set SAMOSA_* values first,
+# or pass -PallowPlaceholderSamosaConfig=true if you only want OpenAI-compatible mode.
 ./gradlew installDebug
 ```
 

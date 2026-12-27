@@ -18,6 +18,22 @@ import com.gotcha.audio.AndroidSpeechStatus
 import com.gotcha.audio.AudioModel
 import com.gotcha.audio.AudioProvider
 import com.gotcha.audio.SttEngine
+import com.gotcha.audio.SttFailure
+import com.gotcha.audio.SttFailureType
+import com.gotcha.audio.SttFailures
+import com.gotcha.audio.TtsApiOverride
+import com.gotcha.audio.TtsEngine
+import com.gotcha.audio.TtsFailureType
+import com.gotcha.audio.TtsFailureUi
+import com.gotcha.audio.TtsFailures
+import com.gotcha.audio.TtsResult
+import com.gotcha.audio.VoiceCapture
+import com.gotcha.audio.VoiceFailureUi
+import com.gotcha.audio.VoiceInputController
+import com.gotcha.audio.VoiceInputPhase
+import com.gotcha.audio.VoiceOrigin
+import com.gotcha.audio.VoiceRecording
+import com.gotcha.audio.VoiceTestResult
 import com.gotcha.data.ChatArchive
 import com.gotcha.data.ChatImporter
 import com.gotcha.data.ChatMarkdown
@@ -44,6 +60,7 @@ import com.gotcha.tools.DocumentParser
 import com.gotcha.ui.Persona
 import com.gotcha.util.HumanReadableError
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -240,7 +257,18 @@ data class ChatUiState(
     val isRecording: Boolean = false,
     /** True from the moment recording stops until the transcript (and cleanup) is ready. */
     val isTranscribing: Boolean = false,
+    /**
+     * A voice-input failure that stays on screen until the user retries or
+     * cancels. Never auto-dismissed: the recording it refers to is still on disk.
+     */
+    val voiceFailure: VoiceFailureUi? = null,
+    /**
+     * A transcript ready for the composer, handed over once (retry, recovered
+     * recording). The screen appends it to whatever the user already typed.
+     */
+    val voiceTranscript: String? = null,
     val isSpeaking: Boolean = false,
+    val ttsFailure: TtsFailureUi? = null,
     val ttsModels: List<AudioModel> = emptyList(),
     val sttModels: List<AudioModel> = emptyList(),
     /**
@@ -297,6 +325,39 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
         onUnauthorized = { viewModelScope.launch { runner.onSamosaUnauthorized() } }
     )
 
+    /**
+     * App-scoped owner of the voice recording and its transcription job, so a
+     * failed recording survives this ViewModel (rotation, process restart) with
+     * Retry/Cancel intact. The chat's recording is the durable store's file.
+     */
+    private val voice: VoiceInputController = VoiceInputController.of(getApplication())
+
+    /** Keeps the chat's voice state in step with the app-scoped controller. */
+    private var voiceListener: AutoCloseable? = null
+
+    /** The chat dictation currently being recorded, if any. */
+    private var chatCapture: VoiceCapture? = null
+
+    /** The Android-recognizer session being listened to, if any (no audio to keep). */
+    private var chatRecognizerRecording: VoiceRecording? = null
+
+    /** Tracked finalization/cleanup coroutine for the active Android-recognizer stop. */
+    private data class PendingRecognizerFinalization(
+        val token: Long,
+        val recordingId: String?,
+        val job: Job
+    )
+
+    private var chatRecognizerFinalization: PendingRecognizerFinalization? = null
+    private var nextRecognizerFinalizeToken = 0L
+
+    /**
+     * Partial text carried into the next recognizer session. The recognizer
+     * exposes no audio, so Try again is a re-record; what it already heard is
+     * passed along instead of dropped.
+     */
+    private var chatCarryPartial: String = ""
+
     /** Next UiMessage id for a chat shown while the engine is bound to another one. */
     private var nextId = 0L
 
@@ -347,6 +408,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
         }
         applyRunState(runner.state.value, initial = true)
         updateContextUsage()
+        // Voice state lives in the controller, not here: a failure raised while
+        // the screen was gone still shows when it comes back. A listener, not a
+        // collector, so closing this ViewModel doesn't leave a job behind.
+        // The controller outlives this screen, so its auth hook is bound to the
+        // app-scoped runner, never to viewModelScope.
+        voice.onUnauthorized = { runner.onSamosaUnauthorized() }
+        voiceListener = voice.addListener(::applyVoiceState)
         initJob = viewModelScope.launch {
             runner.startup.join()
             refreshSessions()
@@ -379,6 +447,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
                 pendingPermission = run.pendingPermission,
                 isConfigured = run.isConfigured,
                 isSpeaking = run.isSpeaking,
+                ttsFailure = run.ttsFailure?.takeIf { f -> f.sessionId == null || f.sessionId == it.activeSessionId },
                 protectionsSkippedSessionId = run.protectionsSkippedSessionId,
                 upsell = run.upsell?.takeIf { u -> u.sessionId == it.activeSessionId },
                 messages = if (viewing && (initial || old?.transcript !== run.transcript)) {
@@ -412,6 +481,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
                 messages = run.transcript,
                 viewingSample = _sessions.value.firstOrNull { s -> s.id == id }?.isSample
                     ?: runner.engine.sessionIsSample,
+                ttsFailure = run.ttsFailure?.takeIf { f -> f.sessionId == null || f.sessionId == id },
                 activity = run.activity,
                 subAgentRunning = run.subAgentRunning,
                 subAgentCurrentAction = run.subAgentCurrentAction
@@ -807,32 +877,67 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
     }
 
     /** Speak the given text aloud using the configured TTS provider. */
-    fun speak(text: String) = runner.speak(text)
+    fun speak(text: String) = runner.speak(text, isAutoRead = false, sessionId = _uiState.value.activeSessionId)
+
+    /** Retry speaking the text from the currently shown TTS failure banner. */
+    fun retrySpeaking() {
+        if (_uiState.value.ttsFailure == null) return
+        runner.retrySpeaking()
+    }
+
+    /** Dismiss the inline TTS failure banner. */
+    fun dismissTtsFailure() = runner.dismissTtsFailure()
 
     /** Stop any ongoing TTS speech output. */
     fun stopSpeaking() = runner.stopSpeaking()
 
     /**
-     * Speak [language]'s call-started phrase through the shared Android TTS
-     * engine (regardless of [AudioProvider] setting) so Settings can verify the
-     * installed voice data without spinning up a second TtsEngine instance.
-     *
-     * Returns true when the requested language was actually used, false when
-     * Android is missing the voice data and so nothing was spoken. Returns null
-     * when TTS isn't configured at all.
+     * Speak [language]'s call-started phrase using the selected TTS provider in
+     * [candidateSettings] (defaults to current saved settings) and report the
+     * real outcome instead of assuming success.
      */
-    suspend fun testAndroidTts(language: Language): Boolean? {
-        if (settings.ttsProvider == AudioProvider.NONE) return null
+    suspend fun testVoice(
+        language: Language,
+        candidateSettings: Settings = settings
+    ): VoiceTestResult {
+        val provider = candidateSettings.ttsProvider
+        if (provider == AudioProvider.NONE) {
+            return VoiceTestResult.Failure(
+                TtsFailures.of(TtsFailureType.DISABLED, strings(), provider = AudioProvider.NONE)
+            )
+        }
         val ttsEngine = runner.ttsEngine
         ttsEngine.stop()
-        ttsEngine.speak(
-            text = SpokenPhrases.callStarted(language),
-            provider = AudioProvider.ANDROID,
-            language = language,
-            androidEngine = settings.androidTtsEngine,
-            androidVoice = settings.androidTtsVoice
+        val apiOverride = if (provider.isApiBased()) {
+            TtsApiOverride(
+                provider = provider,
+                baseUrl = candidateSettings.effectiveTtsBaseUrl,
+                apiKey = candidateSettings.effectiveTtsApiKey
+            )
+        } else {
+            null
+        }
+        val defaultVoice = runner.ttsModels
+            .firstOrNull { it.id == candidateSettings.ttsApiModel }
+            ?.defaultVoiceFor(language) ?: "af_heart"
+        val voice = candidateSettings.ttsVoice.ifBlank { defaultVoice }
+        val result = ttsEngine.speakResultInternal(
+            TtsEngine.SpeakRequest(
+                text = SpokenPhrases.callStarted(language),
+                provider = provider,
+                apiModel = candidateSettings.ttsApiModel,
+                voice = voice,
+                language = language,
+                androidEngine = candidateSettings.androidTtsEngine,
+                androidVoice = candidateSettings.androidTtsVoice,
+                apiOverride = apiOverride
+            )
         )
-        return ttsEngine.lastLanguageUnavailable != language
+        return when (result) {
+            is TtsResult.Success -> VoiceTestResult.Success(fallbackNotice = result.fallbackNotice)
+            is TtsResult.Cancelled -> VoiceTestResult.Cancelled
+            is TtsResult.Failure -> VoiceTestResult.Failure(result.failure)
+        }
     }
 
     /** Android Built-in's engines and what they can do for a language, for the Speech and Language pages. */
@@ -843,124 +948,328 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
     fun startListening() {
         stopSpeaking()
         if (_uiState.value.isListening || _uiState.value.isRecording || _uiState.value.isTranscribing) return
+        // One recording at a time: the failure card owns the previous one until
+        // the user retries or cancels it.
+        if (_uiState.value.voiceFailure != null) return
         when {
-            settings.sttProvider == AudioProvider.ANDROID -> {
-                val perm = android.Manifest.permission.RECORD_AUDIO
-                val granted = androidx.core.content.ContextCompat.checkSelfPermission(
-                    getApplication(), perm
-                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                if (!granted) {
-                    appendUi(
-                        MessageKind.ERROR,
-                        str(R.string.chat_vm_microphone_permission_not_granted_enable)
-                    )
-                    return
-                }
-                sttEngine.configureAndroid(settings.androidSttService, settings.androidSttOnDeviceOnly)
-                // A failure no retry fixes ends listening at once, with the reason.
-                val started = sttEngine.startAndroidListening(settings.effectiveVoiceLanguage) { reason ->
-                    _uiState.update { it.copy(isListening = false) }
-                    appendUi(MessageKind.ERROR, reason)
-                }
-                if (started) {
-                    _uiState.update { it.copy(isListening = true) }
-                } else {
-                    appendUi(
-                        MessageKind.ERROR,
-                        sttEngine.androidFailure ?: str(R.string.chat_vm_failed_to_start_speech_recognition)
-                    )
-                }
-            }
-            settings.sttProvider.isApiBased() -> {
-                if (settings.effectiveSttBaseUrl.isBlank()) {
-                    appendUi(
-                        MessageKind.ERROR,
-                        if (settings.sttProvider == AudioProvider.SAMOSA_AI) {
-                            str(R.string.chat_vm_samosa_stt_is_not_configured)
-                        } else {
-                            str(R.string.chat_vm_no_stt_api_url_configured)
-                        }
-                    )
-                    return
-                }
-                if (settings.sttApiModel.isBlank()) {
-                    appendUi(MessageKind.ERROR, str(R.string.chat_vm_no_stt_model_selected_refresh))
-                    return
-                }
-                val started = sttEngine.startRecording()
-                if (started) {
-                    _uiState.update { it.copy(isRecording = true) }
-                } else {
-                    appendUi(MessageKind.ERROR, str(R.string.chat_vm_failed_to_start_recording))
-                }
-            }
+            settings.sttProvider == AudioProvider.ANDROID -> startChatRecognizer()
+            settings.sttProvider.isApiBased() -> startChatRecording()
             else -> {
                 appendUi(MessageKind.ERROR, str(R.string.chat_vm_no_stt_provider_configured_enable))
             }
         }
     }
 
-    /** Stop an ongoing recording (Android or API) and pass the transcript to the callback. */
-    fun stopRecording(onResult: (String) -> Unit) {
-        viewModelScope.launch {
-            val provider = settings.sttProvider
-            _uiState.update {
-                it.copy(isRecording = false, isListening = false, isTranscribing = true)
-            }
-            try {
-                var transcript = ""
-                when {
-                    provider.isApiBased() -> {
-                        val audioFile = sttEngine.stopRecording()
-                        if (audioFile == null) {
-                            appendUi(MessageKind.ERROR, str(R.string.chat_vm_failed_to_record_audio))
-                            return@launch
-                        }
-                        val sttLanguage = settings.sttLanguage.ifBlank {
-                            settings.effectiveVoiceLanguage.iso639
-                        }
-                        transcript = sttEngine.transcribeApi(
-                            audioFile, settings.sttApiModel, sttLanguage
-                        )
-                            .onFailure { e ->
-                                appendUi(
-                                    MessageKind.ERROR,
-                                    str(R.string.chat_vm_transcription_failed, HumanReadableError.format(e, strings()))
-                                )
-                            }
-                            .getOrDefault("")
-                    }
-                    provider == AudioProvider.ANDROID -> {
-                        transcript = sttEngine.stopAndroidListening()
-                    }
-                }
+    /** Android's recognizer: the phone owns the audio, so only text and failures persist. */
+    private fun startChatRecognizer() {
+        val perm = android.Manifest.permission.RECORD_AUDIO
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+            getApplication(), perm
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            appendUi(
+                MessageKind.ERROR,
+                str(R.string.chat_vm_microphone_permission_not_granted_enable)
+            )
+            return
+        }
+        sttEngine.configureAndroid(settings.androidSttService, settings.androidSttOnDeviceOnly)
+        val language = settings.effectiveVoiceLanguage
+        val carriedPartial = chatCarryPartial
+        chatCarryPartial = ""
+        val recording = voice.beginRecognizer(
+            VoiceOrigin.CHAT,
+            AudioProvider.ANDROID,
+            ANDROID_RECOGNIZER_MODEL,
+            language.bcp47,
+            partialTranscript = carriedPartial
+        )
+        chatRecognizerRecording = recording
+        // A failure no retry fixes ends listening at once, with the reason.
+        val started = sttEngine.startAndroidListening(language) { failure ->
+            _uiState.update { it.copy(isListening = false) }
+            publishRecognizerFailure(recording, failure)
+        }
+        if (started) {
+            _uiState.update { it.copy(isListening = true) }
+        } else {
+            publishRecognizerFailure(
+                recording,
+                sttEngine.androidFailure ?: SttFailures.of(SttFailureType.CONFIG, strings())
+            )
+        }
+    }
 
-                if (transcript.isNotBlank()) {
-                    lastInputWasVoice = true
-                    // API STT (Whisper-class) output is already punctuated and cased —
-                    // cleanText is redundant there and would cost an extra LLM round-trip.
-                    val cleaned = if (provider == AudioProvider.ANDROID) {
-                        val navModel = settings.navigatorModel.ifEmpty { settings.model }
-                        client?.cleanText(transcript, navModel, settings.effectiveVoiceLanguage)
-                            ?: transcript
-                    } else {
-                        transcript
-                    }
-                    onResult(cleaned)
+    /** Records into the durable store so a 15-minute dictation never sits in the heap. */
+    private fun startChatRecording() {
+        if (settings.effectiveSttBaseUrl.isBlank()) {
+            appendUi(
+                MessageKind.ERROR,
+                if (settings.sttProvider == AudioProvider.SAMOSA_AI) {
+                    str(R.string.chat_vm_samosa_stt_is_not_configured)
+                } else {
+                    str(R.string.chat_vm_no_stt_api_url_configured)
                 }
-            } finally {
-                _uiState.update { it.copy(isTranscribing = false) }
+            )
+            return
+        }
+        if (settings.sttApiModel.isBlank()) {
+            appendUi(MessageKind.ERROR, str(R.string.chat_vm_no_stt_model_selected_refresh))
+            return
+        }
+        val capture = voice.beginCapture(
+            origin = VoiceOrigin.CHAT,
+            provider = settings.sttProvider,
+            model = settings.sttApiModel,
+            language = chatSttLanguage(),
+            contentType = "audio/m4a",
+            baseUrl = settings.effectiveSttBaseUrl
+        ) ?: return // the controller already published the storage failure
+        if (sttEngine.startRecording(capture.file)) {
+            chatCapture = capture
+            _uiState.update { it.copy(isRecording = true) }
+        } else {
+            voice.fail(
+                capture.recording,
+                SttFailures.of(SttFailureType.AUDIO, strings(), detail = "recorder did not start")
+            )
+        }
+    }
+
+    /**
+     * Stop an ongoing recording (Android or API). The transcript arrives through
+     * [ChatUiState.voiceTranscript]; a failure stays on screen with Retry/Cancel
+     * and keeps the audio instead of dropping it.
+     */
+    fun stopRecording() {
+        val provider = settings.sttProvider
+        _uiState.update { it.copy(isRecording = false, isListening = false) }
+        if (provider == AudioProvider.ANDROID) {
+            stopChatRecognizer()
+            return
+        }
+        val capture = chatCapture ?: return
+        chatCapture = null
+        voice.markTranscribing(capture.recording)
+        viewModelScope.launch {
+            val stop = sttEngine.stopRecording()
+            if (!stop.hasAudio) {
+                voice.fail(
+                    capture.recording,
+                    SttFailures.fromEmptyStop(stop, strings())
+                )
+                return@launch
             }
+            val recording = voice.markCaptured(capture, stop.durationMs, nextPhase = VoiceInputPhase.TRANSCRIBING)
+            voice.transcribe(
+                recording = recording,
+                transcriber = { file ->
+                    sttEngine.transcribeApi(
+                        audioFile = file,
+                        model = recording.model.ifBlank { settings.sttApiModel },
+                        language = recording.language,
+                        contentType = recording.contentType
+                    )
+                },
+                onResult = { result ->
+                    result.onSuccess { text ->
+                        lastInputWasVoice = true
+                        _uiState.update { it.copy(voiceTranscript = text) }
+                    }
+                }
+            )
+        }
+    }
+
+    private fun stopChatRecognizer() {
+        val recording = chatRecognizerRecording
+        chatRecognizerRecording = null
+        val token = ++nextRecognizerFinalizeToken
+        if (recording != null) {
+            voice.markTranscribing(recording)
+        } else {
+            _uiState.update { it.copy(isTranscribing = true) }
+        }
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val result = sttEngine.stopAndroidListeningResult()
+                if (!isFinalizationStillCurrent(token, recording)) return@launch
+                if (result.text.isBlank()) {
+                    publishRecognizerFailure(
+                        recording,
+                        result.failure ?: SttFailures.of(SttFailureType.NO_SPEECH, strings())
+                    )
+                    return@launch
+                }
+                val cleaned = cleanAndroidTranscript(result.text)
+                // cleanText swallows CancellationException, so re-check ownership
+                // before handing the transcript over or changing UI state.
+                if (!isFinalizationStillCurrent(token, recording)) return@launch
+                lastInputWasVoice = true
+                _uiState.update {
+                    it.copy(
+                        isTranscribing = if (recording == null) false else it.isTranscribing,
+                        voiceTranscript = cleaned
+                    )
+                }
+                recording?.let { voice.succeed(it) }
+            } catch (e: CancellationException) {
+                if (chatRecognizerFinalization?.token == token) {
+                    if (recording == null) {
+                        _uiState.update { it.copy(isTranscribing = false) }
+                    } else if (voice.state(recording.origin).let {
+                            it.recordingId == recording.id && it.phase == VoiceInputPhase.TRANSCRIBING
+                        }
+                    ) {
+                        val partial = sttEngine.lastPartialTranscript
+                        if (partial.isNotBlank()) {
+                            voice.fail(recording, SttFailures.of(SttFailureType.INTERRUPTED, strings()), partial)
+                        } else {
+                            voice.cancel(recording.id)
+                        }
+                    }
+                }
+                throw e
+            } finally {
+                if (chatRecognizerFinalization?.token == token) {
+                    chatRecognizerFinalization = null
+                }
+            }
+        }
+        chatRecognizerFinalization = PendingRecognizerFinalization(token, recording?.id, job)
+        job.start()
+    }
+
+    private fun isFinalizationStillCurrent(token: Long, recording: VoiceRecording?): Boolean {
+        val active = chatRecognizerFinalization
+        if (active == null || active.token != token || !active.job.isActive) return false
+        if (recording == null) return true
+        val current = voice.state(recording.origin)
+        return current.recordingId == recording.id && current.phase == VoiceInputPhase.TRANSCRIBING
+    }
+
+    private fun cancelRecognizerFinalization() {
+        val pending = chatRecognizerFinalization ?: return
+        chatRecognizerFinalization = null
+        pending.job.cancel()
+        sttEngine.cancelListening(AudioProvider.ANDROID, discardRecording = false)
+        if (pending.recordingId == null) {
+            _uiState.update { it.copy(isTranscribing = false) }
+        }
+    }
+
+    /** API STT output is already punctuated; the recognizer's is not. */
+    private suspend fun cleanAndroidTranscript(text: String): String {
+        val navModel = settings.navigatorModel.ifEmpty { settings.model }
+        return client?.cleanText(text, navModel, settings.effectiveVoiceLanguage) ?: text
+    }
+
+    private fun publishRecognizerFailure(recording: VoiceRecording?, failure: SttFailure) {
+        _uiState.update { it.copy(isListening = false) }
+        // The session is over; leaving it here would let onCleared overwrite
+        // the real reason with "interrupted".
+        if (chatRecognizerRecording?.id == recording?.id) chatRecognizerRecording = null
+        val partial = sttEngine.lastPartialTranscript
+        if (recording != null) {
+            voice.fail(recording, failure, partial)
+        } else {
+            voice.failWithoutRecording(VoiceOrigin.CHAT, failure)
+        }
+    }
+
+    /** Re-runs transcription on the same saved file. A recognizer session retries by listening again. */
+    fun retryVoiceTranscription() {
+        if (_uiState.value.isTranscribing) return
+        val failure = _uiState.value.voiceFailure ?: voice.state(VoiceOrigin.CHAT).failure ?: return
+        if (!failure.canRetry || failure.requiresReRecord) {
+            // Re-record, keeping the text the recognizer already produced.
+            chatCarryPartial = failure.partialTranscript
+            if (failure.recordingId.isNotBlank()) voice.cancel(failure.recordingId)
+            startListening()
+            return
+        }
+        voice.retry(failure.recordingId, onResult = { result ->
+            result.onSuccess { text ->
+                lastInputWasVoice = true
+                _uiState.update { it.copy(voiceTranscript = text) }
+            }
+        })
+    }
+
+    /** The only action that deletes a failed or in-flight recording. */
+    fun cancelVoiceFailure() {
+        val failure = _uiState.value.voiceFailure
+        val chatState = voice.state(VoiceOrigin.CHAT)
+        val recoveredState = voice.state(VoiceOrigin.RECOVERED)
+        val recordingId = failure?.recordingId?.takeIf { it.isNotBlank() }
+            ?: chatState.recordingId?.takeIf { it.isNotBlank() }
+            ?: recoveredState.recordingId?.takeIf { it.isNotBlank() }
+        val activeFinalization = chatRecognizerFinalization
+        val cancelActiveFinalization = activeFinalization != null && (
+            recordingId == null ||
+                activeFinalization.recordingId == recordingId ||
+                (
+                    activeFinalization.recordingId == null &&
+                        failure == null &&
+                        chatState.phase == VoiceInputPhase.IDLE &&
+                        recoveredState.phase != VoiceInputPhase.TRANSCRIBING
+                    )
+            )
+        if (cancelActiveFinalization) {
+            cancelRecognizerFinalization()
+        }
+        if (recordingId == null) {
+            voice.cancel(null, VoiceOrigin.CHAT)
+        } else {
+            voice.cancel(recordingId)
+        }
+    }
+
+    /** Keeps what the recognizer did hear, then lets the recording go. */
+    fun usePartialVoiceTranscript() {
+        val failure = _uiState.value.voiceFailure ?: return
+        if (failure.partialTranscript.isNotBlank()) {
+            lastInputWasVoice = true
+            _uiState.update { it.copy(voiceTranscript = failure.partialTranscript) }
+        }
+        if (failure.recordingId.isNotBlank()) voice.cancel(failure.recordingId)
+    }
+
+    /** The screen copied [ChatUiState.voiceTranscript] into the composer. */
+    fun consumeVoiceTranscript() {
+        _uiState.update { it.copy(voiceTranscript = null) }
+    }
+
+    private fun chatSttLanguage(): String =
+        settings.sttLanguage.ifBlank { settings.effectiveVoiceLanguage.iso639 }
+
+    /** Mirrors the controller's chat/recovered state into the composer's state. */
+    private fun applyVoiceState(states: Map<VoiceOrigin, com.gotcha.audio.VoiceInputUiState>) {
+        val chat = states[VoiceOrigin.CHAT]
+        val state = if (chat != null && (chat.failure != null || chat.phase != VoiceInputPhase.IDLE)) {
+            chat
+        } else {
+            states[VoiceOrigin.RECOVERED] ?: chat
+        }
+        _uiState.update {
+            it.copy(
+                isTranscribing = state?.phase == VoiceInputPhase.TRANSCRIBING,
+                voiceFailure = state?.failure
+            )
         }
     }
 
     /** Refresh available TTS/STT models from the API. */
     fun refreshAudioModels() {
         viewModelScope.launch {
-            val ttsModels = runner.ttsEngine.refreshApiModels()
+            val ttsResult = runner.ttsEngine.refreshApiModelsResult()
             val sttModels = sttEngine.refreshApiModels()
-            runner.ttsModels = ttsModels
-            _uiState.update { it.copy(ttsModels = ttsModels, sttModels = sttModels) }
+            ttsResult.onSuccess { ttsModels ->
+                runner.ttsModels = ttsModels
+                _uiState.update { it.copy(ttsModels = ttsModels, sttModels = sttModels) }
+            }.onFailure {
+                _uiState.update { it.copy(sttModels = sttModels) }
+            }
         }
     }
 
@@ -1050,6 +1359,37 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
      * [runner]; only what needs this screen is let go.
      */
     override fun onCleared() {
+        // The screen is gone but the mic must not stay open. Settle whatever it
+        // was recording into the durable store: closing the screen is not
+        // Cancel, so the audio is kept and the failure card is waiting.
+        chatCapture?.let { capture ->
+            chatCapture = null
+            val stop = sttEngine.stopRecording()
+            if (stop.hasAudio) {
+                val recording = voice.markCaptured(capture, stop.durationMs)
+                voice.fail(
+                    recording,
+                    SttFailures.of(SttFailureType.INTERRUPTED, strings())
+                )
+            } else {
+                voice.fail(
+                    capture.recording,
+                    SttFailures.fromEmptyStop(stop, strings())
+                )
+            }
+        }
+        chatRecognizerRecording?.let { recording ->
+            chatRecognizerRecording = null
+            sttEngine.cancelListening(settings.sttProvider, discardRecording = false)
+            val partial = sttEngine.lastPartialTranscript
+            if (partial.isNotBlank()) {
+                voice.fail(recording, SttFailures.of(SttFailureType.INTERRUPTED, strings()), partial)
+            } else {
+                voice.cancel(recording.id)
+            }
+        }
+        voiceListener?.close()
+        voiceListener = null
         runner.removeObserver(this)
         runner.onUiDetached()
         super.onCleared()
@@ -1077,6 +1417,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
                 activeAgent = defaultAgent,
                 activePersonaId = null,
                 viewingSample = false,
+                ttsFailure = runner.state.value.ttsFailure?.takeIf { f -> f.sessionId == null || f.sessionId == newId },
                 activity = null,
                 subAgentRunning = null,
                 subAgentCurrentAction = null
@@ -1125,6 +1466,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
                     activePersonaId = session.personaId,
                     viewingSample = session.isSample,
                     messages = shown,
+                    ttsFailure = runner.state.value.ttsFailure?.takeIf { f ->
+                        f.sessionId == null || f.sessionId == session.id
+                    },
                     // Clear engine-scoped transient UI for the viewed (non-running) chat.
                     activity = null,
                     subAgentRunning = null,
@@ -1503,6 +1847,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
          * otherwise overlay every multi-send chat test on fresh installs.
          */
         const val KEY_NOTIFICATION_PERMISSION_ASKED = "chat_notification_permission_asked"
+
+        /** Stored model label for Android-recognizer sessions, which have no model to choose. */
+        private const val ANDROID_RECOGNIZER_MODEL = "android-speech-recognizer"
     }
 }
 

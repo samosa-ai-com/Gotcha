@@ -44,46 +44,67 @@ Alternatively, set `ANDROID_HOME` in your environment and skip the file.
 
 If sync succeeds, `app` appears as a run configuration in the toolbar.
 
-### Samosa endpoints (optional, developers only)
+### Samosa endpoints (required for APK/AAB builds)
 
-This repository ships with **inert placeholder endpoints**, so a fresh checkout
-builds and runs but cannot reach the Samosa backend — "Samosa AI" sign-in will
-not work until you supply real values. Everything else, including the
-OpenAI-compatible provider flow, works out of the box.
+This repository ships with **inert placeholder defaults** so a public checkout
+never embeds private endpoints. Placeholder/default values produce a **broken
+APK** (for example, DNS failures when refreshing Samosa AI audio models or
+signing in), so Gradle **fails fast before compiling or packaging** debug,
+release, bundle, install, and connected-test builds when required values are
+blank, malformed, or still set to reserved/example placeholders (`*.example`,
+`example.com`/`.net`/`.org`, `.invalid`, `YOUR_*`, `<...>`).
+
+Unit tests (`testDebugUnitTest`), `detekt`, and `lintDebug` do not depend on
+the guard, so a fresh checkout can still run checks without backend config.
 
 These build-time values control it:
 
-| Variable | Placeholder | What it is |
-|---|---|---|
-| `SAMOSA_API_URL` | `https://api.samosa-ai.example` | API root, **no** trailing slash. `/v1/` and the auth root are derived from it. |
-| `SAMOSA_DASHBOARD_URL` | `https://dashboard.samosa-ai.com` | The Samosa account website: where sign-in happens and what "Manage account" and "Add credits" open |
-| `SAMOSA_DASHBOARD_SIGN_IN` | `true` | `true`: sign in on the account website, with "Use Google instead" as a fallback. `false`: Google sign-in only |
-| `SAMOSA_SKILL_HOST` | `samosa-ai.example` | Host allowed for community-skill imports |
-| `SAMOSA_WEB_CLIENT_ID` | `YOUR_GOOGLE_WEB_CLIENT_ID.…` | Google **WEB** OAuth client ID (not the Android one), used by the Google fallback |
+| Variable | Default | Required? | What it is |
+|---|---|---|---|
+| `SAMOSA_API_URL` | `https://api.samosa-ai.example` | All APK/AAB builds | API root, **no** trailing slash. `/v1/` and the auth root are derived from it. (`http://localhost:<port>` is allowed for local dev.) |
+| `SAMOSA_SKILL_HOST` | `samosa-ai.example` | All APK/AAB builds | Bare hostname allowed for community-skill imports (no scheme or path) |
+| `SAMOSA_WEB_CLIENT_ID` | `YOUR_GOOGLE_WEB_CLIENT_ID.…` | Non-`-Pfdroid` builds | Google **WEB** OAuth client ID (not the Android one), used by the Google fallback. Skipped on `-Pfdroid` builds |
+| `SAMOSA_DASHBOARD_URL` | `https://dashboard.samosa-ai.com` | Optional (validated if overridden) | The Samosa account website: where sign-in happens and what "Manage account" and "Add credits" open |
+| `SAMOSA_DASHBOARD_SIGN_IN` | `true` | Optional | `true`: sign in on the account website, with "Use Google instead" as a fallback. `false`: Google sign-in only |
 
 How the website sign-in works, and how to test it against a local backend, is
 in [`samosa-sign-in.md`](samosa-sign-in.md).
 
-Supply them either way — environment variables take precedence, so CI can
+Start from [`local.properties.example`](../local.properties.example)
+(`cp local.properties.example local.properties`) or export environment variables.
+Environment variables take precedence over `local.properties`, so CI can
 override a developer's file:
 
 ```bash
 # Option A — environment (per shell, nothing on disk)
-export SAMOSA_API_URL="https://api.example.com"
-export SAMOSA_SKILL_HOST="example.com"
-export SAMOSA_WEB_CLIENT_ID="1234567890-abcdef.apps.googleusercontent.com"
+export SAMOSA_API_URL="<your-samosa-api-url>"
+export SAMOSA_SKILL_HOST="<your-samosa-skill-host>"
+export SAMOSA_WEB_CLIENT_ID="<your-google-web-client-id>.apps.googleusercontent.com"
 ./gradlew installDebug
 ```
 
 ```properties
 # Option B — local.properties at the repo root (gitignored, persists across shells)
-SAMOSA_API_URL=https://api.example.com
-SAMOSA_SKILL_HOST=example.com
-SAMOSA_WEB_CLIENT_ID=1234567890-abcdef.apps.googleusercontent.com
+SAMOSA_API_URL=<your-samosa-api-url>
+SAMOSA_SKILL_HOST=<your-samosa-skill-host>
+SAMOSA_WEB_CLIENT_ID=<your-google-web-client-id>.apps.googleusercontent.com
 ```
 
-They are read in `app/build.gradle.kts` and exposed as `BuildConfig.SAMOSA_*`.
-Changing either source triggers a rebuild of `BuildConfig` automatically.
+They are read in `app/build.gradle.kts`, validated by `verify<Variant>SamosaConfig`,
+and exposed as `BuildConfig.SAMOSA_*`. Changing either source triggers a rebuild
+of `BuildConfig` automatically.
+
+For CI, sample, or local OpenAI-compatible-only builds that intentionally do
+not connect to Samosa AI, pass the explicit command-line opt-out (Gradle logs a
+warning listing the placeholder/missing fields):
+
+```bash
+./gradlew assembleDebug -PallowPlaceholderSamosaConfig=true
+```
+
+Do not ship an APK built with `-PallowPlaceholderSamosaConfig=true` to Samosa AI
+users. The guard itself can be exercised with
+`testing/scripts/test_samosa_config_guard.sh`.
 
 > **Never commit real values.** `local.properties` is gitignored and the
 > generated `BuildConfig.java` lives under `app/build/`, which is also ignored —

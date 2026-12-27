@@ -1,0 +1,71 @@
+# Copy to `local.properties` at the repo root (gitignored) and fill in real values.
+# NEVER commit `local.properties` or real secrets/endpoint values.
+#
+# In a .properties file, keep `#` at the start of its own line — a `#` mid-line
+# is treated as part of the value, not a comment.
+#
+# Environment variables take precedence over values in `local.properties`, so CI
+# and one-off shell invocations can override this file.
+#
+# WARNING: APK/AAB assembly (debug, release, bundle, install, connected tests)
+# fails fast if required SAMOSA_* values below are blank, malformed, or still set
+# to reserved/example placeholders (*.example, example.com/.net/.org, .invalid,
+# YOUR_*). Placeholder defaults produce a broken APK (for example, DNS failures
+# when refreshing Samosa AI audio models or signing in).
+#
+# For CI, sample, or local OpenAI-compatible-only builds that intentionally do
+# not connect to Samosa AI, pass -PallowPlaceholderSamosaConfig=true on the Gradle
+# command line instead of committing fake values.
+
+# --- Android SDK (or export ANDROID_HOME) ---
+# Linux:
+#sdk.dir=/home/you/Android/Sdk
+# macOS:
+#sdk.dir=/Users/you/Library/Android/sdk
+# Windows:
+#sdk.dir=C\:\\Users\\you\\AppData\\Local\\Android\\Sdk
+
+# --- Required Samosa AI build configuration ---
+# API origin with no trailing slash (http://localhost:<port> is allowed for local dev).
+# Required for all APK/AAB builds (GitHub and -Pfdroid).
+#SAMOSA_API_URL=
+
+# Bare hostname allowed for community skill imports (no scheme or path).
+# Required for all APK/AAB builds (GitHub and -Pfdroid).
+#SAMOSA_SKILL_HOST=
+
+# Google WEB OAuth client ID (not the Android client ID).
+# Required for GitHub (non--Pfdroid) APK/AAB builds; skipped when building with -Pfdroid.
+#SAMOSA_WEB_CLIENT_ID=
+
+# --- Optional Samosa AI overrides ---
+# Account website origin. Defaults to https://dashboard.samosa-ai.com when unset.
+#SAMOSA_DASHBOARD_URL=
+# true = website sign-in with Google fallback (default); false = Google sign-in only.
+#SAMOSA_DASHBOARD_SIGN_IN=true
+# Debug only; defaults to false for real backends, true for placeholder. Release pins false.
+#SAMOSA_SKIP_TIER_CHECK=
+# Developer LAN host placeholder for local STT/TTS URLs. Defaults to 10.0.2.2.
+#DEV_LAN_HOST=10.0.2.2
+
+# --- Optional feedback, telemetry, and influencer program ---
+# Leave blank/unset to keep these features disabled (no-op).
+#FEEDBACK_FORM_URL=
+#FEEDBACK_ENTRY_USER_ID=
+#FEEDBACK_ENTRY_APP_VERSION=
+#FEEDBACK_ENTRY_DEVICE_MODEL=
+#FEEDBACK_ENTRY_ANDROID_VERSION=
+#FEEDBACK_ENTRY_USAGE_STATS=
+#FEEDBACK_ENTRY_CHAT_LOG=
+#TELEMETRY_URL=
+#TELEMETRY_KEY=
+#INFLUENCER_FORM_URL=
+#INFLUENCER_ENTRY_EMAIL=
+
+# --- Optional release signing ---
+#RELEASE_STORE_FILE=
+#RELEASE_STORE_PASSWORD=
+#RELEASE_KEY_ALIAS=
+#RELEASE_KEY_PASSWORD=
+# Set to true only to explicitly allow debug-signing a keyless release build.
+#ALLOW_DEBUG_SIGNED_RELEASE=false

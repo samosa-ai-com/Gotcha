@@ -208,6 +208,98 @@ class PodcastAudioTest {
         assertEquals(700L, PodcastAudio.wavInfo(PodcastAudio.appendSilence(speech, 200)!!)!!.durationMs)
     }
 
+    @Test(timeout = 2_000)
+    fun `hostile chunk sizes never wrap to zero or hang wavInfo or appendSilence`() {
+        val hostileSizes = listOf(
+            0xFFFFFFF8.toInt(),
+            0xFFFFFFF7.toInt(),
+            0xFFFFFFFF.toInt(),
+            0x7FFFFFF8,
+            0x80000000.toInt()
+        )
+        for (size in hostileSizes) {
+            val badLeading = buildWavWithChunk("JUNK", size, ByteArray(16))
+            assertNull("leading JUNK size=${Integer.toHexString(size)}", PodcastAudio.wavInfo(badLeading))
+            assertNull(
+                "appendSilence JUNK size=${Integer.toHexString(size)}",
+                PodcastAudio.appendSilence(badLeading, 100)
+            )
+
+            if (size != 0xFFFFFFFF.toInt()) {
+                val badData = buildWav(
+                    sampleRate = 24_000,
+                    channels = 1,
+                    bitsPerSample = 16,
+                    dataBytes = 4800,
+                    declaredDataSize = size
+                )
+                assertNull("data size=${Integer.toHexString(size)}", PodcastAudio.wavInfo(badData))
+                assertNull(
+                    "appendSilence data size=${Integer.toHexString(size)}",
+                    PodcastAudio.appendSilence(badData, 100)
+                )
+            }
+        }
+        // Streamed WAV declaring 0xFFFFFFFF on the data chunk remains supported.
+        val streamed = buildWav(
+            sampleRate = 24_000,
+            channels = 1,
+            bitsPerSample = 16,
+            dataBytes = 24_000,
+            declaredDataSize = 0xFFFFFFFF.toInt()
+        )
+        assertEquals(500L, PodcastAudio.wavInfo(streamed)!!.durationMs)
+        assertEquals(700L, PodcastAudio.wavInfo(PodcastAudio.appendSilence(streamed, 200)!!)!!.durationMs)
+    }
+
+    @Test(timeout = 2_000)
+    fun `deterministic malformed WAV fuzzing always terminates safely`() {
+        val rng = kotlin.random.Random(42)
+        repeat(250) {
+            val size = rng.nextInt(0, 128)
+            val bytes = ByteArray(size) { rng.nextInt(256).toByte() }
+            if (size >= 12) {
+                "RIFF".toByteArray(Charsets.US_ASCII).copyInto(bytes, 0)
+                "WAVE".toByteArray(Charsets.US_ASCII).copyInto(bytes, 8)
+            }
+            if (size >= 20 && rng.nextBoolean()) {
+                val tag = if (rng.nextBoolean()) "fmt " else "JUNK"
+                tag.toByteArray(Charsets.US_ASCII).copyInto(bytes, 12)
+                val hostile = listOf(0xFFFFFFF8.toInt(), 0xFFFFFFF7.toInt(), 0xFFFFFFFF.toInt(), rng.nextInt())
+                    .random(rng)
+                repeat(4) { i -> bytes[16 + i] = ((hostile shr (8 * i)) and 0xFF).toByte() }
+            }
+            // Must terminate quickly without throwing.
+            PodcastAudio.wavInfo(bytes)
+            PodcastAudio.appendSilence(bytes, 100)
+        }
+    }
+
+    private fun buildWavWithChunk(tag: String, chunkSize: Int, payload: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        fun ascii(s: String) = out.write(s.toByteArray(Charsets.US_ASCII))
+        fun le32(v: Int) = repeat(4) { out.write((v shr (8 * it)) and 0xFF) }
+        fun le16(v: Int) = repeat(2) { out.write((v shr (8 * it)) and 0xFF) }
+        ascii("RIFF")
+        le32(0)
+        ascii("WAVE")
+        ascii(tag)
+        le32(chunkSize)
+        out.write(payload)
+        ascii("fmt ")
+        le32(16)
+        le16(1)
+        le16(1)
+        le32(24_000)
+        le32(48_000)
+        le16(2)
+        le16(16)
+        ascii("data")
+        le32(32)
+        out.write(ByteArray(32))
+        return out.toByteArray()
+    }
+
     // ---- synthetic WAV builder ----
 
     @Suppress("LongParameterList")

@@ -45,8 +45,8 @@ class NavigatorPermissionTest {
 
     @Test
     fun `a step that needs a grant ends the run and carries the marker up`() = runTest {
-        // Up front the service reads as running; by the first tap it is gone
-        // (as it is under Robolectric), so `tap` is withheld with its marker.
+        // Supply a stable observation. The real executor sees that Robolectric has
+        // no bound service and withholds the tap with its permission marker.
         server.enqueue(
             MockResponse().setBody(
                 """{"choices":[{"message":{"role":"assistant","tool_calls":[
@@ -65,7 +65,9 @@ class NavigatorPermissionTest {
                 model = "gpt-4o"
             ),
             task = "open the settings screen",
-            accessibilityState = { AccessibilityState.AVAILABLE }
+            accessibilityState = { AccessibilityState.AVAILABLE },
+            readScreen = { navigatorObservation(it) },
+            capture = { _, _ -> null }
         ).run()
 
         assertEquals("the run should stop at the step that hit the gap", 1, server.requestCount)

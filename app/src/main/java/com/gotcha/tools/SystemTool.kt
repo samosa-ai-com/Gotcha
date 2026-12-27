@@ -187,13 +187,19 @@ class SystemTool(
                 } catch (_: Exception) { packageName }
                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(launch)
-                return ToolResult.ok("Launched $label.")
+                return ToolResult.ok("Requested launch of $label.").copy(launchedPackage = packageName)
             }
             // Fuzzy fallback: match against installed app labels.
             val query = packageName.lowercase()
-            val match = pm.getInstalledApplications(0).firstOrNull {
+            val matches = pm.getInstalledApplications(0).filter {
                 pm.getApplicationLabel(it).toString().lowercase().contains(query) ||
                     it.packageName.lowercase().contains(query)
+            }.filter { pm.getLaunchIntentForPackage(it.packageName) != null }
+            val exact = matches.filter { pm.getApplicationLabel(it).toString().equals(packageName, ignoreCase = true) }
+            val match = exact.singleOrNull() ?: matches.singleOrNull()
+            if (match == null && matches.size > 1) {
+                return ToolResult.error("Multiple launchable apps match '$packageName'. Use an exact package name.")
+                    .copy(appLaunchFailed = true)
             }
             if (match != null) {
                 val intent = pm.getLaunchIntentForPackage(match.packageName)
@@ -201,15 +207,15 @@ class SystemTool(
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(intent)
                     return ToolResult.ok(
-                        "Launched ${pm.getApplicationLabel(match)} (${match.packageName})."
-                    )
+                        "Requested launch of ${pm.getApplicationLabel(match)} (${match.packageName})."
+                    ).copy(launchedPackage = match.packageName)
                 }
             }
             ToolResult.error(
                 "No launchable app found matching '$packageName'. You may use list_installed_apps to find the correct name or package name."
-            )
+            ).copy(appLaunchFailed = true)
         } catch (e: Exception) {
-            ToolResult.error("Could not open app: ${e.message}")
+            ToolResult.error("Could not open app: ${e.message}").copy(appLaunchFailed = true)
         }
     }
 

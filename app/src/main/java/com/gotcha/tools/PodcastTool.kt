@@ -6,10 +6,14 @@ import com.gotcha.audio.AudioModel
 import com.gotcha.audio.AudioProvider
 import com.gotcha.audio.ModelCategory
 import com.gotcha.audio.SpeechTextSanitizer
+import com.gotcha.audio.TtsFailures
 import com.gotcha.data.GotchaStorage
 import com.gotcha.data.Settings
 import com.gotcha.data.SettingsRepository
+import com.gotcha.i18n.stringLookup
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import kotlin.coroutines.coroutineContext
 
@@ -52,11 +56,19 @@ class PodcastTool(
     /** The two calls synthesis needs from the TTS API, extracted for tests. */
     interface TtsBackend {
         fun listModels(): List<AudioModel>
+        fun listModelsResult(): Result<List<AudioModel>> = try {
+            Result.success(listModels())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
         fun synthesize(text: String, model: String, voice: String): Result<ByteArray>
     }
 
     private class ApiTtsBackend(private val api: AudioApi) : TtsBackend {
         override fun listModels(): List<AudioModel> = api.listAudioModels()
+        override fun listModelsResult(): Result<List<AudioModel>> = api.listAudioModelsResult()
         override fun synthesize(text: String, model: String, voice: String): Result<ByteArray> =
             api.synthesize(text, model, voice)
     }
@@ -161,6 +173,7 @@ class PodcastTool(
     /** Everything one synthesis run carries between its stages. */
     private data class SynthesisJob(
         val backend: TtsBackend,
+        val provider: AudioProvider,
         val turns: List<Turn>,
         val tempDir: File,
         val destination: File,
@@ -192,13 +205,16 @@ class PodcastTool(
         scriptError(text.length, emptyText = text.isBlank())?.let { return it }
 
         val backend = ttsBackendFactory(settings.effectiveTtsBaseUrl, settings.effectiveTtsApiKey)
-        val resolvedVoice = resolveVoice(voice, settings.ttsVoice, backend, resolvedModel)
-            ?: return noVoiceResolvable(resolvedModel)
+        var modelListError: String? = null
+        val resolvedVoice = resolveVoice(voice, settings.ttsVoice, backend, resolvedModel, settings.ttsProvider) {
+            modelListError = it
+        } ?: return noVoiceResolvable(resolvedModel, modelListError)
 
         val segments = PodcastAudio.chunk(text, MAX_CHUNK_CHARS)
             .map { SpeechSegment(it, resolvedModel, resolvedVoice) }
         return runJob(
             backend = backend,
+            provider = settings.ttsProvider,
             turns = listOf(Turn(segments, pauseAfterMs = 0L)),
             outputName = outputName,
             requestedFormat = requestedFormat,
@@ -239,8 +255,16 @@ class PodcastTool(
         scriptError(turns.sumOf { it.text.length }, emptyText = turns.isEmpty())?.let { return it }
 
         val backend = ttsBackendFactory(settings.effectiveTtsBaseUrl, settings.effectiveTtsApiKey)
-        val voiceA = resolveVoice(hostAVoice, settings.podcastHostAVoice.ifBlank { settings.ttsVoice }, backend, modelA)
-            ?: return noVoiceResolvable(modelA)
+        var modelListError: String? = null
+        val voiceA = resolveVoice(
+            hostAVoice,
+            settings.podcastHostAVoice.ifBlank { settings.ttsVoice },
+            backend,
+            modelA,
+            settings.ttsProvider
+        ) {
+            modelListError = it
+        } ?: return noVoiceResolvable(modelA, modelListError)
         val voiceB = resolveHostBVoice(hostBVoice, settings, backend, modelB, voiceA)
         val sameVoiceNote = if (voiceA == voiceB) {
             " Both hosts ended up with voice '$voiceA' — no second voice could be found automatically; pass " +
@@ -260,6 +284,7 @@ class PodcastTool(
         }
         return runJob(
             backend = backend,
+            provider = settings.ttsProvider,
             turns = spoken,
             outputName = outputName,
             requestedFormat = requestedFormat,
@@ -274,6 +299,7 @@ class PodcastTool(
     @Suppress("ReturnCount", "LongParameterList")
     private suspend fun runJob(
         backend: TtsBackend,
+        provider: AudioProvider,
         turns: List<Turn>,
         outputName: String,
         requestedFormat: String,
@@ -298,7 +324,7 @@ class PodcastTool(
         return try {
             produce(
                 SynthesisJob(
-                    backend = backend, turns = turns, tempDir = tempDir,
+                    backend = backend, provider = provider, turns = turns, tempDir = tempDir,
                     destination = destination, wantMp3 = wantMp3, baseName = baseName,
                     overwrite = overwrite, notes = notes + degradeNote, voiceLabel = voiceLabel
                 )
@@ -320,9 +346,17 @@ class PodcastTool(
                 coroutineContext.ensureActive()
                 index++
                 val bytes = job.backend.synthesize(segment.text, segment.model, segment.voice).getOrElse { e ->
+                    if (e is CancellationException) throw e
+                    val failure = TtsFailures.fromThrowable(e, context.stringLookup(), provider = job.provider)
                     return ToolResult.error(
                         "The TTS request failed on segment $index of $totalSegments: " +
-                            "${e.message?.take(ERROR_DETAIL_CHARS) ?: "no detail"}. Nothing was written."
+                            "${failure.message} Nothing was written."
+                    )
+                }
+                if (bytes.isEmpty()) {
+                    return ToolResult.error(
+                        "The TTS endpoint returned empty audio for segment $index of $totalSegments. " +
+                            "Nothing was written."
                     )
                 }
                 val info = PodcastAudio.wavInfo(bytes) ?: return ToolResult.error(
@@ -499,6 +533,12 @@ class PodcastTool(
                 }
             )
         }
+        if (settings.ttsProvider == AudioProvider.API && settings.effectiveTtsBaseUrl.trim().toHttpUrlOrNull() == null) {
+            return ToolResult.error(
+                "TTS is set to External API but the base URL isn't valid. Ask the user to enter a full " +
+                    "http:// or https:// URL in Settings → Voice and speech → Text-to-Speech, then retry."
+            )
+        }
         return null
     }
 
@@ -537,20 +577,31 @@ class PodcastTool(
             "Settings → Voice and speech → Text-to-Speech."
     )
 
-    private fun noVoiceResolvable(model: String): ToolResult = ToolResult.error(
-        "No TTS voice is set and the API's voice list for '$model' could not be fetched. " +
-            "Pass voice explicitly, or ask the user to pick one in Settings → Voice and speech."
-    )
+    private fun noVoiceResolvable(model: String, fetchError: String? = null): ToolResult {
+        val reason = if (!fetchError.isNullOrBlank()) " ($fetchError)" else ""
+        return ToolResult.error(
+            "No TTS voice is set and the API's voice list for '$model' could not be fetched$reason. " +
+                "Pass voice explicitly, or ask the user to pick one in Settings → Voice and speech."
+        )
+    }
 
     private fun resolveVoice(
         voiceArg: String?,
         configuredVoice: String,
         backend: TtsBackend,
-        model: String
+        model: String,
+        provider: AudioProvider,
+        onError: (String?) -> Unit = {}
     ): String? {
         val explicit = (voiceArg ?: configuredVoice).trim()
         if (explicit.isNotBlank()) return explicit
-        val models = ttsModels(backend)
+        val modelsResult = backend.listModelsResult()
+        modelsResult.exceptionOrNull()?.let { err ->
+            if (err is CancellationException) throw err
+            onError(TtsFailures.fromThrowable(err, context.stringLookup(), provider = provider).message)
+            return null
+        }
+        val models = modelsResult.getOrDefault(emptyList()).filter { it.category == ModelCategory.TTS }
         val target = models.firstOrNull { it.id == model } ?: models.firstOrNull() ?: return null
         // Do not fall back to a hard-coded Samosa voice id when the model's
         // voice list is empty — on a third-party provider that id will not
@@ -580,8 +631,10 @@ class PodcastTool(
     }
 
     private fun ttsModels(backend: TtsBackend): List<AudioModel> =
-        runCatching { backend.listModels() }.getOrDefault(emptyList())
-            .filter { it.category == ModelCategory.TTS }
+        backend.listModelsResult().getOrElse { err ->
+            if (err is CancellationException) throw err
+            emptyList()
+        }.filter { it.category == ModelCategory.TTS }
 
     @Suppress("ReturnCount")
     private fun resolveDestination(baseName: String, extension: String, overwrite: Boolean): Resolved {

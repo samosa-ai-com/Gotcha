@@ -130,6 +130,13 @@ class AgentEngine(
      * unset (chat mode keeps the chat id, which is already stable across turns).
      */
     var promptCacheKey: String? = null
+    private var screenObservation: ScreenPerception.Observation? = null
+    private var presentedScreenObservation: ScreenPerception.Observation? = null
+    private var screenGeneration = 0L
+    private val requestedSpecialAccess = mutableSetOf<String>()
+    private var specialAccessStop: String? = null
+    internal var navigationStartedThisRun = false
+        private set
 
     /**
      * Structured records of completed runs in this session, newest last. Fed to
@@ -250,7 +257,11 @@ class AgentEngine(
                 }
             },
             onBeforeTool = { name, args -> foregroundControl.check(name, args) ?: confirmAfterShellOutput(name, args) },
-            onNavigateApp = { task ->
+            onNavigateApp = { task, leaveOnScreen ->
+                navigationStartedThisRun = true
+                // Save the pending delegation before any external UI effect. The interruption
+                // marker can then warn about an unverified action if the process dies.
+                saveCurrentSession(generateTitle = false)
                 events.onSubAgentUpdate("App Navigation", "starting…")
                 val steps = mutableListOf<SubAgentStepUi>()
                 val session = AppNavigatorSession(
@@ -273,38 +284,56 @@ class AgentEngine(
                             }
                         )
                     },
-                    sessionId = sessionId?.let { "${it}_nav" },
+                    sessionId = (promptCacheKey ?: sessionId)?.let { "${it}_nav" },
                     onCaptureChrome = { hide -> events.onScreenCaptureChrome(hide) },
-                    onScreenReadDone = { events.onScreenReadDone() }
-                )
-                val output = session.run()
-                val stepsEncoded = output.steps.joinToString("\n")
-                events.onSubAgentUpdate(null, null)
-                // Auto-return to our app after navigation completes
-                try {
-                    val pkg = appContext.packageName
-                    val launchIntent = appContext.packageManager.getLaunchIntentForPackage(pkg)
-                    if (launchIntent != null) {
-                        launchIntent.addFlags(
-                            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                                android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        )
-                        appContext.startActivity(launchIntent)
+                    onScreenReadDone = { events.onScreenReadDone() },
+                    onPermission = { marker ->
+                        if (!callMode) returnToGotcha()
+                        if (marker.startsWith("special:")) {
+                            requestSpecialAccessOnce(marker).also { granted ->
+                                if (!granted) specialAccessStop = specialAccessOutcome(marker, granted)
+                            }
+                        } else {
+                            events.awaitPermissionGrant(marker)
+                        }
                     }
-                } catch (_: Exception) { }
+                )
+                screenObservation = null
+                val output = try {
+                    session.run()
+                } finally {
+                    events.onSubAgentUpdate(null, null)
+                }
+                specialAccessStop?.let { stop ->
+                    specialAccessStop = "${output.finalAnswer}\n$stop"
+                }
+                val stepsEncoded = output.steps.joinToString("\n")
+                if (!callMode && !output.keepScreenVisible && (!leaveOnScreen || !output.success)) returnToGotcha()
                 when {
                     // Carry the marker out so the host opens the settings screen.
                     // Dropping it here left the user with prose about a failed
                     // navigation and no way to act on it (issue #76).
                     output.needsPermission != null ->
                         ToolResult.permissionNeeded(output.needsPermission, output.finalAnswer)
-                    !output.success -> ToolResult.error(output.finalAnswer)
+                    !output.success -> ToolResult.error("Navigation ${output.outcome.name.lowercase()}: ${output.finalAnswer}")
                     else -> ToolResult.ok(
                         "TASK_RESULT:App Navigation:$stepsEncoded\n|||\n${output.finalAnswer}"
                     )
                 }
             }
         )
+    }
+
+    private fun returnToGotcha() {
+        try {
+            val intent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName) ?: return
+            intent.addFlags(
+                android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
+            appContext.startActivity(intent)
+        } catch (_: Exception) {
+            // Android may restrict background starts.
+        }
     }
 
     private fun resolveWorkingDir(create: Boolean): java.io.File {
@@ -600,6 +629,10 @@ class AgentEngine(
      * another app the host is told that control is over.
      */
     suspend fun run(agent: AgentMode) {
+        navigationStartedThisRun = false
+        requestedSpecialAccess.clear()
+        specialAccessStop = null
+        screenObservation = null
         foregroundControl.reset()
         toolExecutor.shellOutputGuard.reset()
         try {
@@ -609,6 +642,8 @@ class AgentEngine(
                 events.onForegroundControlChanged(false, foregroundControlApp)
             }
             foregroundControlApp = null
+            screenObservation = null
+            presentedScreenObservation = null
         }
     }
 
@@ -695,6 +730,7 @@ class AgentEngine(
                 add(runContextMessage())
                 addAll(activeSkillsMessages(agent))
             }
+            presentedScreenObservation = screenObservation
             val response = try {
                 llm.chat(
                     messages,
@@ -883,6 +919,7 @@ class AgentEngine(
                             "${call.function.name}: ${result.message}"
                         )
                     }
+                    if (specialAccessStop != null) break
                     // Automatic screenshot injection: when read_screen succeeds,
                     // capture a compressed JPEG screenshot + UI hierarchy + coordinate
                     // contract and inject them as a vision user message so the LLM
@@ -906,6 +943,24 @@ class AgentEngine(
                 // and the provider does not 400 every later turn.
                 sanitizeOrphanedToolCalls(orphanAssistantIdx, orphanExpectedCalls)
                 throw e
+            }
+
+            specialAccessStop?.let { reply ->
+                // Siblings were planned before the permission outcome. Close their
+                // history slots without running them or asking the model to retry.
+                val answered = history.drop(orphanAssistantIdx + 1).mapNotNull { it.toolCallId }.toSet()
+                orphanExpectedCalls.filterNot { it.id in answered }.forEach { skipped ->
+                    history += ChatMessage(
+                        "tool", JsonPrimitive("Skipped because the run stopped for special access."),
+                        toolCallId = skipped.id
+                    )
+                }
+                history += ChatMessage("assistant", JsonPrimitive(reply))
+                events.onUi(MessageKind.ERROR, reply)
+                events.onAssistantReply(reply)
+                emitRunSummary(reply, succeeded = false, end = com.gotcha.telemetry.RunEnd.STUCK)
+                saveCurrentSession(generateTitle = false)
+                return
             }
 
             // finish_task: the model's explicit "done" signal. Without it the only
@@ -954,11 +1009,8 @@ class AgentEngine(
 
             // Delegation guard, for the loop the signature guard structurally
             // cannot see. task/navigate_app hand the whole job to a sub-agent and
-            // return a prose report; navigate_app additionally re-launches Gotcha,
-            // so the screen the sub-agent left behind is gone by the time the model
-            // reads the report. A model that wants to verify has nothing to look at
-            // and re-delegates a reworded copy of the same task — different bytes
-            // every round, so repeatedRoundCount never climbs.
+            // return reports. A model may re-delegate a reworded copy of the same
+            // task, so repeatedRoundCount never climbs.
             if (toolCalls.all { it.function.name in ToolRegistry.delegationTools }) {
                 consecutiveDelegationRounds++
                 // At least 2, so one delegation always gets to run and be reported.
@@ -1549,26 +1601,7 @@ class AgentEngine(
         )
     }
 
-    /**
-     * Handles a tool result that failed for want of a permission, at the moment
-     * the tool reached for it (issue #79 — permissions used to be demanded in a
-     * burst at first launch, before the user had asked for anything).
-     *
-     * Both kinds end with one retry when the grant lands, so it does not come a
-     * beat too late, after the model has already been told the call failed. A
-     * special access ("special:*") lives on a Settings screen the host deep-links
-     * to: the marker is emitted and the host waits for the grant itself, or for
-     * the user to come back without it. A runtime permission can be granted then
-     * and there, so the host is asked to explain and request it.
-     *
-     * Anything other than a grant (declined, no Activity to ask from, a host
-     * that cannot ask at all) returns [result] untouched.
-     *
-     * `task` and `navigate_app` are not retried: each is a whole run of steps,
-     * and replaying one repeats whatever it already did (a message typed, a
-     * button pressed). The model is told the grant landed and decides whether
-     * to call it again (issue #133).
-     */
+    /** Runtime grants may retry a leaf call. Special access always ends the blocked run. */
     private suspend fun resolveMissingPermission(
         call: ToolCall,
         agent: AgentMode,
@@ -1579,30 +1612,35 @@ class AgentEngine(
             return resolvePermission(result) {
                 ToolResult.error(
                     "${result.message}\nThe user has now granted ${result.needsPermission}. " +
-                        "Call $name again to carry on from where it stopped."
+                        "A previous action may already have taken effect. Re-observe and verify progress before proposing another action."
                 )
             }
         }
         return resolvePermission(result) { executeCall(call, agent) }
     }
 
-    /**
-     * The ask behind [resolveMissingPermission], shared with the sub-agent and
-     * navigator sessions so a tool they run reaches the same prompt the main
-     * agent's tools do (issue #133). [retry] runs only after a runtime grant.
-     */
+    private suspend fun requestSpecialAccessOnce(marker: String): Boolean =
+        requestedSpecialAccess.add(marker) && events.requestSpecialAccess(marker)
+
+    private fun specialAccessOutcome(marker: String, granted: Boolean): String {
+        val label = marker.removePrefix("special:").replace('_', ' ').replaceFirstChar { it.uppercase() }
+        return if (granted) {
+            "$label is now granted. The blocked action was not run. Ask again to continue."
+        } else {
+            "$label was not granted. The blocked action was not run. Enable it in Settings, then ask again."
+        }
+    }
+
     private suspend fun resolvePermission(
         result: ToolResult,
         retry: suspend () -> ToolResult
     ): ToolResult {
         val permission = result.needsPermission ?: return result
         if (permission.startsWith("special:")) {
-            // Special access is granted on a system Settings screen, so there is
-            // no dialog callback. Open it, then block until the grant is actually
-            // in place (or the timeout) — returning to the app proves nothing,
-            // and the app is still in front when we get here.
-            events.onPermissionRequest(permission)
-            return if (events.awaitSpecialAccessGrant(permission)) retry() else result
+            val outcome = specialAccessOutcome(permission, requestSpecialAccessOnce(permission))
+            specialAccessStop = outcome
+            // Keep the marker for callers that must stop the remaining calls in a batch.
+            return result.copy(message = "${result.message}\n$outcome")
         }
         return if (events.awaitPermissionGrant(permission)) retry() else result
     }
@@ -1618,8 +1656,11 @@ class AgentEngine(
             call.function.name,
             args,
             agent,
-            hiddenTools = hiddenTools()
-        )
+            hiddenTools = hiddenTools(),
+            observation = screenObservation?.takeIf { it === presentedScreenObservation }
+        ).also { result ->
+            if (call.function.name in SCREEN_MUTATIONS || !result.success) screenObservation = null
+        }
     }
 
     /**
@@ -2140,7 +2181,8 @@ class AgentEngine(
             history += ChatMessage(
                 role = "tool",
                 content = JsonPrimitive(
-                    "Cancelled: agent was interrupted by the user before this tool completed."
+                    "Cancelled: agent was interrupted before this tool completed. " +
+                        "The action may already have taken effect. Verify before retrying."
                 ),
                 toolCallId = call.id
             )
@@ -2159,29 +2201,13 @@ class AgentEngine(
         }
     }
 
-    /**
-     * Capture a screenshot via the `screencap -p` shell command, compressed as JPEG.
-     * Returns a [ScreenPerception.CompressedScreenshot] with base64 data, or null on failure.
-     */
-    private suspend fun captureCompressedScreenshot(
-        drawGrid: Boolean = true
-    ): ScreenPerception.CompressedScreenshot? {
-        val saveDir = GotchaStorage.subdir(workingDir(), GotchaStorage.Kind.DEBUG)
-        return ScreenPerception.compressScreenshot(drawGrid = drawGrid, saveDir = saveDir)
-    }
-
-    /**
-     * Capture a full-resolution screenshot (uncompressed PNG).
-     * Used by read_screen_raw for maximum visual detail.
-     */
+    /** Captures the original display resolution as PNG for read_screen_raw. */
     private suspend fun captureFullResScreenshot(): ScreenPerception.CompressedScreenshot? {
-        val saveDir = GotchaStorage.subdir(workingDir(), GotchaStorage.Kind.DEBUG)
         return ScreenPerception.compressScreenshot(
             maxDimension = 0,
             drawGrid = false,
             format = android.graphics.Bitmap.CompressFormat.PNG,
-            quality = 100,
-            saveDir = saveDir
+            quality = 100
         )
     }
 
@@ -2190,44 +2216,68 @@ class AgentEngine(
      * read_screen call and injects them as a vision user message so the LLM
      * can "see" the screen alongside structured element data.
      */
-    internal suspend fun injectReadScreenObservation() {
-        GotchaLog.d("ScreenCapture") { "read_screen auto-injection: calling captureCompressedScreenshot()" }
-        val uiTree = ScreenPerception.buildUiHierarchyText()
-        val screenshot = try {
+    internal suspend fun injectReadScreenObservation(
+        observe: (Long) -> ScreenPerception.Observation? = { ScreenPerception.observe(it) },
+        capture: suspend (ScreenPerception.Observation?, (Int) -> Unit) -> ScreenPerception.CompressedScreenshot? =
+            { observation, onFailure ->
+                ScreenPerception.compressScreenshot(
+                    drawGrid = true,
+                    observation = observation,
+                    onCaptureFailure = onFailure
+                )
+            }
+    ) {
+        GotchaLog.d("ScreenCapture") { "Capturing a screen observation for read_screen" }
+        screenObservation = null
+        var observed: ScreenPerception.Observation? = null
+        var screenshot: ScreenPerception.CompressedScreenshot? = null
+        var secureWindow = false
+        try {
             events.onScreenCaptureChrome(true)
-            delay(SCREEN_CAPTURE_SETTLE_MS) // chrome vanishes before the frame is captured
-            captureCompressedScreenshot()
+            delay(SCREEN_CAPTURE_SETTLE_MS)
+            var attempts = 0
+            while (attempts < 2) {
+                attempts++
+                val before = observe(++screenGeneration)
+                val frame = capture(before) { error ->
+                    secureWindow = error == android.accessibilityservice.AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
+                }
+                if (secureWindow) break
+                val after = observe(screenGeneration)
+                if (before?.matches(after) == true || (before == null && after == null)) {
+                    observed = before
+                    screenshot = frame
+                    break
+                }
+                // A fresh hierarchy is useful even when the frame could not be paired.
+                observed = after
+            }
         } finally {
             events.onScreenCaptureChrome(false)
         }
-        GotchaLog.d("ScreenCapture") { "read_screen auto-injection: screenshot=${screenshot != null}" }
-        // The accessibility text read happened regardless of screenshot success —
-        // signal the host so it can flash the "screen was read" feedback.
         events.onScreenReadDone()
-        if (screenshot != null) {
-            val observationText = ScreenPerception.buildObservationText(screenshot, uiTree)
-            val visionMsg = visionUserMessage(observationText, screenshot.base64, "jpeg")
-            history.add(visionMsg)
-            events.onUi(MessageKind.ASSISTANT, "[Screenshot captured for visual context]")
-            GotchaLog.d("ScreenCapture") {
-                "read_screen auto-injection: vision message added, base64 length=${screenshot.base64.length}"
-            }
-        } else {
-            android.util.Log.e(
-                "ScreenCapture",
-                "read_screen auto-injection: screenshot was null — no vision message added"
+        if (secureWindow) return
+        screenObservation = observed
+        val frame = screenshot
+        val text = observed?.let { ScreenPerception.buildObservationText(frame, it) }
+        if (frame != null) {
+            history += visionUserMessage(
+                text ?: "[Screen State] Screenshot only. Indexed targets are unavailable.",
+                frame.base64,
+                frame.format
             )
-            // If MediaProjection consent hasn't been granted, request it
+            events.onUi(MessageKind.ASSISTANT, "[Screenshot captured for visual context]")
+        } else {
+            if (text != null) history += ChatMessage("user", JsonPrimitive(text))
             if (ScreenPerception.mediaProjectionResultData == null) {
-                events.onPermissionRequest("special:screenshot_consent")
+                events.onPermissionRequest(
+                    "special:screenshot_consent"
+                )
             }
         }
     }
 
-    /**
-     * Captures a full-resolution PNG screenshot after read_screen_raw,
-     * saves it to the working directory, and injects it as a vision message.
-     */
+    /** Captures a full-resolution PNG and attaches it to the current turn. */
     internal suspend fun injectFullResScreenshot(result: ToolResult) {
         val captured = try {
             events.onScreenCaptureChrome(true)
@@ -2270,6 +2320,11 @@ class AgentEngine(
     }
 
     companion object {
+        private val SCREEN_MUTATIONS = setOf(
+            "tap", "tap_index", "long_press", "long_press_index", "swipe", "input_text",
+            "press_key", "global_action", "open_app", "open_setting", "navigate_app", "task"
+        )
+
         /** Tools that run many steps of their own; see [resolveMissingPermission]. */
         private val REPLAYING_TOOLS = setOf("task", "navigate_app")
 

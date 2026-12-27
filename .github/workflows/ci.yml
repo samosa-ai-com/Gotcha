@@ -152,16 +152,20 @@ jobs:
       - name: Android Lint
         run: ./gradlew :app:lintDebug --stacktrace
 
+      # CI has no Samosa backend secrets; opt out of the placeholder guard here
+      # only to verify compilation and packaging. release.yml builds without it.
       - name: Assemble debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+        run: ./gradlew :app:assembleDebug -PallowPlaceholderSamosaConfig=true --stacktrace
 
 
       # The F-Droid build (docs/FDROID.md): -Pfdroid leaves out ML Kit, Google
       # sign-in, ONNX Runtime, the self-updater and Gotcha Shell. Built and
       # scanned on every run, so a change that breaks it (a new Google
       # dependency, say) fails here instead of in F-Droid's next build.
+      # F-Droid's recipe and release.yml supply SAMOSA_API_URL/SAMOSA_SKILL_HOST
+      # and build without -PallowPlaceholderSamosaConfig=true.
       - name: Assemble F-Droid debug APK
-        run: ./gradlew :app:assembleDebug -Pfdroid --stacktrace
+        run: ./gradlew :app:assembleDebug -Pfdroid -PallowPlaceholderSamosaConfig=true --stacktrace
 
       # fdroidserver's own scanner, the check F-Droid runs on its build server.
       # Installed into a throwaway venv so the runner's Python stays untouched.
@@ -292,7 +296,7 @@ jobs:
           force-avd-creation: false
           disable-animations: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: ./gradlew :app:connectedDebugAndroidTest --stacktrace
+          script: ./gradlew :app:connectedDebugAndroidTest -PallowPlaceholderSamosaConfig=true --stacktrace
 
       - name: Upload instrumented test reports
         if: always()
@@ -424,7 +428,7 @@ jobs:
           force-avd-creation: false
           disable-animations: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: ./gradlew :app:connectedDebugAndroidTest --stacktrace
+          script: ./gradlew :app:connectedDebugAndroidTest -PallowPlaceholderSamosaConfig=true --stacktrace
 
       - name: Upload instrumented test reports
         if: always()

@@ -42,8 +42,11 @@ import com.gotcha.agent.ChatTransferState
 import com.gotcha.agent.ChatViewModel
 import com.gotcha.audio.AudioApi
 import com.gotcha.audio.AudioModel
+import com.gotcha.audio.AudioModelDiscoveryResult
 import com.gotcha.audio.AudioProvider
 import com.gotcha.audio.ModelCategory
+import com.gotcha.audio.SttFailures
+import com.gotcha.audio.TtsFailures
 import com.gotcha.auth.GoogleSignIn
 import com.gotcha.auth.ReferralClipboardHelper
 import com.gotcha.auth.SamosaAuthManager
@@ -130,6 +133,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import android.provider.Settings as AndroidSettings
 
 enum class Route { HOME, SETTINGS, CONNECTORS, ACCOUNT, INBOX, CHAT_ASSETS, SCHEDULED, SECOND_BRAIN }
@@ -212,6 +216,7 @@ class MainActivity : ComponentActivity() {
 
     /** Set when an update notification (or its inbox entry) is tapped: Settings ▸ About, checking (issue #126). */
     private var openUpdateRequested by mutableStateOf(false)
+    private var openSpeechSettingsRequested by mutableStateOf(false)
 
     /** Gotcha's own notification history: the inbox, its unread count, per-chat privacy (issue #100). */
     private val localNotificationStore by lazy { LocalNotificationStore(applicationContext) }
@@ -772,6 +777,10 @@ class MainActivity : ComponentActivity() {
             openUpdateRequested = true
             intent.removeExtra(LocalNotifier.EXTRA_OPEN_UPDATE)
         }
+        if (intent?.getBooleanExtra(EXTRA_OPEN_SPEECH_SETTINGS, false) == true) {
+            openSpeechSettingsRequested = true
+            intent.removeExtra(EXTRA_OPEN_SPEECH_SETTINGS)
+        }
         intent?.getStringExtra(LocalNotificationStore.EXTRA_INBOX_ENTRY_ID)?.let { entryId ->
             intent.removeExtra(LocalNotificationStore.EXTRA_INBOX_ENTRY_ID)
             lifecycleScope.launch(Dispatchers.IO) {
@@ -1243,6 +1252,15 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        LaunchedEffect(openSpeechSettingsRequested) {
+            if (openSpeechSettingsRequested) {
+                currentRoute = Route.SETTINGS
+                settingsPage = SettingsPage.SPEECH
+                settingsHighlight = null
+                openSpeechSettingsRequested = false
+            }
+        }
+
         // Honor the assistive ball's "Open Chat" option.
         LaunchedEffect(openChatRequested) {
             if (openChatRequested) {
@@ -1353,6 +1371,7 @@ class MainActivity : ComponentActivity() {
                             ).clearCache()
                         },
                         onClearDebugScreenshots = {
+                            com.gotcha.tools.ScreenPerception.clearNavigationDebugFrames(this@MainActivity)
                             com.gotcha.data.GotchaStorage.chatsRoot().listFiles()?.forEach { chatDir ->
                                 java.io.File(chatDir, ".debug").deleteRecursively()
                             }
@@ -1364,40 +1383,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onRefreshAudioModels = { s ->
                             withContext(Dispatchers.IO) {
-                                val ttsBase = s.effectiveTtsBaseUrl
-                                val sttBase = s.effectiveSttBaseUrl
-                                if (ttsBase.isBlank() && sttBase.isBlank()) {
-                                    return@withContext Pair(emptyList(), emptyList())
-                                }
-                                val fetch: (String, String) -> List<AudioModel> =
-                                    { base, key ->
-                                        AudioApi(
-                                            baseUrl = base,
-                                            apiKey = key,
-                                            onUnauthorized = { this@MainActivity.runOnUiThread { onSamosaUnauthorized() } }
-                                        ).listAudioModels()
-                                    }
-                                // Fetch the shared server once when both audio sides
-                                // point at the same URL; fetch each side independently
-                                // otherwise (STT-only configurations are valid).
-                                val sharedAll = if (ttsBase.isNotBlank() && ttsBase == sttBase) {
-                                    fetch(ttsBase, s.effectiveTtsApiKey)
-                                } else {
-                                    emptyList()
-                                }
-                                val ttsModels = when {
-                                    ttsBase.isBlank() -> emptyList()
-                                    ttsBase == sttBase -> sharedAll.filter { it.category == ModelCategory.TTS }
-                                    else -> fetch(ttsBase, s.effectiveTtsApiKey)
-                                        .filter { it.category == ModelCategory.TTS }
-                                }
-                                val sttModels = when {
-                                    sttBase.isBlank() -> emptyList()
-                                    sttBase == ttsBase -> sharedAll.filter { it.category == ModelCategory.STT }
-                                    else -> fetch(sttBase, s.effectiveSttApiKey)
-                                        .filter { it.category == ModelCategory.STT }
-                                }
-                                Pair(ttsModels, sttModels)
+                                discoverAudioModels(s)
                             }
                         },
                         onRefreshImageModels = { s ->
@@ -1453,7 +1439,7 @@ class MainActivity : ComponentActivity() {
                             settingsRepository.save(updated)
                             dispatcher.lastFetchedAt()
                         },
-                        onTestVoice = { language -> chatViewModel.testAndroidTts(language) },
+                        onTestVoice = { language, draft -> chatViewModel.testVoice(language, draft) },
                         onCheckAndroidSpeech = { query -> chatViewModel.androidSpeechStatus(query) },
                         packageName = packageName,
                         assistiveBallEnabled = assistiveBallOn,
@@ -1620,8 +1606,19 @@ class MainActivity : ComponentActivity() {
                         onDismissUpsell = chatViewModel::dismissUpsell,
                         onSpeak = chatViewModel::speak,
                         onStopSpeaking = chatViewModel::stopSpeaking,
+                        onRetrySpeaking = chatViewModel::retrySpeaking,
+                        onDismissTtsFailure = chatViewModel::dismissTtsFailure,
+                        onOpenVoiceSettings = {
+                            settingsPage = SettingsPage.SPEECH
+                            settingsHighlight = null
+                            currentRoute = Route.SETTINGS
+                        },
                         onStartListening = ::startListeningWithMic,
-                        onStopRecording = { cb -> chatViewModel.stopRecording(cb) },
+                        onStopRecording = { chatViewModel.stopRecording() },
+                        onRetryVoice = chatViewModel::retryVoiceTranscription,
+                        onCancelVoice = chatViewModel::cancelVoiceFailure,
+                        onUsePartialVoice = chatViewModel::usePartialVoiceTranscript,
+                        onVoiceTranscriptConsumed = chatViewModel::consumeVoiceTranscript,
                         onExportChat = chatViewModel::exportChat,
                         onBackupChat = { state.activeSessionId?.let(chatTransfer::startBackup) },
                         onOpenChatAssets = {
@@ -1962,12 +1959,71 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private fun validateAudioBaseUrl(provider: AudioProvider, base: String, isTts: Boolean): String? = when (provider) {
+        AudioProvider.SAMOSA_AI -> if (base.isBlank()) {
+            getString(if (isTts) R.string.tts_error_samosa_auth else R.string.speech_models_config_incomplete)
+        } else {
+            null
+        }
+        AudioProvider.API -> when {
+            base.isBlank() -> getString(
+                if (isTts) R.string.tts_error_api_url_missing else R.string.speech_models_config_incomplete
+            )
+            base.trim().toHttpUrlOrNull() == null -> getString(R.string.speech_api_url_invalid)
+            else -> null
+        }
+        else -> null
+    }
+
+    private fun fetchAudioModels(base: String, key: String): Result<List<AudioModel>> = AudioApi(
+        baseUrl = base,
+        apiKey = key,
+        timeoutSeconds = AudioApi.DEFAULT_SPEECH_TIMEOUT_SECONDS,
+        connectTimeoutSeconds = AudioApi.DEFAULT_SPEECH_CONNECT_TIMEOUT_SECONDS,
+        callTimeoutSeconds = AudioApi.DEFAULT_SPEECH_CALL_TIMEOUT_SECONDS,
+        onUnauthorized = { runOnUiThread { onSamosaUnauthorized() } }
+    ).listAudioModelsResult()
+
+    private fun discoverAudioModels(s: Settings): AudioModelDiscoveryResult {
+        val lookup = stringLookup()
+        val ttsBase = if (s.ttsProvider.isApiBased()) s.effectiveTtsBaseUrl.trim() else ""
+        val sttBase = if (s.sttProvider.isApiBased()) s.effectiveSttBaseUrl.trim() else ""
+        val ttsValidation = validateAudioBaseUrl(s.ttsProvider, ttsBase, isTts = true)
+        val sttValidation = validateAudioBaseUrl(s.sttProvider, sttBase, isTts = false)
+        val ttsReady = s.ttsProvider.isApiBased() && ttsValidation == null
+        val sttReady = s.sttProvider.isApiBased() && sttValidation == null
+        val sharedResult = if (ttsReady && sttReady && ttsBase == sttBase) {
+            fetchAudioModels(ttsBase, s.effectiveTtsApiKey)
+        } else {
+            null
+        }
+        val ttsResult = if (ttsReady) sharedResult ?: fetchAudioModels(ttsBase, s.effectiveTtsApiKey) else null
+        val sttResult = if (sttReady) sharedResult ?: fetchAudioModels(sttBase, s.effectiveSttApiKey) else null
+        val ttsModels = ttsResult?.getOrNull()?.filter { it.category == ModelCategory.TTS }.orEmpty()
+        val sttModels = sttResult?.getOrNull()?.filter { it.category == ModelCategory.STT }.orEmpty()
+        val ttsError = ttsValidation ?: ttsResult?.exceptionOrNull()?.let { err ->
+            TtsFailures.fromThrowable(err, lookup, provider = s.ttsProvider).message
+        }
+        val sttError = sttValidation ?: sttResult?.exceptionOrNull()?.let { err ->
+            SttFailures.fromThrowable(err, lookup).message
+        }
+        return AudioModelDiscoveryResult(
+            ttsModels = ttsModels,
+            sttModels = sttModels,
+            ttsError = ttsError,
+            sttError = sttError
+        )
+    }
+
     companion object {
         /** Intent extra: when true, launch straight into the chat screen. */
         const val EXTRA_OPEN_CHAT = "com.gotcha.OPEN_CHAT"
 
         /** Intent extra: brought to front by the assistive ball (Operator-origin). */
         const val EXTRA_FROM_ASSISTIVE_BALL = "com.gotcha.FROM_ASSISTIVE_BALL"
+
+        /** Intent extra: open Settings directly on the Voice and speech page. */
+        const val EXTRA_OPEN_SPEECH_SETTINGS = "com.gotcha.OPEN_SPEECH_SETTINGS"
 
         /**
          * SharedPreferences key: when true, skip the on-demand MediaProjection consent

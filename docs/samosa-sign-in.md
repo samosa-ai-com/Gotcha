@@ -3,7 +3,7 @@
 Gotcha signs you in to Samosa AI on the Samosa account website, in a browser
 tab inside the app. The same website is where you manage the account. This page
 describes what the app does and how to work on it. For the build settings, see
-[`RUNNING.md`](RUNNING.md#samosa-endpoints-optional-developers-only).
+[`RUNNING.md`](RUNNING.md#samosa-endpoints-required-for-apkaab-builds).
 
 ## What you see
 
@@ -56,11 +56,15 @@ a stack on your computer and reach it over USB:
 ```bash
 SAMOSA_API_URL=http://localhost:9000 \
 SAMOSA_DASHBOARD_URL=http://localhost:9001 \
-./gradlew :app:assembleDebug
+SAMOSA_SKILL_HOST=localhost \
+./gradlew :app:assembleDebug -PallowPlaceholderSamosaConfig=true
 
 adb reverse tcp:9000 tcp:<API port on your computer>
 adb reverse tcp:9001 tcp:<website port on your computer>
 ```
+
+Set `SAMOSA_WEB_CLIENT_ID` too if you want to drop `-PallowPlaceholderSamosaConfig=true`
+and test the Google sign-in fallback on a non-`-Pfdroid` build.
 
 Notes from doing this on a phone:
 
