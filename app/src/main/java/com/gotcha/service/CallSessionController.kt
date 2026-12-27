@@ -1468,7 +1468,9 @@ class CallSessionController(
             withTimeoutOrNull(CONFIRM_TIMEOUT_MS) { gate.await() } ?: false
         } finally {
             speechJob.cancel()
-            ttsEngine.stop()
+            // Request-scoped cancellation unwinds the confirmation prompt itself;
+            // never call global ttsEngine.stop() or closing/timing out the overlay
+            // will kill active panel speech.
             confirmationOverlay.dismiss()
             if (isCallCurrent(token)) _state.value = CallState.THINKING
         }

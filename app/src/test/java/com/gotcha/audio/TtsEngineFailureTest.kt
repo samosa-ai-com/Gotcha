@@ -9,9 +9,11 @@ import com.gotcha.i18n.Language
 import com.gotcha.i18n.StringLookup
 import com.gotcha.i18n.stringLookup
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -634,15 +636,45 @@ class TtsEngineFailureTest {
             ttsEngine.beforeMarkSpeakingHook = null
         }
 
-        // Stress concurrent speakResult/stop interleavings: final state must never stay stuck speaking.
-        repeat(20) { idx ->
-            val job = async { ttsEngine.speakResult("Burst $idx", AudioProvider.ANDROID) }
-            ttsEngine.stop()
-            val res = job.await()
-            assertTrue(
-                res is TtsResult.Cancelled || res is TtsResult.Success || res is TtsResult.Failure
-            )
-            assertFalse("isSpeaking stuck true after iteration $idx", ttsEngine.isSpeaking.value)
+        // Synchronize each iteration on beforeMarkSpeakingHook so stop() deterministically
+        // races with ownership check / publishing isSpeaking = true without stalling on timeouts.
+        val prevStartTimeout = ttsEngine.utteranceStartTimeoutMs
+        ttsEngine.utteranceStartTimeoutMs = 200L
+        try {
+            repeat(20) { idx ->
+                val reachedMark = java.util.concurrent.CountDownLatch(1)
+                val releaseMark = java.util.concurrent.CountDownLatch(1)
+                ttsEngine.beforeMarkSpeakingHook = {
+                    reachedMark.countDown()
+                    releaseMark.await(1, TimeUnit.SECONDS)
+                }
+                val job = async(Dispatchers.Default) {
+                    ttsEngine.speakResult("Burst $idx", AudioProvider.ANDROID)
+                }
+                assertTrue("speakResult did not reach mark hook on iteration $idx", reachedMark.await(1, TimeUnit.SECONDS))
+                val stopper = async(Dispatchers.Default) { ttsEngine.stop() }
+                if (idx % 2 == 0) {
+                    // Stop runs deterministically before requestLock sets _isSpeaking = true.
+                    stopper.await()
+                    releaseMark.countDown()
+                } else {
+                    // Concurrent race between stop() and publishing _isSpeaking = true.
+                    releaseMark.countDown()
+                    stopper.await()
+                }
+                val res = withTimeout(2_000) { job.await() }
+                assertTrue(
+                    "unexpected result on iteration $idx: $res",
+                    res is TtsResult.Cancelled || res is TtsResult.Success || res is TtsResult.Failure
+                )
+                if (idx % 2 == 0) {
+                    assertEquals("stop winning before mark must cancel", TtsResult.Cancelled, res)
+                }
+                assertFalse("isSpeaking stuck true after iteration $idx", ttsEngine.isSpeaking.value)
+            }
+        } finally {
+            ttsEngine.beforeMarkSpeakingHook = null
+            ttsEngine.utteranceStartTimeoutMs = prevStartTimeout
         }
     }
 

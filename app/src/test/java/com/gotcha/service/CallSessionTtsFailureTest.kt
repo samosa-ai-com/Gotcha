@@ -476,4 +476,54 @@ class CallSessionTtsFailureTest {
         assertTrue(await { panelJob.isCompleted })
         assertEquals(TtsResult.Success(), panelJob.getCompleted())
     }
+
+    @Test
+    fun `panel speech survives confirmation overlay close and timeout`() {
+        val mock = MockWebServer().apply { start() }
+        server = mock
+        settingsRepo.save(validApiSettings(ttsUrl = mock.url("/v1").toString()).copy(ttsVoice = "af_heart"))
+        coEvery { ttsEngine.speakResult(any(), any(), any(), any(), any(), any(), any()) } returns TtsResult.Success()
+        assertTrue(controller.startCall())
+        assertTrue(await { controller.state.value == CallState.READY || controller.state.value == CallState.LISTENING })
+
+        val confirmJob = scope.async {
+            controller.awaitConfirmation(listOf("delete_file"), "Delete temp file")
+        }
+        assertTrue(await { controller.state.value == CallState.WAITING_USER })
+
+        // Prompt finished; panel now starts reading aloud on the shared real ttsEngine.
+        io.mockk.clearMocks(ttsEngine, answers = true)
+        val wav = TtsFailureTest.buildWav(ByteArray(4800))
+        mock.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(wav)))
+        val panelStarted = CompletableDeferred<Unit>()
+        val releasePanel = CompletableDeferred<Unit>()
+        ttsEngine.trackPlayer = object : TtsAudioPlayer {
+            override suspend fun play(
+                audio: ParsedPcmAudio,
+                request: ActiveTtsRequest,
+                strings: com.gotcha.i18n.StringLookup,
+                timeoutSlackMs: Long
+            ): TtsResult {
+                panelStarted.complete(Unit)
+                releasePanel.await()
+                return if (request.cancelled) TtsResult.Cancelled else TtsResult.Success()
+            }
+
+            override fun stopCurrent() {}
+        }
+        val panelJob = scope.async {
+            ttsEngine.speakResult("Panel read aloud", AudioProvider.API, apiModel = "kokoro", voice = "af_heart")
+        }
+        assertTrue(await { panelStarted.isCompleted })
+
+        // Closing/timing out the confirmation overlay runs askOverScreen's finally block.
+        confirmJob.cancel()
+        assertTrue(await { confirmJob.isCompleted && controller.state.value == CallState.THINKING })
+        assertFalse("confirmation close/timeout must not cancel active panel speech", panelJob.isCompleted)
+        assertTrue("panel should remain speaking", ttsEngine.isSpeaking.value)
+
+        releasePanel.complete(Unit)
+        assertTrue(await { panelJob.isCompleted })
+        assertEquals(TtsResult.Success(), panelJob.getCompleted())
+    }
 }
