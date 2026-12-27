@@ -544,8 +544,8 @@ object ToolDefinitions {
 
     val sendSms = tool(
         "send_sms",
-        "Send an SMS, immediately or scheduled. Reports segment count and recent " +
-            "conversation context after sending.",
+        "Send an SMS, immediately or scheduled. Reports whether it was sent, the segment count " +
+            "and recent conversation context.",
         schema {
             putJsonObject("properties") {
                 putJsonObject("number") {
@@ -555,10 +555,6 @@ object ToolDefinitions {
                 putJsonObject("message") {
                     put("type", "string")
                     put("description", "Text body to send.")
-                }
-                putJsonObject("delivery_report") {
-                    put("type", "boolean")
-                    put("description", "Request a delivery confirmation (reports Sent/Failed). Default false.")
                 }
                 putJsonObject("send_at") {
                     put("type", "string")

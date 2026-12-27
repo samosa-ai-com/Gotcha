@@ -435,7 +435,6 @@ class ToolExecutor(
             "send_sms" -> smsTool.sendSms(
                 number = args.requireString("number") ?: return missing("number"),
                 message = args.requireString("message") ?: return missing("message"),
-                deliveryReport = args["delivery_report"]?.jsonPrimitive?.booleanOrNull,
                 sendAt = args.requireString("send_at")
             )
             "read_recent_sms" -> smsTool.readRecentSms(

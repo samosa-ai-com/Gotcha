@@ -19,6 +19,9 @@ All notable changes to Gotcha are documented here.
 - **The first start no longer stalls after "I agree".** The tour read every
   setting again for each one that was saved; it now reads them once per save.
   On slow devices this could end in "Gotcha isn't responding".
+- **A text that was not sent is reported as not sent.** Gotcha now waits for
+  the phone's answer and says why, for example when there is no mobile
+  service. Before, it said "Sent" even when the network had refused the text.
 
 ## [2.1.3]
 ### Changed
