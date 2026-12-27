@@ -8,9 +8,30 @@ All notable changes to Gotcha are documented here.
   who gets it (To, Cc and Bcc), then the subject and the full message, which
   scrolls. It now also appears in chats that skip protections. Other long
   questions scroll too, in the chat and during voice calls.
+- **Gotcha asks before every call and text.** The question shows the number,
+  with the name if it is in your contacts, and for a text the whole message and
+  when it goes out. It also appears in chats that skip protections. Tasks Gotcha
+  hands to a sub-agent can no longer call or text.
+- **The F-Droid build registers the install only after you accept the terms.**
+  Until then it sends no usage data and no registration, and its first screen
+  always offers the usage-data choice.
+- **The first screen no longer asks you to accept the Samosa AIR terms.** They
+  apply only if you sign in to Samosa AI, so you agree to them there, where you
+  can now also read them in full.
+- **The Terms match the app's license.** Section 3 used to forbid copying,
+  changing or sharing the app, which the AGPL allows. It now says that the app
+  is licensed under the AGPL and that the Terms limit none of those rights.
 - **Smaller release APKs.** Release builds now run R8, which removes unused
   library code: the F-Droid APK drops from 77 MB to 21 MB. Class and method
   names are kept, so crash reports stay readable.
+
+### Fixed
+- **The first start no longer stalls after "I agree".** The tour read every
+  setting again for each one that was saved; it now reads them once per save.
+  On slow devices this could end in "Gotcha isn't responding".
+- **A text that was not sent is reported as not sent.** Gotcha now waits for
+  the phone's answer and says why, for example when there is no mobile
+  service. Before, it said "Sent" even when the network had refused the text.
 
 ## [2.1.3]
 ### Changed

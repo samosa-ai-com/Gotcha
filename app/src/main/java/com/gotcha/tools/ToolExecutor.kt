@@ -71,6 +71,9 @@ class ToolExecutor(
     private val wallpaperTool = WallpaperTool(appContext)
     private val contactsTool = ContactsTool(appContext)
     private val smsTool = SmsTool(appContext)
+
+    /** `call_number` and `send_sms`. The engine asks the user and goes ahead through it. */
+    internal val callOrText = CallOrTextTool(appContext, phoneTool, smsTool)
     private val calendarTool = CalendarTool(appContext)
     private val alarmTool = AlarmTool(appContext)
 
@@ -409,11 +412,7 @@ class ToolExecutor(
                 workingDir = args.requireString("working_dir"),
                 timeoutSeconds = args.requireInt("timeout_seconds") ?: 15
             )
-            "call_number" -> phoneTool.callNumber(
-                args.requireString("number") ?: return missing("number"),
-                speakerphone = args["speakerphone"]?.jsonPrimitive?.booleanOrNull,
-                simSlot = args.requireString("sim_slot")
-            )
+            "call_number" -> callOrText.request(name, args) ?: return missing("number")
             "read_call_log" -> phoneTool.readCallLog(
                 limit = args.requireInt("limit") ?: 10,
                 callTypeFilter = args.requireString("type"),
@@ -432,12 +431,7 @@ class ToolExecutor(
                 email = args.requireString("email"),
                 organization = args.requireString("organization")
             )
-            "send_sms" -> smsTool.sendSms(
-                number = args.requireString("number") ?: return missing("number"),
-                message = args.requireString("message") ?: return missing("message"),
-                deliveryReport = args["delivery_report"]?.jsonPrimitive?.booleanOrNull,
-                sendAt = args.requireString("send_at")
-            )
+            "send_sms" -> callOrText.request(name, args) ?: return missing("number and message")
             "read_recent_sms" -> smsTool.readRecentSms(
                 limit = args.requireInt("limit") ?: 10,
                 fromAddress = args.requireString("from_address"),

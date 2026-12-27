@@ -105,7 +105,8 @@ object ToolRegistry {
 
     // Empty by design: AgentEngine.requestConfirmation() auto-approves, so an
     // entry here would imply a gate that does not exist. send_email has its own
-    // confirmation via the CONFIRM_SEND_EMAIL flow in EmailTools.
+    // confirmation via the CONFIRM_SEND_EMAIL flow in EmailTools, call_number and
+    // send_sms have theirs in CallOrTextTool.
     val sensitiveTools: Set<String> = emptySet()
 
     val destructiveTools: Set<String> = setOf(
@@ -161,6 +162,9 @@ object ToolRegistry {
         "navigate_app",
         "finish_task",
         "update_user_profile",
+        // Both ask the user first, which a delegated run can't do.
+        "call_number",
+        "send_sms",
         "update_gotcha_settings",
         McpServerTool.MANAGE,
         "schedule_agent_task",
@@ -173,8 +177,8 @@ object ToolRegistry {
      * further), minus finish_task, which ends the *top-level* run — a sub-agent
      * reports back with ask_final_answer instead — minus update_user_profile,
      * whose modify-and-extend directive lives only in the top-level Operator prompt,
-     * and minus update_gotcha_settings, manage_mcp_servers and the scheduled-task writes, whose approval
-     * prompts belong to the run the user is watching, not to a delegated one.
+     * and minus call_number, send_sms, update_gotcha_settings, manage_mcp_servers and the scheduled-task
+     * writes, whose approval prompts belong to the run the user is watching, not to a delegated one.
      * Dynamic tools are included while registered; they are hidden by the
      * hidden-tools mechanism when their connector is not active.
      */

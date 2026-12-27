@@ -1146,5 +1146,8 @@ class SettingsRepository(context: Context) : SettingsStore {
  * Version 5: the Samosa AIR Terms of Service join the documents, and the
  * privacy policy now says what Samosa AIR keeps and for how long, and
  * describes the kinds of usage data the App sends.
+ *
+ * Not bumped on 27 December 2026, when Section 3 of the Terms became the AGPL and the
+ * Samosa AIR Terms moved from the dialog to the sign-in: both only ask less of the user.
  */
 const val LEGAL_VERSION: String = "5"

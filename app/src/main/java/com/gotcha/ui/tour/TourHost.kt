@@ -1,6 +1,5 @@
 package com.gotcha.ui.tour
 
-import android.content.SharedPreferences.OnSharedPreferenceChangeListener
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -11,6 +10,7 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.gotcha.data.SettingsRepository
+import com.gotcha.data.coalescedSettingsListener
 import com.gotcha.data.settingsChangeNotifier
 
 /**
@@ -91,8 +91,10 @@ fun rememberTourHost(repository: SettingsRepository, ready: Boolean): TourHost {
     DisposableEffect(context) {
         val notifier = settingsChangeNotifier(context)
         // Keys arrive encrypted and cannot be matched on, so any write is a
-        // reason to look again — see settingsChangeNotifier's own note.
-        val listener = OnSharedPreferenceChangeListener { _, _ -> refresh() }
+        // reason to look again — see settingsChangeNotifier's own note. Once per
+        // save, not once per key: refresh decrypts every setting, and doing that
+        // for each key froze the first start right after "I agree".
+        val listener = coalescedSettingsListener { refresh() }
         notifier.registerOnSharedPreferenceChangeListener(listener)
         onDispose { notifier.unregisterOnSharedPreferenceChangeListener(listener) }
     }

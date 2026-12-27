@@ -6,8 +6,8 @@
     <string name="accessibility_service_description">يتيح لـ Gotcha قراءة المحتوى على الشاشة وتنفيذ النقرات والسحب وإدخال النص نيابةً عنك، حتى يتمكن المساعد من تشغيل التطبيقات الأخرى لك.</string>
     <string name="device_admin_description">يتيح لـ Gotcha قفل الشاشة وفرض سياسة كلمة المرور وتعطيل الكاميرا عند طلبك.</string>
     <string name="legal_consent_title" translatable="false">Before you continue</string>
-    <string name="legal_consent_intro" translatable="false">Gotcha is an AI assistant that can take real, sometimes irreversible actions on your device. By tapping "I agree" you accept the Terms and Conditions, the Disclaimer and Declaration, the Data Retention and Privacy Policy, and, for when you sign in to Samosa AI, the Samosa AIR Terms of Service. You must be at least 18 years old.</string>
-    <string name="legal_consent_toggle_label" translatable="false">I have read and accept the full Terms and Conditions, Disclaimer, Data Retention Policy, and Samosa AIR Terms of Service.</string>
+    <string name="legal_consent_intro" translatable="false">Gotcha is an AI assistant that can take real, sometimes irreversible actions on your device. By tapping "I agree" you accept the Terms and Conditions, the Disclaimer and Declaration, and the Data Retention and Privacy Policy. You must be at least 18 years old.</string>
+    <string name="legal_consent_toggle_label" translatable="false">I have read and accept the full Terms and Conditions, Disclaimer, and Data Retention Policy.</string>
     <string name="legal_consent_age_label" translatable="false">I confirm that I am at least 18 years old.</string>
     <string name="legal_consent_agree" translatable="false">I agree</string>
     <string name="legal_consent_section_terms" translatable="false">Terms and Conditions</string>
@@ -555,7 +555,7 @@
     <string name="about_allow_gotcha_to_install_updates">اسمح لـ Gotcha بتثبيت التحديثات من هذا المصدر، ثم عُد هنا.</string>
 
     <!-- LegalScreen -->
-    <string name="legal_by_using_gotcha_you_accept">باستخدامك Gotcha فإنك تقبل هذه المستندات.</string>
+    <string name="legal_by_using_gotcha_you_accept">باستخدامك Gotcha فإنك تقبل هذه المستندات. لا تنطبق شروط Samosa AIR إلا إذا سجّلت الدخول إلى Samosa AI.</string>
 
     <!-- PermissionsSection -->
     <string name="permissions_cancel">إلغاء</string>
@@ -1058,6 +1058,11 @@
     <string name="email_confirm_cc">نسخة: %1$s</string>
     <string name="email_confirm_bcc">نسخة مخفية (لا يراها الآخرون): %1$s</string>
     <string name="email_confirm_subject">الموضوع: %1$s</string>
+    <string name="call_confirm_heading">إجراء مكالمة هاتفية</string>
+    <string name="call_confirm_number">الرقم: %1$s</string>
+    <string name="sms_confirm_heading">إرسال رسالة نصية</string>
+    <string name="sms_confirm_to">إلى: %1$s</string>
+    <string name="sms_confirm_time">وقت الإرسال: %1$s</string>
     <string name="question_dialog_title">لدى Gotcha سؤال</string>
 
     <!-- Call window, attachments, tour -->
@@ -1216,7 +1221,7 @@
     <string name="chat_keep_out_of_notifications">استبعاد من الإشعارات</string>
     <string name="chat_skip_protections">تخطّي الحمايات</string>
     <string name="chat_skip_protections_danger_title">تخطّي كل الحمايات لهذه المحادثة؟</string>
-    <string name="chat_skip_protections_danger_text">سيعمل Gotcha دون سؤال: التحكم بأي تطبيق، إرسال الرسائل، إلغاء التثبيت، الحذف وتغيير الإعدادات. سيظل يسأل قبل إرسال أي بريد إلكتروني، وتظهر نوافذ Android نفسها (مثل موافقة إلغاء التثبيت). شغّل هذا فقط لمهمة تثق بها، وأوقفه فورًا بعدها.</string>
+    <string name="chat_skip_protections_danger_text">سيعمل Gotcha دون سؤال: التحكم بأي تطبيق، إرسال الرسائل، إلغاء التثبيت، الحذف وتغيير الإعدادات. سيظل يسأل قبل إجراء مكالمة أو إرسال رسالة نصية أو بريد إلكتروني، وتظهر نوافذ Android نفسها (مثل موافقة إلغاء التثبيت). شغّل هذا فقط لمهمة تثق بها، وأوقفه فورًا بعدها.</string>
     <string name="chat_skip_protections_turn_on">تخطّي الحمايات</string>
     <string name="chat_skip_protections_banner">الحمايات متوقفة لهذه المحادثة. يعمل Gotcha دون سؤال.</string>
     <string name="chat_skip_protections_turn_off">إعادة التشغيل</string>

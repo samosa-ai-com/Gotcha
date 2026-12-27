@@ -13,13 +13,13 @@ Every tool the assistant can call is listed below, together with how it is verif
 
 | Tier | Tools | What it means |
 |---|---:|---|
-| `UNIT` | 24 | Plain JVM unit test — no Android framework needed. |
+| `UNIT` | 26 | Plain JVM unit test — no Android framework needed. |
 | `ROBOLECTRIC` | 38 | JVM test against Robolectric's Android framework, often across several API levels. |
 | `INSTRUMENTED` | 0 | Runs on a real device or emulator (`app/src/androidTest`). |
-| `MANUAL_ONLY` | 64 | No automated test — verified by hand, see the checklist below. |
+| `MANUAL_ONLY` | 62 | No automated test — verified by hand, see the checklist below. |
 | **Total** | **126** | |
 
-**62 of 126** tools are covered by an automated test; the remaining 64 are manual-QA-only with a recorded reason.
+**64 of 126** tools are covered by an automated test; the remaining 62 are manual-QA-only with a recorded reason.
 
 ## Foreground tools (act on the screen)
 
@@ -49,7 +49,7 @@ Every tool the assistant can call is listed below, together with how it is verif
 | Tool | Tier | Tests / reason |
 |---|---|---|
 | `add_contact` | `MANUAL_ONLY` | Needs a writable Contacts ContentProvider; Robolectric's provider fakes do not support the full ContactsContract insert surface used by this tool. |
-| `call_number` | `MANUAL_ONLY` | Needs real device hardware; the emulator has no faithful stand-in for this sensor/radio. |
+| `call_number` | `UNIT` | `CallOrTextToolTest`, `SkipProtectionsTest` — always asks first, showing the number and saved name, also when a chat skips protections; the call itself needs a real phone |
 | `complete_task` | `MANUAL_ONLY` | Routed to a live Microsoft Graph account; only the underlying GraphApi has JVM coverage today. |
 | `create_calendar_event` | `UNIT` | `CalendarToolsTest` — connector path only; the on-device CalendarProvider path is manual |
 | `create_task` | `MANUAL_ONLY` | Routed to a live Microsoft Graph account; only the underlying GraphApi has JVM coverage today. |
@@ -82,7 +82,7 @@ Every tool the assistant can call is listed below, together with how it is verif
 | `run_shell` | `ROBOLECTRIC` | `TermuxShellBackendTest`, `CompanionShellBackendTest`, `ShellToolsTest`, `ActionLogRedactionTest` — Termux: installed/granted decision table, deny-list, size guard, result-bundle parsing, truncation, timeout path. Gotcha Shell: the same guards against a fake service, job polling, timeout and cancellation kills, version and rootfs checks. Also the old run_termux_command name as an alias and the per-shell description notes. The live round-trip needs a real Termux or Gotcha Shell install on an arm64 phone and is verified by hand |
 | `schedule_agent_task` | `ROBOLECTRIC` | `ScheduledTaskToolTest`, `ScheduleTaskLoopTest`, `ScheduledRunTest`, `ScheduledTaskPlannerTest`, `ScheduledTaskScheduleTest` — argument checks before any prompt, the cap on agent-made tasks, approval on every create (denial saves nothing), the mode capped at the chat's, files read on approval, withheld from Monitor, sub-agents and scheduled runs; the schedule math and the runs it starts |
 | `send_email` | `UNIT` | `EmailToolsTest`, `SkipProtectionsTest`, `MimeMessageBuilderTest` — confirmation flow (all recipients and the whole body, asked even when a chat skips protections), recipient handling, MIME construction with attachments |
-| `send_sms` | `MANUAL_ONLY` | Needs real device hardware; the emulator has no faithful stand-in for this sensor/radio. |
+| `send_sms` | `UNIT` | `CallOrTextToolTest`, `SmsToolTest`, `SkipProtectionsTest` — always asks first, showing the recipient, time and whole text, also when a chat skips protections; reports a refused text as not sent |
 | `set_alarm` | `MANUAL_ONLY` | Needs an Android Context and a system service with real device state; no JVM-tier coverage yet — scheduled for the Robolectric tier. |
 | `set_brightness` | `ROBOLECTRIC` | `SystemToolTest` — range validation, value scaling, WRITE_SETTINGS gate |
 | `set_clipboard` | `ROBOLECTRIC` | `ClipboardToolTest` — write-through to the platform clipboard and the accessibility cache |
@@ -186,8 +186,6 @@ Run through this before a release. Each item is a tool with no automated coverag
   <br>_Why not automated:_ Needs a writable Contacts ContentProvider; Robolectric's provider fakes do not support the full ContactsContract insert surface used by this tool.
 - [ ] **`ask_final_answer`** — Run a navigator/sub-agent task; confirm the final answer is returned to the parent agent rather than to the chat.
   <br>_Why not automated:_ Only reachable from inside a sub-agent loop with a live LLM connection.
-- [ ] **`call_number`** — Ask the agent to call a number you control; confirm the call is actually placed (and hang up).
-  <br>_Why not automated:_ Needs real device hardware; the emulator has no faithful stand-in for this sensor/radio.
 - [ ] **`check_root`** — On a rooted device ask 'am I rooted?'; confirm it says yes. On a stock device confirm it says no.
   <br>_Why not automated:_ Probes for a real `su` binary; the result is meaningless on a non-rooted test device.
 - [ ] **`complete_task`** — With Microsoft connected, ask the agent to complete a task; confirm To Do shows it as done.
@@ -262,8 +260,6 @@ Run through this before a release. Each item is a tool with no automated coverag
   <br>_Why not automated:_ Requires a rooted device and an interactive superuser grant.
 - [ ] **`search_skills`** — Ask about a task with a matching skill; confirm the skill's guidance shows up in the agent's plan.
   <br>_Why not automated:_ Needs an Android Context and a system service with real device state; no JVM-tier coverage yet — scheduled for the Robolectric tier.
-- [ ] **`send_sms`** — Ask the agent to text a number you control; confirm the message arrives and appears in the SMS app's sent list.
-  <br>_Why not automated:_ Needs real device hardware; the emulator has no faithful stand-in for this sensor/radio.
 - [ ] **`set_alarm`** — Ask the agent to set an alarm for 5 minutes' time; confirm it appears in the Clock app and fires.
   <br>_Why not automated:_ Needs an Android Context and a system service with real device state; no JVM-tier coverage yet — scheduled for the Robolectric tier.
 - [ ] **`set_dnd`** — Ask the agent to turn Do Not Disturb on; confirm the DND icon appears (grant DND access first if prompted).

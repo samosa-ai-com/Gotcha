@@ -1,6 +1,6 @@
 TERMS AND CONDITIONS
 
-Last updated: 23 November 2026
+Last updated: 27 December 2026
 
 These Terms and Conditions ("Terms") govern your access to and use of the
 Gotcha mobile application ("App") and related services provided by
@@ -26,7 +26,7 @@ do not install or use the App.
              through Google and routing requests through Samosa AI's
              proxy endpoint ("Samosa AIR"). Your use of Samosa AI is
              also governed by the Samosa AIR Terms of Service, shown
-             alongside these Terms; and
+             where you sign in and under Settings ▸ About ▸ Legal; and
          (b) any "User-Provided Provider" — an OpenAI-compatible endpoint
              configured by you (your own key, your own endpoint).
    2.3 The user is responsible for selecting which backend to use and for
@@ -34,13 +34,9 @@ do not install or use the App.
 
 3. LICENSE
 
-   3.1 Subject to your compliance with these Terms, we grant you a limited,
-       non-exclusive, non-transferable, revocable license to install and
-       use the App on devices you own or control.
-   3.2 You may not: (a) copy, modify, or distribute the App; (b) reverse
-       engineer it except to the extent applicable law expressly permits;
-       (c) rent, lease, sell, sublicense, or transfer it; (d) use it to
-       build a competing product; or (e) remove or alter proprietary notices.
+   3.1 The App is free software, licensed under the GNU Affero General
+       Public License, version 3 or (at your option) any later version.
+   3.2 Nothing in these Terms limits the rights that license gives you.
 
 4. ACCOUNTS, CREDENTIALS, AND API KEYS
 
@@ -151,8 +147,8 @@ do not install or use the App.
 
     10.1 We (and our licensors) retain all right, title, and interest in
          and to the App, including all related software, branding, and
-         documentation. No rights are transferred to you other than the
-         limited license in Section 3.
+         documentation. No rights are transferred to you other than under
+         the license in Section 3.
     10.2 You retain ownership of content you create or input into the App,
          subject to the licenses required for us and our backends to
          process it as described in our Data Retention Policy.
@@ -164,9 +160,9 @@ do not install or use the App.
          any time, with or without notice, if we reasonably believe you
          have violated these Terms or if the underlying service is
          discontinued.
-    11.3 Upon termination, the license in Section 3 ends. Sections that by
-         their nature should survive (including 5, 6, 7, 8, 12, 13, 14)
-         survive termination.
+    11.3 Termination does not end the license in Section 3, which has its
+         own terms. Sections that by their nature should survive
+         (including 5, 6, 7, 8, 12, 13, 14) survive termination.
 
 12. DISCLAIMER OF WARRANTIES
 

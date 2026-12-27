@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.view.FrameMetrics
 import android.view.Window
 import com.gotcha.BuildConfig
+import com.gotcha.Channel
 import com.gotcha.util.GotchaLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,7 +77,9 @@ class TelemetryClient internal constructor(
     private val random: () -> Double = Math::random,
     private val executor: Executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "telemetry").apply { isDaemon = true }
-    }
+    },
+    /** False in the F-Droid build: nothing is sent, the registration included, before the terms are accepted. */
+    private val registerBeforeConsent: Boolean = true
 ) {
     private val flushLock = Mutex()
     private val registerLock = Mutex()
@@ -191,10 +194,14 @@ class TelemetryClient internal constructor(
         }
     }
 
-    /** Registration bypasses the usage switch and can be retried after a network failure. */
+    /**
+     * Registration bypasses the usage switch and can be retried after a network failure.
+     * The F-Droid build waits for the first terms decision (see [registerBeforeConsent]).
+     */
     suspend fun ensureRegistered(): Boolean = withContext(Dispatchers.IO) {
         registerLock.withLock {
             if (registered) return@withLock true
+            if (!registerBeforeConsent && !hasConsent) return@withLock false
             val sent = sender ?: return@withLock false
             val installedAt = prefs.getLong(KEY_INSTALLED_AT, 0L).takeIf { it > 0L }
                 ?: (clock() / DAY_MS * DAY_MS).also { prefs.edit().putLong(KEY_INSTALLED_AT, it).apply() }
@@ -427,7 +434,8 @@ object Telemetry {
                 .takeIf { it.configured }
                 ?.let { TelemetrySender(it.url, it.key) },
             appInfo = { appInfo(app) },
-            network = { networkState(app) }
+            network = { networkState(app) },
+            registerBeforeConsent = !Channel.isFdroid
         )
     }
 

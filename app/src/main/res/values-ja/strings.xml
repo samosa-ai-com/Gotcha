@@ -409,7 +409,7 @@
     <string name="about_app_version_updates">バージョンとアップデート</string>
     <string name="about_checking_for_updates">アップデートを確認中...</string>
     <string name="about_allow_gotcha_to_install_updates">このソースからのアップデートのインストールを Gotcha に許可してから、ここに戻ってください。</string>
-    <string name="legal_by_using_gotcha_you_accept">Gotcha を使うことで、これらの文書に同意したものとみなされます。</string>
+    <string name="legal_by_using_gotcha_you_accept">Gotcha を使うことで、これらの文書に同意したものとみなされます。Samosa AIR の規約は、Samosa AI にサインインした場合にのみ適用されます。</string>
     <string name="permissions_cancel">キャンセル</string>
     <string name="permissions_health_connect_permission_needed">ヘルスコネクトの権限が必要です</string>
     <string name="permissions_open_health_connect">ヘルスコネクトを開く</string>
@@ -757,6 +757,11 @@
     <string name="email_confirm_cc">Cc: %1$s</string>
     <string name="email_confirm_bcc">Bcc（他の受信者には非表示）: %1$s</string>
     <string name="email_confirm_subject">件名: %1$s</string>
+    <string name="call_confirm_heading">電話をかける</string>
+    <string name="call_confirm_number">番号: %1$s</string>
+    <string name="sms_confirm_heading">SMS を送信</string>
+    <string name="sms_confirm_to">宛先: %1$s</string>
+    <string name="sms_confirm_time">送信日時: %1$s</string>
     <string name="question_dialog_title">Gotcha から質問があります</string>
     <string name="call_status_connecting">✨ 接続中…</string>
     <string name="call_status_listening">🎙️ 聞き取り中…</string>

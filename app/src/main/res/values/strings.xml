@@ -6,8 +6,8 @@
     <string name="accessibility_service_description">Lets Gotcha read on-screen content and perform taps, swipes and text input on your behalf, so the assistant can operate other apps for you.</string>
     <string name="device_admin_description">Lets Gotcha lock the screen, enforce password policy and disable the camera when you ask it to.</string>
     <string name="legal_consent_title" translatable="false">Before you continue</string>
-    <string name="legal_consent_intro" translatable="false">Gotcha is an AI assistant that can take real, sometimes irreversible actions on your device. By tapping "I agree" you accept the Terms and Conditions, the Disclaimer and Declaration, the Data Retention and Privacy Policy, and, for when you sign in to Samosa AI, the Samosa AIR Terms of Service. You must be at least 18 years old.</string>
-    <string name="legal_consent_toggle_label" translatable="false">I have read and accept the full Terms and Conditions, Disclaimer, Data Retention Policy, and Samosa AIR Terms of Service.</string>
+    <string name="legal_consent_intro" translatable="false">Gotcha is an AI assistant that can take real, sometimes irreversible actions on your device. By tapping "I agree" you accept the Terms and Conditions, the Disclaimer and Declaration, and the Data Retention and Privacy Policy. You must be at least 18 years old.</string>
+    <string name="legal_consent_toggle_label" translatable="false">I have read and accept the full Terms and Conditions, Disclaimer, and Data Retention Policy.</string>
     <string name="legal_consent_age_label" translatable="false">I confirm that I am at least 18 years old.</string>
     <string name="legal_consent_usage_data_label">Share usage data</string>
     <string name="legal_consent_usage_data_hint">Counts and outcomes only — never your messages, screen contents, files or commands. It helps keep Gotcha improving, and you can change this any time in Settings ▸ Privacy.</string>
@@ -604,7 +604,7 @@
     <string name="about_allow_gotcha_to_install_updates">Allow Gotcha to install updates from this source, then return here.</string>
 
     <!-- LegalScreen -->
-    <string name="legal_by_using_gotcha_you_accept">By using Gotcha you accept these documents.</string>
+    <string name="legal_by_using_gotcha_you_accept">By using Gotcha you accept these documents. The Samosa AIR terms apply only if you sign in to Samosa AI.</string>
 
     <!-- PermissionsSection -->
     <string name="permissions_cancel">Cancel</string>
@@ -1072,6 +1072,11 @@
     <string name="email_confirm_cc">Cc: %1$s</string>
     <string name="email_confirm_bcc">Bcc (hidden from the others): %1$s</string>
     <string name="email_confirm_subject">Subject: %1$s</string>
+    <string name="call_confirm_heading">Make a phone call</string>
+    <string name="call_confirm_number">Number: %1$s</string>
+    <string name="sms_confirm_heading">Send a text message</string>
+    <string name="sms_confirm_to">To: %1$s</string>
+    <string name="sms_confirm_time">Send at: %1$s</string>
     <string name="question_dialog_title">Gotcha has a question</string>
 
     <!-- Call window, attachments, tour -->
@@ -1230,7 +1235,7 @@
     <string name="chat_keep_out_of_notifications">Keep out of notifications</string>
     <string name="chat_skip_protections">Skip protections</string>
     <string name="chat_skip_protections_danger_title">Skip all protections for this chat?</string>
-    <string name="chat_skip_protections_danger_text">Gotcha will run without asking: controlling any app, sending messages, uninstalling, deleting and changing settings. It still asks before it sends an email, and Android\u2019s own dialogs (like the uninstall OK) still appear. Only turn this on for a task you trust, and turn it off right after.</string>
+    <string name="chat_skip_protections_danger_text">Gotcha will run without asking: controlling any app, sending messages, uninstalling, deleting and changing settings. It still asks before it calls someone or sends a text or an email, and Android\u2019s own dialogs (like the uninstall OK) still appear. Only turn this on for a task you trust, and turn it off right after.</string>
     <string name="chat_skip_protections_turn_on">Skip protections</string>
     <string name="chat_skip_protections_banner">Protections off for this chat. Gotcha runs without asking.</string>
     <string name="chat_skip_protections_turn_off">Turn back on</string>

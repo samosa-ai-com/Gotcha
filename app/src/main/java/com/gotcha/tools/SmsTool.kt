@@ -16,19 +16,18 @@ import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class SmsTool(private val context: Context) {
 
     private val numberPattern = Regex("^[+]?[0-9()\\-\\s#*]{2,20}$")
 
-    fun sendSms(
-        number: String,
-        message: String,
-        deliveryReport: Boolean? = null,
-        sendAt: String? = null
-    ): ToolResult {
+    /** Why this text can't be sent, or null when it can: asked before the user is, and again on the send. */
+    fun sendProblem(number: String, message: String, sendAt: String? = null): ToolResult? {
         val trimmed = number.trim()
         if (!trimmed.matches(numberPattern)) {
             return ToolResult.error(
@@ -49,18 +48,27 @@ class SmsTool(private val context: Context) {
                 "The SMS permission is not granted. Go to Settings → Permissions → SMS and enable it, then ask again."
             )
         }
-
-        // Scheduled send
         if (sendAt != null) {
-            val delayMs = parseSendAt(sendAt)
-            if (delayMs == null) {
-                return ToolResult.error(
-                    "Could not parse send_at. Use an ISO-8601 timestamp like '2026-01-15T14:30:00' or epoch millis."
-                )
-            }
+            val delayMs = parseSendAt(sendAt) ?: return ToolResult.error(
+                "Could not parse send_at. Use an ISO-8601 timestamp like '2026-01-15T14:30:00' or epoch millis."
+            )
             if (delayMs <= 0) {
                 return ToolResult.error("send_at must be in the future.")
             }
+        }
+        return null
+    }
+
+    /** When a text with this `send_at` goes out, or null when it can't be read. */
+    fun sendTime(sendAt: String): Date? = parseSendAt(sendAt)?.let { Date(System.currentTimeMillis() + it) }
+
+    fun sendSms(number: String, message: String, sendAt: String? = null): ToolResult {
+        sendProblem(number, message, sendAt)?.let { return it }
+        val trimmed = number.trim()
+
+        // Scheduled send
+        val delayMs = sendAt?.let { parseSendAt(it) }
+        if (delayMs != null) {
             scheduleSms(trimmed, message, delayMs)
             val eta = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
                 .format(Date(System.currentTimeMillis() + delayMs))
@@ -68,44 +76,26 @@ class SmsTool(private val context: Context) {
         }
 
         return try {
-            val smsManager = smsManager()
-
-            val parts = smsManager.divideMessage(message)
-            val segmentCount = parts.size
-            val encoding = detectEncoding(message)
-            var deliveryResult: String? = null
-            val sentLatch = if (deliveryReport == true) CountDownLatch(1) else null
-
-            if (deliveryReport == true) {
-                val sentIntent = createSentIntent(trimmed, message, sentLatch)
-                if (segmentCount > 1) {
-                    val sentIntents = arrayListOf<PendingIntent>().apply {
-                        repeat(segmentCount) { add(sentIntent) }
-                    }
-                    smsManager.sendMultipartTextMessage(trimmed, null, parts, sentIntents, null)
-                } else {
-                    smsManager.sendTextMessage(trimmed, null, message, sentIntent, null)
-                }
-                sentLatch?.await(10, TimeUnit.SECONDS)
-                // Read delivery result from the receiver
-                deliveryResult = lastDeliveryResult
-            } else {
-                if (segmentCount > 1) {
-                    smsManager.sendMultipartTextMessage(trimmed, null, parts, null, null)
-                } else {
-                    smsManager.sendTextMessage(trimmed, null, message, null, null)
-                }
-            }
+            val parts = smsManager().divideMessage(message)
+            val outcome = sendAndWait(trimmed, parts)
+            outcome.failure?.let { return notSent(trimmed, it, outcome.partsSent, parts.size) }
 
             // Show recent conversation context
             val threadContext = getConversationThread(trimmed)
 
+            val encoding = detectEncoding(message)
             buildString {
-                append("Sent a text to $trimmed.")
-                append(" $segmentCount segment(s)")
+                append(
+                    if (outcome.confirmed) {
+                        "Sent a text to $trimmed."
+                    } else {
+                        "Passed a text to $trimmed to the mobile network, which has not confirmed it yet. " +
+                            "Tell the user it may not have been sent."
+                    }
+                )
+                append(" ${parts.size} segment(s)")
                 if (encoding != "GSM 7-bit") append(" (using $encoding)")
                 append(".")
-                if (deliveryResult != null) append(" Delivery: $deliveryResult.")
                 if (threadContext != null) append("\n\nConversation:\n$threadContext")
             }.let { ToolResult.ok(it) }
         } catch (_: SecurityException) {
@@ -118,49 +108,72 @@ class SmsTool(private val context: Context) {
         }
     }
 
-    private var lastDeliveryResult: String? = null
+    /** What the phone reported about a text: [failure] is its first error code, if any part had one. */
+    private class SendOutcome(val failure: Int?, val partsSent: Int, val confirmed: Boolean)
 
-    private var deliveryReceiver: BroadcastReceiver? = null
-
-    private fun createSentIntent(number: String, message: String, latch: CountDownLatch?): PendingIntent {
-        val intent = Intent("com.gotcha.SMS_SENT").apply {
-            setPackage(context.packageName)
-            putExtra("number", number)
-            putExtra("message", message)
-        }
-        val pi = PendingIntent.getBroadcast(
-            context,
-            System.currentTimeMillis().toInt() and 0x7FFFFFFF,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        if (deliveryReceiver == null) {
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(ctx: Context, intent: Intent) {
-                    val code = resultCode
-                    lastDeliveryResult = when (code) {
-                        Activity.RESULT_OK -> "Sent"
-                        SmsManager.RESULT_ERROR_GENERIC_FAILURE -> "Generic failure"
-                        SmsManager.RESULT_ERROR_NO_SERVICE -> "No service"
-                        SmsManager.RESULT_ERROR_NULL_PDU -> "Null PDU"
-                        SmsManager.RESULT_ERROR_RADIO_OFF -> "Radio off"
-                        else -> "Unknown ($code)"
-                    }
-                    latch?.countDown()
+    /**
+     * Hands every part to the network and waits for the answer to each. `sendTextMessage` returns
+     * before anything has left the phone, so without this a refused text looks like a sent one.
+     */
+    private fun sendAndWait(number: String, parts: ArrayList<String>): SendOutcome {
+        val firstFailure = AtomicReference<Int?>(null)
+        val partsSent = AtomicInteger()
+        val answers = CountDownLatch(parts.size)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context, intent: Intent) {
+                if (resultCode == Activity.RESULT_OK) {
+                    partsSent.incrementAndGet()
+                } else {
+                    firstFailure.compareAndSet(null, resultCode)
                 }
+                answers.countDown()
             }
-            deliveryReceiver = receiver
-            // The delivery result is delivered by the system to our own PendingIntent,
-            // so the receiver must not be exported (also avoids the API 33+ overload
-            // crashing on older devices — minSdk is 26).
-            ContextCompat.registerReceiver(
-                context,
-                receiver,
-                IntentFilter("com.gotcha.SMS_SENT"),
-                ContextCompat.RECEIVER_NOT_EXPORTED
-            )
         }
-        return pi
+        // Its own action per text, so a late answer to one is never read as the answer to the next.
+        val action = "com.gotcha.SMS_SENT.${UUID.randomUUID()}"
+        // The answer comes through our own PendingIntent, so nothing else may send it.
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter(action),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        try {
+            val sentIntents = ArrayList(
+                parts.indices.map { part ->
+                    PendingIntent.getBroadcast(
+                        context,
+                        part,
+                        Intent(action).setPackage(context.packageName),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT
+                    )
+                }
+            )
+            if (parts.size > 1) {
+                smsManager().sendMultipartTextMessage(number, null, parts, sentIntents, null)
+            } else {
+                smsManager().sendTextMessage(number, null, parts.single(), sentIntents.single(), null)
+            }
+            val allAnswered = answers.await(SEND_ANSWER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            return SendOutcome(firstFailure.get(), partsSent.get(), allAnswered)
+        } finally {
+            context.unregisterReceiver(receiver)
+        }
+    }
+
+    private fun notSent(number: String, code: Int, partsSent: Int, partCount: Int): ToolResult {
+        val reason = when (code) {
+            SmsManager.RESULT_ERROR_NO_SERVICE -> "there is no mobile service"
+            SmsManager.RESULT_ERROR_RADIO_OFF -> "the mobile radio is off, for example in airplane mode"
+            SmsManager.RESULT_ERROR_LIMIT_EXCEEDED -> "too many texts were sent in a short time"
+            else -> "the phone or the mobile network refused it (error $code)"
+        }
+        val what = if (partsSent > 0) {
+            "Only $partsSent of $partCount parts of the text to $number were sent"
+        } else {
+            "The text to $number was not sent"
+        }
+        return ToolResult.error("$what: $reason. Tell the user, and don't try again unless they ask.")
     }
 
     private fun smsManager(): SmsManager {
@@ -409,5 +422,10 @@ class SmsTool(private val context: Context) {
                 if (lines.isEmpty()) null else lines.reversed().joinToString("\n")
             }
         } catch (_: Exception) { null }
+    }
+
+    private companion object {
+        /** Long enough for the phone's own retries on a weak signal. */
+        const val SEND_ANSWER_TIMEOUT_SECONDS = 20L
     }
 }

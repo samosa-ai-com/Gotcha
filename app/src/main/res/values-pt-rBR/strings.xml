@@ -409,7 +409,7 @@
     <string name="about_app_version_updates">Versão e atualizações</string>
     <string name="about_checking_for_updates">Verificando atualizações...</string>
     <string name="about_allow_gotcha_to_install_updates">Permita que o Gotcha instale atualizações desta fonte e depois volte aqui.</string>
-    <string name="legal_by_using_gotcha_you_accept">Ao usar o Gotcha, você aceita estes documentos.</string>
+    <string name="legal_by_using_gotcha_you_accept">Ao usar o Gotcha, você aceita estes documentos. Os termos do Samosa AIR só se aplicam se você entrar no Samosa AI.</string>
     <string name="permissions_cancel">Cancelar</string>
     <string name="permissions_health_connect_permission_needed">É necessária a permissão do Health Connect</string>
     <string name="permissions_open_health_connect">Abrir Health Connect</string>
@@ -757,6 +757,11 @@
     <string name="email_confirm_cc">Cc: %1$s</string>
     <string name="email_confirm_bcc">Cco (oculto para os outros): %1$s</string>
     <string name="email_confirm_subject">Assunto: %1$s</string>
+    <string name="call_confirm_heading">Fazer uma ligação</string>
+    <string name="call_confirm_number">Número: %1$s</string>
+    <string name="sms_confirm_heading">Enviar um SMS</string>
+    <string name="sms_confirm_to">Para: %1$s</string>
+    <string name="sms_confirm_time">Enviar em: %1$s</string>
     <string name="question_dialog_title">O Gotcha tem uma pergunta</string>
     <string name="call_status_connecting">✨ Conectando…</string>
     <string name="call_status_listening">🎙️ Ouvindo…</string>
