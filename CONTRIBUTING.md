@@ -13,15 +13,19 @@ Gotcha is an on-device Android copilot that drives real devices through the acce
    cd Gotcha
    ```
 
-2. **Point Gradle at your Android SDK**
+2. **Configure SDK and Samosa AI build settings**
 
-   Android Studio writes `local.properties` on first sync. To build from the CLI before that, create it yourself at the repo root — or just set `ANDROID_HOME`. See [`RUNNING.md`](docs/RUNNING.md#1-prerequisites) for the exact format.
+   Android Studio writes `sdk.dir` to `local.properties` on first sync. To build from the CLI before that, copy [`local.properties.example`](local.properties.example) to `local.properties` (gitignored) — or set `ANDROID_HOME`. See [`RUNNING.md`](docs/RUNNING.md#1-prerequisites) for the exact format.
+
+   > **Placeholder endpoints fail APK/AAB builds.** Leaving `SAMOSA_API_URL`, `SAMOSA_SKILL_HOST`, or (for non-`-Pfdroid` builds) `SAMOSA_WEB_CLIENT_ID` unset or at a reserved/example placeholder produces a broken APK, so `assemble*` / `install*` / `bundle*` / `connected*AndroidTest` fail fast. Supply real values in `local.properties` or env vars, or pass `-PallowPlaceholderSamosaConfig=true` only for local/sample builds that do not connect to Samosa AI. Unit tests, `detekt`, and `lintDebug` work without Samosa config.
 
 3. **Build and install**
 
    ```bash
    ./gradlew assembleDebug
    ./gradlew installDebug        # onto a device or emulator running API 30+
+   # Without Samosa backend config (OpenAI-compatible-only / compile check):
+   ./gradlew assembleDebug -PallowPlaceholderSamosaConfig=true
    ```
 
 Full prerequisites (Android Studio 2025.2+, JDK 17+, SDK Platform 34), permission notes, and troubleshooting live in [`RUNNING.md`](docs/RUNNING.md).
