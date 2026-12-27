@@ -4,8 +4,15 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -75,8 +82,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -85,6 +97,14 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,9 +121,11 @@ import com.gotcha.data.loadFeatureUsage
 import com.gotcha.i18n.stringLookup
 import com.gotcha.tools.AgentMode
 import com.gotcha.ui.theme.GotchaMono
+import com.gotcha.ui.theme.LocalAnimationsEnabled
 import com.gotcha.ui.theme.LocalSkin
 import com.gotcha.ui.theme.SkinAlertDialog
 import com.gotcha.ui.theme.SkinDropdownMenu
+import com.gotcha.ui.theme.fade
 import com.gotcha.ui.theme.motionSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -952,9 +974,15 @@ fun ChatScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     // All action buttons use the same 40dp box so the layout never resizes
+                    val actionMode = composerActionMode(
+                        state = state,
+                        input = input,
+                        hasAttachments = pendingAttachments.isNotEmpty(),
+                        isEditing = editingMessageId != null
+                    )
                     Box(modifier = Modifier.size(40.dp)) {
-                        when {
-                            state.isBusy -> {
+                        when (actionMode) {
+                            ComposerActionMode.STOP_AGENT -> {
                                 Button(
                                     onClick = onStop,
                                     modifier = Modifier.size(40.dp),
@@ -968,7 +996,7 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                            state.isRecording || state.isListening -> {
+                            ComposerActionMode.STOP_RECORDING -> {
                                 // Recording in progress — show red stop button for both providers
                                 Button(
                                     onClick = onStopRecording,
@@ -987,16 +1015,13 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                            state.isTranscribing -> {
-                                // Recording has stopped but STT hasn't returned text yet —
-                                // without this the button would blink back to the mic icon
-                                // and look like the recording was dropped.
-                                Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(20.dp))
-                                }
+                            ComposerActionMode.TRANSCRIBING -> {
+                                // Recording has stopped (or Retry is running) and STT hasn't
+                                // returned text yet — animate the mic slot so the user sees
+                                // active work and cannot trigger a duplicate recording.
+                                TranscribingMicIndicator()
                             }
-                            input.isBlank() && pendingAttachments.isEmpty() &&
-                                editingMessageId == null -> {
+                            ComposerActionMode.MIC -> {
                                 IconButton(
                                     onClick = onStartListening,
                                     modifier = Modifier.size(40.dp),
@@ -1008,7 +1033,7 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                            else -> {
+                            ComposerActionMode.SEND -> {
                                 IconButton(
                                     onClick = {
                                         val editTarget = editingMessageId
@@ -1482,5 +1507,143 @@ private fun SampleChatNotice() {
             style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
         )
+    }
+}
+
+internal enum class ComposerActionMode {
+    STOP_AGENT,
+    STOP_RECORDING,
+    TRANSCRIBING,
+    MIC,
+    SEND
+}
+
+internal fun composerActionMode(
+    state: ChatUiState,
+    input: String,
+    hasAttachments: Boolean,
+    isEditing: Boolean
+): ComposerActionMode = when {
+    state.isBusy -> ComposerActionMode.STOP_AGENT
+    state.isRecording || state.isListening -> ComposerActionMode.STOP_RECORDING
+    state.isTranscribing -> ComposerActionMode.TRANSCRIBING
+    input.isBlank() && !hasAttachments && !isEditing -> ComposerActionMode.MIC
+    else -> ComposerActionMode.SEND
+}
+
+/**
+ * Busy microphone slot shown while dictation is finalizing, uploading, or
+ * retrying. Uses the theme's opaque `primaryContainer`/`onPrimaryContainer`
+ * pair so contrast holds on every skin, and skips infinite transitions when
+ * [LocalAnimationsEnabled] is false (reduced motion, previews, and tests).
+ */
+@Composable
+internal fun TranscribingMicIndicator(modifier: Modifier = Modifier) {
+    val animationsEnabled = LocalAnimationsEnabled.current
+    val containerColor = MaterialTheme.colorScheme.primaryContainer
+    val contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+    val trackColor = contentColor.fade(0.22f)
+    val voiceInputLabel = stringResource(R.string.chat_voice_input)
+    val transcribingLabel = stringResource(R.string.chat_transcribing)
+
+    val rotationDeg: Float
+    val pulse: Float
+    if (animationsEnabled) {
+        val transition = rememberInfiniteTransition(label = "voice_transcribing")
+        rotationDeg = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1100, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "voice_transcribing_rotation"
+        ).value
+        pulse = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 700),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "voice_transcribing_pulse"
+        ).value
+    } else {
+        rotationDeg = -90f
+        pulse = 0.5f
+    }
+
+    val haloScale = if (animationsEnabled) 0.88f + 0.12f * pulse else 0.94f
+    val haloAlpha = if (animationsEnabled) 0.25f + 0.25f * pulse else 0.30f
+    val iconScale = if (animationsEnabled) 0.90f + 0.14f * pulse else 1f
+    val iconAlpha = if (animationsEnabled) 0.72f + 0.28f * pulse else 1f
+
+    Box(
+        modifier = modifier
+            .size(40.dp)
+            .testTag("voice_transcribing_indicator")
+            .semantics(mergeDescendants = true) {
+                contentDescription = voiceInputLabel
+                stateDescription = transcribingLabel
+                progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+                liveRegion = LiveRegionMode.Polite
+                disabled()
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .graphicsLayer {
+                    scaleX = haloScale
+                    scaleY = haloScale
+                    alpha = haloAlpha
+                }
+                .background(containerColor, CircleShape)
+        )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .background(containerColor, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokePx = 2.5.dp.toPx()
+                val diameter = size.minDimension - strokePx
+                val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
+                val arcSize = Size(diameter, diameter)
+                val stroke = Stroke(width = strokePx, cap = StrokeCap.Round)
+                drawArc(
+                    color = trackColor,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = stroke
+                )
+                drawArc(
+                    color = contentColor,
+                    startAngle = rotationDeg,
+                    sweepAngle = 220f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = stroke
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.Mic,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                        alpha = iconAlpha
+                    }
+            )
+        }
     }
 }

@@ -1,7 +1,9 @@
 package com.gotcha.agent
 
 import android.app.Application
+import android.os.Bundle
 import android.os.Looper
+import android.speech.SpeechRecognizer
 import androidx.test.core.app.ApplicationProvider
 import com.gotcha.audio.AudioProvider
 import com.gotcha.audio.StoredFailure
@@ -18,8 +20,10 @@ import com.gotcha.testsupport.FakeAndroidKeyStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,8 +36,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSpeechRecognizer
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The chat composer's half of the recovery contract: a failed recording is
@@ -254,5 +262,228 @@ class ChatViewModelVoiceFailureTest {
         assertFalse(failure!!.canRetry)
         assertTrue(failure.requiresReRecord)
         assertEquals("what it heard", failure.partialTranscript)
+    }
+
+    @Test
+    fun `retry sets isTranscribing while upload is in flight, ignores duplicate start, and clears on success`() {
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val requests = AtomicInteger(0)
+        val mock = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    requests.incrementAndGet()
+                    arrived.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    return MockResponse().setResponseCode(200).setBody("""{"text":"retried words"}""")
+                }
+            }
+            start()
+        }
+        server = mock
+        settingsRepository.save(
+            Settings(
+                sttProvider = AudioProvider.API,
+                sttApiBaseUrl = mock.url("/v1").toString(),
+                sttApiModel = "whisper-1"
+            )
+        )
+        seedFailed()
+        val viewModel = newViewModel()
+
+        try {
+            viewModel.retryVoiceTranscription()
+            assertTrue("upload never started", arrived.await(5, TimeUnit.SECONDS))
+            idle()
+
+            assertTrue("isTranscribing must be true during retry upload", viewModel.uiState.value.isTranscribing)
+            assertNull("failure card clears while retry runs", viewModel.uiState.value.voiceFailure)
+
+            // Duplicate start and retry taps while transcribing must be ignored.
+            viewModel.startListening()
+            viewModel.retryVoiceTranscription()
+            assertFalse(viewModel.uiState.value.isRecording)
+            assertFalse(viewModel.uiState.value.isListening)
+            assertEquals(1, requests.get())
+        } finally {
+            release.countDown()
+        }
+
+        assertTrue("retry never delivered transcript", await { viewModel.uiState.value.voiceTranscript != null })
+        assertFalse("isTranscribing must clear after success", viewModel.uiState.value.isTranscribing)
+        assertEquals("retried words", viewModel.uiState.value.voiceTranscript)
+        assertNull(viewModel.uiState.value.voiceFailure)
+    }
+
+    @Test
+    fun `failed retry clears isTranscribing and restores the failure card`() {
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val mock = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    arrived.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    return MockResponse().setResponseCode(500).setBody("server down")
+                }
+            }
+            start()
+        }
+        server = mock
+        settingsRepository.save(
+            Settings(
+                sttProvider = AudioProvider.API,
+                sttApiBaseUrl = mock.url("/v1").toString(),
+                sttApiModel = "whisper-1"
+            )
+        )
+        val recording = seedFailed()
+        val viewModel = newViewModel()
+
+        try {
+            viewModel.retryVoiceTranscription()
+            assertTrue("upload never started", arrived.await(5, TimeUnit.SECONDS))
+            idle()
+            assertTrue(viewModel.uiState.value.isTranscribing)
+        } finally {
+            release.countDown()
+        }
+
+        assertTrue(await { viewModel.uiState.value.voiceFailure?.attempts == 2 })
+        assertFalse("isTranscribing must clear after failure", viewModel.uiState.value.isTranscribing)
+        assertNotNull(viewModel.uiState.value.voiceFailure)
+        assertTrue(store.audioFile(recording).isFile)
+    }
+
+    @Test
+    fun `cancel during retry clears isTranscribing and deletes the recording`() {
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val mock = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    arrived.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    return MockResponse().setResponseCode(200).setBody("""{"text":"late"}""")
+                }
+            }
+            start()
+        }
+        server = mock
+        settingsRepository.save(
+            Settings(
+                sttProvider = AudioProvider.API,
+                sttApiBaseUrl = mock.url("/v1").toString(),
+                sttApiModel = "whisper-1"
+            )
+        )
+        val recording = seedFailed()
+        val viewModel = newViewModel()
+
+        try {
+            viewModel.retryVoiceTranscription()
+            assertTrue("upload never started", arrived.await(5, TimeUnit.SECONDS))
+            idle()
+            assertTrue(viewModel.uiState.value.isTranscribing)
+
+            viewModel.cancelVoiceFailure()
+            idle()
+        } finally {
+            release.countDown()
+        }
+
+        assertFalse(viewModel.uiState.value.isTranscribing)
+        assertNull(viewModel.uiState.value.voiceFailure)
+        assertNull(viewModel.uiState.value.voiceTranscript)
+        assertFalse(store.audioFile(recording).exists())
+    }
+
+    @Test
+    fun `retry on a recovered recording shows isTranscribing until completion`() {
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val mock = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    arrived.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    return MockResponse().setResponseCode(200).setBody("""{"text":"recovered words"}""")
+                }
+            }
+            start()
+        }
+        server = mock
+        settingsRepository.save(
+            Settings(
+                sttProvider = AudioProvider.API,
+                sttApiBaseUrl = mock.url("/v1").toString(),
+                sttApiModel = "whisper-1"
+            )
+        )
+        seedFailed(origin = VoiceOrigin.RECOVERED)
+        val viewModel = newViewModel()
+        assertNotNull(viewModel.uiState.value.voiceFailure)
+
+        try {
+            viewModel.retryVoiceTranscription()
+            assertTrue("upload never started", arrived.await(5, TimeUnit.SECONDS))
+            idle()
+            assertTrue(viewModel.uiState.value.isTranscribing)
+            assertNull(viewModel.uiState.value.voiceFailure)
+        } finally {
+            release.countDown()
+        }
+
+        assertTrue(await { viewModel.uiState.value.voiceTranscript == "recovered words" })
+        assertFalse(viewModel.uiState.value.isTranscribing)
+    }
+
+    @Test
+    fun `stopping Android recognizer sets isTranscribing until finalization completes`() {
+        shadowOf(application).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        settingsRepository.save(Settings(sttProvider = AudioProvider.ANDROID))
+        val viewModel = newViewModel()
+
+        viewModel.startListening()
+        idle()
+        val recognizer = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+        recognizer.triggerSupportError(SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT)
+        idle()
+        assertTrue(viewModel.uiState.value.isListening)
+        assertFalse(viewModel.uiState.value.isTranscribing)
+
+        viewModel.stopRecording()
+        idle()
+        assertFalse(viewModel.uiState.value.isListening)
+        assertTrue("finalizing Android dictation must set isTranscribing", viewModel.uiState.value.isTranscribing)
+
+        val results = Bundle().apply {
+            putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("hello world"))
+        }
+        recognizer.triggerOnResults(results)
+        assertTrue(await { viewModel.uiState.value.voiceTranscript == "hello world" })
+        assertFalse("isTranscribing must clear after Android results", viewModel.uiState.value.isTranscribing)
+        assertNull(viewModel.uiState.value.voiceFailure)
+    }
+
+    @Test
+    fun `stopping Android recognizer clears isTranscribing on failure`() {
+        shadowOf(application).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        settingsRepository.save(Settings(sttProvider = AudioProvider.ANDROID))
+        val viewModel = newViewModel()
+
+        viewModel.startListening()
+        idle()
+        val recognizer = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+        recognizer.triggerSupportError(SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT)
+        idle()
+
+        viewModel.stopRecording()
+        idle()
+        assertTrue(viewModel.uiState.value.isTranscribing)
+
+        recognizer.triggerOnError(SpeechRecognizer.ERROR_NO_MATCH)
+        assertTrue(await { viewModel.uiState.value.voiceFailure != null })
+        assertFalse("isTranscribing must clear after Android failure", viewModel.uiState.value.isTranscribing)
     }
 }

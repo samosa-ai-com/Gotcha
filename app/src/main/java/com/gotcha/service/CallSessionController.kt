@@ -117,6 +117,14 @@ class CallSessionController(
         }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
+    /** True while either call origin is finalizing or transcribing speech (including Retry). */
+    val isVoiceTranscribing: StateFlow<Boolean> = voice.states
+        .map { states ->
+            states[VoiceOrigin.CALL_PTT]?.phase == VoiceInputPhase.TRANSCRIBING ||
+                states[VoiceOrigin.CALL_HANDS_FREE]?.phase == VoiceInputPhase.TRANSCRIBING
+        }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
     /**
      * The failure right now, without waiting for the flow to collect. Retry and
      * Cancel must act on the failure the user is looking at, even in the same
@@ -637,6 +645,11 @@ class CallSessionController(
      */
     fun startMic() {
         if (handsFree) return
+        if (voice.state(VoiceOrigin.CALL_PTT).phase == VoiceInputPhase.TRANSCRIBING ||
+            voice.state(VoiceOrigin.CALL_HANDS_FREE).phase == VoiceInputPhase.TRANSCRIBING
+        ) {
+            return
+        }
         // A failed recording is waiting on Retry/Cancel; opening a second mic
         // would leave the first one stranded with no card. A failure with no
         // recording behind it is only stale UI state and must not block the mic.
@@ -792,24 +805,38 @@ class CallSessionController(
         if (provider == AudioProvider.ANDROID) {
             val recording = callRecognizerRecording
             callRecognizerRecording = null
+            recording?.let { voice.markTranscribing(it) }
             currentTurnJob = scope.launch {
                 _state.value = CallState.THINKING
-                val result = sttEngine.stopAndroidListeningResult()
-                if (result.text.isBlank()) {
-                    _state.value = CallState.READY
-                    publishCallFailure(
-                        recording,
-                        result.failure ?: SttFailures.of(SttFailureType.NO_SPEECH, appContext.stringLookup())
-                    )
-                    return@launch
+                try {
+                    val result = sttEngine.stopAndroidListeningResult()
+                    if (result.text.isBlank()) {
+                        _state.value = CallState.READY
+                        publishCallFailure(
+                            recording,
+                            result.failure ?: SttFailures.of(SttFailureType.NO_SPEECH, appContext.stringLookup())
+                        )
+                        return@launch
+                    }
+                    recording?.let { voice.succeed(it) }
+                    finishTurn(result.text)
+                } catch (e: CancellationException) {
+                    if (recording != null && voice.state(recording.origin).let {
+                            it.recordingId == recording.id && it.phase == VoiceInputPhase.TRANSCRIBING
+                        }
+                    ) {
+                        if (voice.detach(recording.id, VoiceOrigin.CHAT, sttEngine.lastPartialTranscript) == null) {
+                            voice.clearOrigin(recording.origin)
+                        }
+                    }
+                    throw e
                 }
-                recording?.let { voice.succeed(it) }
-                finishTurn(result.text)
             }
             return
         }
         val capture = callCapture ?: return
         callCapture = null
+        voice.markTranscribing(capture.recording)
         currentTurnJob = scope.launch {
             _state.value = CallState.THINKING
             sttEngine.configureApi(s.effectiveSttBaseUrl, s.effectiveSttApiKey)
@@ -822,7 +849,7 @@ class CallSessionController(
                 )
                 return@launch
             }
-            val recording = voice.markCaptured(capture, stop.durationMs)
+            val recording = voice.markCaptured(capture, stop.durationMs, nextPhase = VoiceInputPhase.TRANSCRIBING)
             voice.transcribe(
                 recording = recording,
                 transcriber = { file ->

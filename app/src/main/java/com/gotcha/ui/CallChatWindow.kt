@@ -28,6 +28,7 @@ import com.gotcha.R
 import com.gotcha.data.SettingsRepository
 import com.gotcha.service.CallState
 import com.gotcha.ui.theme.Skins
+import com.gotcha.ui.theme.animationsEnabled
 import com.gotcha.ui.theme.overlaySkin
 import kotlin.math.abs
 
@@ -125,6 +126,7 @@ class CallChatWindow(context: Context) {
     // Glass backgrounds + state-driven animations
     private var glassAction: GlassButtonDrawable? = null
     private var glassEnd: GlassButtonDrawable? = null
+    private var transcribingRingDrawable: TranscribingRingDrawable? = null
     private var breatheAnimator: ValueAnimator? = null
     private var swapAnimator: ValueAnimator? = null
     private var currentActionEmoji: String = ""
@@ -136,6 +138,9 @@ class CallChatWindow(context: Context) {
 
     /** When true, the mic action button is hidden (hands-free wake-word call). */
     private var handsFreeMode = false
+
+    /** True while voice audio is being finalized or transcribed (including Retry). */
+    private var isTranscribing = false
 
     // Drag state
     private var dragging = false
@@ -179,6 +184,8 @@ class CallChatWindow(context: Context) {
             errorAnimator = null
             rotationWatcher.stop()
             stopBreathe()
+            transcribingRingDrawable?.stop()
+            transcribingRingDrawable = null
             swapAnimator?.cancel()
             swapAnimator = null
             removeRingOverlay()
@@ -227,6 +234,15 @@ class CallChatWindow(context: Context) {
     fun setHandsFree(enabled: Boolean) {
         mainHandler.post {
             handsFreeMode = enabled
+            renderButtons()
+        }
+    }
+
+    /** Show an active transcribing spinner on the call mic button and disable taps while busy. */
+    fun setTranscribing(transcribing: Boolean) {
+        mainHandler.post {
+            if (isTranscribing == transcribing) return@post
+            isTranscribing = transcribing
             renderButtons()
         }
     }
@@ -417,32 +433,44 @@ class CallChatWindow(context: Context) {
 
     private fun updateStatusPillAndRing(s: CallState) {
         val pill = statusPill as? TextView ?: return
-        val (text, ringColor) = when (s) {
-            CallState.STARTING -> appContext.getString(R.string.call_status_connecting) to Color.parseColor("#00E5FF")
-            CallState.LISTENING -> appContext.getString(R.string.call_status_listening) to Color.parseColor("#00E5FF")
-            CallState.THINKING -> appContext.getString(R.string.call_status_processing) to Color.parseColor("#7C4DFF")
-            CallState.SPEAKING -> appContext.getString(R.string.call_status_replying) to Color.parseColor("#00E676")
-            CallState.WAITING_USER -> appContext.getString(R.string.call_status_awaiting_input) to Color.parseColor("#FFD600")
+        val activeTranscription = isTranscribing && s != CallState.IDLE && s != CallState.ENDING
+        val (text, ringColor) = when {
+            activeTranscription -> appContext.getString(R.string.chat_transcribing) to null
+            s == CallState.STARTING -> appContext.getString(R.string.call_status_connecting) to Color.parseColor("#00E5FF")
+            s == CallState.LISTENING -> appContext.getString(R.string.call_status_listening) to Color.parseColor("#00E5FF")
+            s == CallState.THINKING -> appContext.getString(R.string.call_status_processing) to Color.parseColor("#7C4DFF")
+            s == CallState.SPEAKING -> appContext.getString(R.string.call_status_replying) to Color.parseColor("#00E676")
+            s == CallState.WAITING_USER -> appContext.getString(R.string.call_status_awaiting_input) to Color.parseColor("#FFD600")
             else -> null to null
         }
         if (text != null) {
             pill.text = text
             if (pill.visibility != View.VISIBLE) {
-                pill.alpha = 0f
-                pill.visibility = View.VISIBLE
-                pill.animate().alpha(1f).setDuration(200L).start()
+                if (animationsEnabled(appContext)) {
+                    pill.alpha = 0f
+                    pill.visibility = View.VISIBLE
+                    pill.animate().alpha(1f).setDuration(200L).start()
+                } else {
+                    pill.alpha = 1f
+                    pill.visibility = View.VISIBLE
+                }
             }
         } else {
             if (pill.visibility == View.VISIBLE) {
-                pill.animate().alpha(0f).setDuration(160L).withEndAction {
+                if (animationsEnabled(appContext)) {
+                    pill.animate().alpha(0f).setDuration(160L).withEndAction {
+                        pill.visibility = View.INVISIBLE
+                    }.start()
+                } else {
+                    pill.alpha = 0f
                     pill.visibility = View.INVISIBLE
-                }.start()
+                }
             }
         }
         if (ringColor != null && actionBtn?.visibility == View.VISIBLE) {
             setActionRingColor(ringColor)
             mainHandler.post { followRootWithActionRing() }
-        } else if (currentRingColor != 0 && (s == CallState.READY || s == CallState.IDLE)) {
+        } else if (currentRingColor != 0 && (activeTranscription || s == CallState.READY || s == CallState.IDLE)) {
             setActionRingColor(null)
         }
     }
@@ -450,24 +478,31 @@ class CallChatWindow(context: Context) {
     @Suppress("SetTextI18n")
     private fun renderButtons() {
         val s = currentState
+        val activeTranscription = isTranscribing && s != CallState.IDLE && s != CallState.ENDING
         updateStatusPillAndRing(s)
-        val appearance = if (handsFreeMode && (s == CallState.READY || s == CallState.WAITING_USER)) {
-            null
-        } else {
-            actionAppearance(s)
+        val appearance = when {
+            activeTranscription -> "\uD83C\uDFA4" to readyTint()
+            handsFreeMode && (s == CallState.READY || s == CallState.WAITING_USER) -> null
+            else -> actionAppearance(s)
         }
         val btn = actionBtn as? TextView
         if (appearance == null) {
             // Fade + shrink out, then hide.
             swapAnimator?.cancel()
             stopBreathe()
+            transcribingRingDrawable?.active = false
             btn?.let { v ->
+                applyActionAccessibility(v, s, activeTranscription = false)
                 if (v.visibility == View.VISIBLE) {
-                    v.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f)
-                        .setDuration(160L)
-                        .setInterpolator(AccelerateDecelerateInterpolator())
-                        .withEndAction { v.visibility = View.GONE }
-                        .start()
+                    if (animationsEnabled(appContext)) {
+                        v.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f)
+                            .setDuration(160L)
+                            .setInterpolator(AccelerateDecelerateInterpolator())
+                            .withEndAction { v.visibility = View.GONE }
+                            .start()
+                    } else {
+                        v.visibility = View.GONE
+                    }
                 }
             }
         } else {
@@ -483,19 +518,58 @@ class CallChatWindow(context: Context) {
             } else if (emoji != currentActionEmoji) {
                 animateSwap(btn, emoji, tint)
             }
-            startBreathe(s)
+            btn?.let { applyActionAccessibility(it, s, activeTranscription) }
+            if (activeTranscription) {
+                stopBreathe()
+                transcribingRingDrawable?.apply {
+                    color = readyTint()
+                    active = true
+                }
+            } else {
+                transcribingRingDrawable?.active = false
+                startBreathe(s)
+            }
         }
         // Smoothly fade the end button's active/dim state instead of snapping.
         val target = if (s != CallState.IDLE && s != CallState.ENDING) 1f else 0.28f
         endWrapper?.let { w ->
-            w.animate().alpha(target).setDuration(220L)
-                .setInterpolator(AccelerateDecelerateInterpolator()).start()
+            if (animationsEnabled(appContext)) {
+                w.animate().alpha(target).setDuration(220L)
+                    .setInterpolator(AccelerateDecelerateInterpolator()).start()
+            } else {
+                w.alpha = target
+            }
+        }
+    }
+
+    private fun applyActionAccessibility(btn: TextView, state: CallState, activeTranscription: Boolean) {
+        if (activeTranscription) {
+            btn.isEnabled = false
+            btn.contentDescription = appContext.getString(R.string.chat_voice_input)
+            btn.stateDescription = appContext.getString(R.string.chat_transcribing)
+            btn.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        } else {
+            btn.isEnabled = true
+            btn.stateDescription = null
+            btn.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
+            btn.contentDescription = when (state) {
+                CallState.LISTENING -> appContext.getString(R.string.chat_stop_recording)
+                CallState.READY, CallState.WAITING_USER -> appContext.getString(R.string.chat_voice_input)
+                else -> null
+            }
         }
     }
 
     /** Pop-in entrance: overshoot scale + fade from a small transparent state. */
     private fun animateEntrance(btn: TextView?) {
         val v = btn ?: return
+        if (!animationsEnabled(appContext)) {
+            entranceAnimating = false
+            v.alpha = 1f
+            v.scaleX = 1f
+            v.scaleY = 1f
+            return
+        }
         entranceAnimating = true
         v.alpha = 0f
         v.scaleX = 0.4f
@@ -518,6 +592,14 @@ class CallChatWindow(context: Context) {
         val fromTint = currentActionTint
         currentActionEmoji = emoji
         currentActionTint = tint
+        if (!animationsEnabled(appContext)) {
+            v.text = emoji
+            v.scaleX = 1f
+            v.scaleY = 1f
+            v.rotation = 0f
+            glassAction?.tintColor = tint
+            return
+        }
         var switched = false
         swapAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 380L
@@ -560,6 +642,10 @@ class CallChatWindow(context: Context) {
      * the agent is actively listening / thinking / speaking.
      */
     private fun startBreathe(s: CallState) {
+        if (!animationsEnabled(appContext)) {
+            stopBreathe()
+            return
+        }
         val active = s == CallState.LISTENING || s == CallState.THINKING || s == CallState.SPEAKING
         val period = if (active) 1100L else 2600L
         val peak = if (active) 1f else 0.5f
@@ -716,10 +802,18 @@ class CallChatWindow(context: Context) {
             shape = GradientDrawable.OVAL
             setColor(Color.TRANSPARENT)
         }
-        val background = android.graphics.drawable.LayerDrawable(
+        val layers = if (isEnd) {
             arrayOf<android.graphics.drawable.Drawable>(glass, toolTint)
-        ).apply {
+        } else {
+            val transcribingRing = TranscribingRingDrawable(
+                color = readyTint(),
+                animationsEnabled = { animationsEnabled(appContext) }
+            ).also { transcribingRingDrawable = it }
+            arrayOf<android.graphics.drawable.Drawable>(glass, toolTint, transcribingRing)
+        }
+        val background = android.graphics.drawable.LayerDrawable(layers).apply {
             setLayerInset(1, inset, inset, inset, inset)
+            if (!isEnd) setLayerInset(2, inset, inset, inset, inset)
         }
 
         return TextView(appContext).apply {
@@ -1045,6 +1139,7 @@ class CallChatWindow(context: Context) {
 
     /** Fire the action bound to the mic button for the current call state. */
     private fun performMicAction() {
+        if (isTranscribing) return
         when (currentState) {
             CallState.READY, CallState.WAITING_USER -> if (!handsFreeMode) onStartMic()
             CallState.LISTENING -> onStopMic()

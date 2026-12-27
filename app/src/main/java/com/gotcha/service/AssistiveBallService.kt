@@ -24,6 +24,7 @@ import com.gotcha.audio.SttFailures
 import com.gotcha.audio.TtsEngine
 import com.gotcha.audio.VoiceCapture
 import com.gotcha.audio.VoiceInputController
+import com.gotcha.audio.VoiceInputPhase
 import com.gotcha.audio.VoiceOrigin
 import com.gotcha.audio.VoiceRecording
 import com.gotcha.data.ChatHistoryRepository
@@ -41,6 +42,7 @@ import com.gotcha.ui.CallChatWindow
 import com.gotcha.ui.nameRes
 import com.gotcha.util.GotchaLog
 import com.gotcha.util.HumanReadableError
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -798,7 +800,7 @@ class AssistiveBallService : Service() {
         }
     }
 
-    /** Sticky transcription failure on the call window: no timer, Retry/Cancel only. */
+    /** Sticky transcription failure and busy state on the call window: no timer, Retry/Cancel only. */
     private fun observeCallVoiceFailures() {
         scope.launch {
             callController.voiceFailure.collect { failure ->
@@ -817,6 +819,11 @@ class AssistiveBallService : Service() {
                         { callController.usePartialVoiceTranscript() }
                     }
                 )
+            }
+        }
+        scope.launch {
+            callController.isVoiceTranscribing.collect { transcribing ->
+                chatWindow.setTranscribing(transcribing)
             }
         }
     }
@@ -904,7 +911,11 @@ class AssistiveBallService : Service() {
 
     /** Start voice typing in the panel using the configured STT provider. */
     private fun startPanelVoiceInput() {
-        if (voice.state(VoiceOrigin.BALL_PANEL).failure != null) return
+        val panelState = voice.state(VoiceOrigin.BALL_PANEL)
+        if (panelVoiceActive || panelState.phase == VoiceInputPhase.TRANSCRIBING || panelState.failure != null) {
+            screenCompanionPanel.setListening(panelVoiceActive)
+            return
+        }
         // One mic owner at a time: the call controller shares the STT engine.
         if (callController.isActive()) {
             overlay.showError(getString(R.string.voice_mic_in_use_call))
@@ -1012,39 +1023,68 @@ class AssistiveBallService : Service() {
             return
         }
         panelVoiceActive = false
+        screenCompanionPanel.setListening(false)
         val s = settingsRepository.load()
         val provider = s.sttProvider
         if (provider == AudioProvider.NONE) {
-            screenCompanionPanel.setListening(false)
             return
         }
         sttEngine.configureApi(s.effectiveSttBaseUrl, s.effectiveSttApiKey)
         if (provider == AudioProvider.ANDROID) {
             val recording = panelRecognizerRecording
             panelRecognizerRecording = null
+            if (recording != null) {
+                voice.markTranscribing(recording)
+            } else {
+                screenCompanionPanel.setTranscribing(true)
+            }
             scope.launch {
-                val result = sttEngine.stopAndroidListeningResult()
-                screenCompanionPanel.setListening(false)
-                if (result.text.isBlank()) {
-                    val failure = result.failure ?: SttFailures.of(SttFailureType.NO_SPEECH, stringLookup())
-                    if (recording != null) {
-                        voice.fail(recording, failure, sttEngine.lastPartialTranscript)
-                    } else {
-                        voice.failWithoutRecording(VoiceOrigin.BALL_PANEL, failure)
+                try {
+                    val result = sttEngine.stopAndroidListeningResult()
+                    if (result.text.isBlank()) {
+                        val failure = result.failure ?: SttFailures.of(SttFailureType.NO_SPEECH, stringLookup())
+                        if (recording != null) {
+                            voice.fail(recording, failure, sttEngine.lastPartialTranscript)
+                        } else {
+                            screenCompanionPanel.setTranscribing(false)
+                            voice.failWithoutRecording(VoiceOrigin.BALL_PANEL, failure)
+                        }
+                        return@launch
                     }
-                    return@launch
+                    screenCompanionPanel.appendVoiceInput(result.text)
+                    if (recording != null) {
+                        voice.succeed(recording)
+                    } else {
+                        screenCompanionPanel.setTranscribing(false)
+                    }
+                } catch (e: CancellationException) {
+                    if (recording == null) {
+                        screenCompanionPanel.setTranscribing(false)
+                    } else if (voice.state(recording.origin).let {
+                            it.recordingId == recording.id && it.phase == VoiceInputPhase.TRANSCRIBING
+                        }
+                    ) {
+                        val partial = sttEngine.lastPartialTranscript
+                        if (partial.isNotBlank()) {
+                            voice.fail(recording, SttFailures.of(SttFailureType.INTERRUPTED, stringLookup()), partial)
+                        } else {
+                            voice.cancel(recording.id)
+                        }
+                    }
+                    throw e
                 }
-                recording?.let { voice.succeed(it) }
-                screenCompanionPanel.appendVoiceInput(result.text)
             }
             return
         }
         val capture = panelCapture
         panelCapture = null
+        capture?.let { voice.markTranscribing(it.recording) }
         scope.launch {
             val stop = sttEngine.stopRecording()
-            screenCompanionPanel.setListening(false)
-            if (capture == null) return@launch
+            if (capture == null) {
+                screenCompanionPanel.setTranscribing(false)
+                return@launch
+            }
             if (!stop.hasAudio) {
                 voice.fail(
                     capture.recording,
@@ -1052,7 +1092,7 @@ class AssistiveBallService : Service() {
                 )
                 return@launch
             }
-            val recording = voice.markCaptured(capture, stop.durationMs)
+            val recording = voice.markCaptured(capture, stop.durationMs, nextPhase = VoiceInputPhase.TRANSCRIBING)
             voice.transcribe(
                 recording = recording,
                 transcriber = { file ->
@@ -1156,7 +1196,9 @@ class AssistiveBallService : Service() {
     private fun observePanelVoiceFailures() {
         scope.launch {
             voice.states.collect { states ->
-                val failure = states[VoiceOrigin.BALL_PANEL]?.failure
+                val panelState = states[VoiceOrigin.BALL_PANEL]
+                screenCompanionPanel.setTranscribing(panelState?.phase == VoiceInputPhase.TRANSCRIBING)
+                val failure = panelState?.failure
                 if (failure == null) {
                     screenCompanionPanel.hideVoiceFailure()
                 } else {

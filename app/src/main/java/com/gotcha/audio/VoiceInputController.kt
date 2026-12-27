@@ -62,6 +62,7 @@ data class VoiceCapture(val recording: VoiceRecording, val file: File)
  * [VoiceRecordingStore] on the next launch so the user can retry the same file
  * instead of recording again.
  */
+@Suppress("TooManyFunctions")
 class VoiceInputController(
     private val store: VoiceRecordingStore,
     private val settingsProvider: () -> Settings,
@@ -137,8 +138,15 @@ class VoiceInputController(
             }
         }
         // Newest last: if two attempts for one origin are on disk, the latest
-        // failure is the one the card shows.
+        // failure is the one the card shows. Never overwrite a recording that
+        // is actively recording or transcribing right now.
         owned.filter { it.isPending }.reversed().forEach { recording ->
+            val current = _states.value[recording.origin]
+            if (current != null && current.recordingId == recording.id &&
+                (current.phase == VoiceInputPhase.RECORDING || current.phase == VoiceInputPhase.TRANSCRIBING)
+            ) {
+                return@forEach
+            }
             val failure = recording.failure?.let { SttFailures.fromStored(it, stringLookup()) }
                 ?: SttFailures.of(SttFailureType.UNKNOWN, stringLookup()).copy(
                     message = stringLookup()(com.gotcha.R.string.voice_error_interrupted)
@@ -208,13 +216,33 @@ class VoiceInputController(
         return recording
     }
 
-    /** The recorder stopped: the audio is complete and ready to transcribe. */
-    fun markCaptured(capture: VoiceCapture, durationMs: Long): VoiceRecording {
+    /**
+     * The recorder stopped: the audio is complete and ready to transcribe.
+     * Pass [nextPhase] = [VoiceInputPhase.TRANSCRIBING] when transcription starts
+     * immediately so the mic indicator does not blink back to idle in between.
+     */
+    fun markCaptured(
+        capture: VoiceCapture,
+        durationMs: Long,
+        nextPhase: VoiceInputPhase = VoiceInputPhase.IDLE
+    ): VoiceRecording {
         val updated = store.update(capture.recording.id) {
             it.copy(state = VoiceRecordingState.READY, durationMs = durationMs)
         } ?: capture.recording.copy(state = VoiceRecordingState.READY, durationMs = durationMs)
-        setState(updated.origin, VoiceInputUiState(phase = VoiceInputPhase.IDLE, recordingId = updated.id))
+        setState(updated.origin, VoiceInputUiState(phase = nextPhase, recordingId = updated.id))
         return updated
+    }
+
+    /**
+     * Marks [recording] as transcribing in UI state (for example while the
+     * recorder stops or Android's recognizer finalizes/cleans its transcript)
+     * without rewriting its durable state on disk.
+     */
+    fun markTranscribing(recording: VoiceRecording) {
+        setState(
+            recording.origin,
+            VoiceInputUiState(phase = VoiceInputPhase.TRANSCRIBING, recordingId = recording.id)
+        )
     }
 
     // ---- Transcription ----

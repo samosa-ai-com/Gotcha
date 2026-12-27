@@ -511,4 +511,80 @@ class VoiceInputControllerTest {
         assertNotNull(failure)
         assertTrue(failure!!.message.contains("isn't configured", ignoreCase = true))
     }
+
+    @Test
+    fun `markTranscribing and markCaptured hold TRANSCRIBING without dropping the recording`() = runTest {
+        val voice = controller(this)
+        val capture = newCapture(voice)
+
+        voice.markTranscribing(capture.recording)
+        assertEquals(VoiceInputPhase.TRANSCRIBING, voice.state(VoiceOrigin.CHAT).phase)
+        assertEquals(VoiceRecordingState.RECORDING, store.load(capture.recording.id)?.state)
+
+        val ready = voice.markCaptured(capture, 1500, nextPhase = VoiceInputPhase.TRANSCRIBING)
+        assertEquals(VoiceInputPhase.TRANSCRIBING, voice.state(VoiceOrigin.CHAT).phase)
+        assertEquals(VoiceRecordingState.READY, store.load(ready.id)?.state)
+        assertEquals(ready.id, voice.state(VoiceOrigin.CHAT).recordingId)
+    }
+
+    @Test
+    fun `transcribe and retry hold TRANSCRIBING while in flight and clear on failure success and cancel`() = runTest {
+        val voice = controller(this)
+        val capture = newCapture(voice)
+        val recording = voice.markCaptured(capture, 1000, nextPhase = VoiceInputPhase.TRANSCRIBING)
+        val firstGate = CompletableDeferred<Result<String>>()
+
+        voice.transcribe(recording, transcriber = { firstGate.await() })
+        runCurrent()
+        assertEquals(VoiceInputPhase.TRANSCRIBING, voice.state(VoiceOrigin.CHAT).phase)
+        assertNull(voice.state(VoiceOrigin.CHAT).failure)
+
+        firstGate.complete(Result.failure(IOException("HTTP 500: server down")))
+        advanceUntilIdle()
+        assertEquals(VoiceInputPhase.FAILED, voice.state(VoiceOrigin.CHAT).phase)
+        assertNotNull(voice.state(VoiceOrigin.CHAT).failure)
+
+        val retryGate = CompletableDeferred<Result<String>>()
+        assertTrue(voice.retry(recording.id, transcriber = { retryGate.await() }))
+        runCurrent()
+        assertEquals(VoiceInputPhase.TRANSCRIBING, voice.state(VoiceOrigin.CHAT).phase)
+        assertNull(voice.state(VoiceOrigin.CHAT).failure)
+
+        voice.cancel(recording.id)
+        retryGate.complete(Result.success("late"))
+        advanceUntilIdle()
+        assertEquals(VoiceInputPhase.IDLE, voice.state(VoiceOrigin.CHAT).phase)
+        assertNull(voice.state(VoiceOrigin.CHAT).failure)
+
+        val secondCapture = newCapture(voice)
+        val secondRecording = voice.markCaptured(secondCapture, 1000)
+        val successGate = CompletableDeferred<Result<String>>()
+        voice.transcribe(secondRecording, transcriber = { successGate.await() }, onResult = {})
+        runCurrent()
+        assertEquals(VoiceInputPhase.TRANSCRIBING, voice.state(VoiceOrigin.CHAT).phase)
+
+        successGate.complete(Result.success("done"))
+        advanceUntilIdle()
+        assertEquals(VoiceInputPhase.IDLE, voice.state(VoiceOrigin.CHAT).phase)
+        assertNull(voice.state(VoiceOrigin.CHAT).failure)
+    }
+
+    @Test
+    fun `restore does not steal a call recording that is transcribing`() = runTest {
+        val voice = controller(this)
+        val capture = voice.beginCapture(
+            origin = VoiceOrigin.CALL_PTT,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en"
+        )!!
+        capture.file.writeBytes(ByteArray(1024) { 2 })
+        voice.markTranscribing(capture.recording)
+
+        voice.restore()
+
+        assertEquals(VoiceOrigin.CALL_PTT, store.load(capture.recording.id)?.origin)
+        assertEquals(VoiceInputPhase.TRANSCRIBING, voice.state(VoiceOrigin.CALL_PTT).phase)
+        assertNull(voice.state(VoiceOrigin.CHAT).failure)
+    }
 }

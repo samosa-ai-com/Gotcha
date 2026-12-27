@@ -15,6 +15,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -22,6 +23,7 @@ import com.gotcha.R
 import com.gotcha.data.SettingsRepository
 import com.gotcha.ui.theme.OverlaySkin
 import com.gotcha.ui.theme.Skins
+import com.gotcha.ui.theme.animationsEnabled
 import com.gotcha.ui.theme.overlaySkin
 import io.noties.markwon.Markwon
 
@@ -39,6 +41,8 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
     private var responseTextView: TextView? = null
     private var inputEditText: EditText? = null
     private var micButton: TextView? = null
+    private var micRingView: View? = null
+    private var micRingDrawable: TranscribingRingDrawable? = null
     private var speakerButton: TextView? = null
 
     /** Sticky voice-transcription failure card; no timer, Retry/Cancel only. */
@@ -74,6 +78,7 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
     var onStopReadAloud: () -> Unit = {}
 
     private var isListening = false
+    private var isTranscribing = false
     private var isSpeaking = false
 
     /**
@@ -260,12 +265,42 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
         }
         inputEditText = editText
 
+        val micContainer = FrameLayout(appContext).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(MIC_SLOT_DP), dp(MIC_SLOT_DP))
+        }
+        val ringDrawable = TranscribingRingDrawable(
+            color = colors.accent,
+            animationsEnabled = { animationsEnabled(appContext) }
+        )
+        val ringView = View(appContext).apply {
+            background = ringDrawable
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ).apply {
+                val margin = dp(3)
+                setMargins(margin, margin, margin, margin)
+            }
+        }
+        micRingDrawable = ringDrawable
+        micRingView = ringView
+
         val micBtn = TextView(appContext).apply {
             text = "🎤"
             setTextColor(colors.onSurfaceVariant)
             textSize = colors.titleSp
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            gravity = Gravity.CENTER
+            contentDescription = appContext.getString(R.string.chat_voice_input)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
             setOnClickListener {
+                if (isTranscribing) return@setOnClickListener
                 if (isListening) {
                     onStopVoiceInput()
                     setListening(false)
@@ -276,6 +311,9 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             }
         }
         micButton = micBtn
+        micContainer.addView(ringView)
+        micContainer.addView(micBtn)
+        applyMicState()
 
         val sendButton = Button(appContext).apply {
             text = context.getString(R.string.companion_panel_send)
@@ -292,7 +330,7 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             }
         }
         inputLayout.addView(editText)
-        inputLayout.addView(micBtn)
+        inputLayout.addView(micContainer)
         inputLayout.addView(sendButton)
         container.addView(inputLayout)
 
@@ -429,10 +467,62 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
      */
     fun setListening(listening: Boolean) {
         isListening = listening
-        mainHandler.post {
-            micButton?.apply {
-                text = if (listening) "⏺" else "🎤"
-                setTextColor(if (listening) RECORDING_RED else currentColors?.onSurfaceVariant ?: Color.WHITE)
+        mainHandler.post { applyMicState() }
+    }
+
+    /** Reflect STT transcription-in-progress state with a spinning ring and disabled button. */
+    fun setTranscribing(transcribing: Boolean) {
+        isTranscribing = transcribing
+        mainHandler.post { applyMicState() }
+    }
+
+    private fun applyMicState() {
+        val btn = micButton ?: return
+        val colors = currentColors
+        val accent = colors?.accent ?: Color.WHITE
+        val resting = colors?.onSurfaceVariant ?: Color.WHITE
+        when {
+            isTranscribing -> {
+                btn.text = "🎤"
+                btn.setTextColor(accent)
+                btn.scaleX = 0.78f
+                btn.scaleY = 0.78f
+                btn.isEnabled = false
+                btn.isClickable = false
+                btn.contentDescription = appContext.getString(R.string.chat_voice_input)
+                btn.stateDescription = appContext.getString(R.string.chat_transcribing)
+                btn.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                micRingView?.visibility = View.VISIBLE
+                micRingDrawable?.apply {
+                    color = accent
+                    active = true
+                }
+            }
+            isListening -> {
+                micRingDrawable?.active = false
+                micRingView?.visibility = View.GONE
+                btn.text = "⏺"
+                btn.setTextColor(RECORDING_RED)
+                btn.scaleX = 1f
+                btn.scaleY = 1f
+                btn.isEnabled = true
+                btn.isClickable = true
+                btn.contentDescription = appContext.getString(R.string.chat_stop_recording)
+                btn.stateDescription = null
+                btn.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
+            }
+            else -> {
+                micRingDrawable?.active = false
+                micRingView?.visibility = View.GONE
+                btn.text = "🎤"
+                btn.setTextColor(resting)
+                btn.scaleX = 1f
+                btn.scaleY = 1f
+                btn.isEnabled = true
+                btn.isClickable = true
+                btn.contentDescription = appContext.getString(R.string.chat_voice_input)
+                btn.stateDescription = null
+                btn.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
             }
         }
     }
@@ -563,7 +653,10 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
             voiceCardText = null
             voiceRetryBtn = null
             voiceCancelBtn = null
-            // voiceFailure is deliberately kept: the recording is still on disk.
+            // voiceFailure and isTranscribing are deliberately kept across dismiss/show.
+            micRingDrawable?.stop()
+            micRingDrawable = null
+            micRingView = null
             inputEditText = null
             micButton = null
             speakerButton = null
@@ -580,6 +673,7 @@ class ScreenCompanionPanelOverlay(private val context: Context) {
 
         const val PANEL_WIDTH_DP = 320
         const val PANEL_HEIGHT_DP = 400
+        const val MIC_SLOT_DP = 40
 
         /** Breathing room so the card never runs into the display edge. */
         const val SCREEN_MARGIN_DP = 16

@@ -994,6 +994,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
         }
         val capture = chatCapture ?: return
         chatCapture = null
+        voice.markTranscribing(capture.recording)
         viewModelScope.launch {
             val stop = sttEngine.stopRecording()
             if (!stop.hasAudio) {
@@ -1003,7 +1004,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
                 )
                 return@launch
             }
-            val recording = voice.markCaptured(capture, stop.durationMs)
+            val recording = voice.markCaptured(capture, stop.durationMs, nextPhase = VoiceInputPhase.TRANSCRIBING)
             voice.transcribe(
                 recording = recording,
                 transcriber = { file ->
@@ -1027,19 +1028,46 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
     private fun stopChatRecognizer() {
         val recording = chatRecognizerRecording
         chatRecognizerRecording = null
+        if (recording != null) {
+            voice.markTranscribing(recording)
+        } else {
+            _uiState.update { it.copy(isTranscribing = true) }
+        }
         viewModelScope.launch {
-            val result = sttEngine.stopAndroidListeningResult()
-            if (result.text.isBlank()) {
-                publishRecognizerFailure(
-                    recording,
-                    result.failure ?: SttFailures.of(SttFailureType.NO_SPEECH, strings())
-                )
-                return@launch
+            try {
+                val result = sttEngine.stopAndroidListeningResult()
+                if (result.text.isBlank()) {
+                    publishRecognizerFailure(
+                        recording,
+                        result.failure ?: SttFailures.of(SttFailureType.NO_SPEECH, strings())
+                    )
+                    return@launch
+                }
+                val cleaned = cleanAndroidTranscript(result.text)
+                lastInputWasVoice = true
+                _uiState.update {
+                    it.copy(
+                        isTranscribing = if (recording == null) false else it.isTranscribing,
+                        voiceTranscript = cleaned
+                    )
+                }
+                recording?.let { voice.succeed(it) }
+            } catch (e: CancellationException) {
+                if (recording == null) {
+                    _uiState.update { it.copy(isTranscribing = false) }
+                } else if (voice.state(recording.origin).let {
+                        it.recordingId == recording.id && it.phase == VoiceInputPhase.TRANSCRIBING
+                    }
+                ) {
+                    val partial = sttEngine.lastPartialTranscript
+                    if (partial.isNotBlank()) {
+                        voice.fail(recording, SttFailures.of(SttFailureType.INTERRUPTED, strings()), partial)
+                    } else {
+                        voice.cancel(recording.id)
+                    }
+                }
+                throw e
             }
-            val cleaned = cleanAndroidTranscript(result.text)
-            lastInputWasVoice = true
-            recording?.let { voice.succeed(it) }
-            _uiState.update { it.copy(voiceTranscript = cleaned) }
         }
     }
 
@@ -1064,6 +1092,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
 
     /** Re-runs transcription on the same saved file. A recognizer session retries by listening again. */
     fun retryVoiceTranscription() {
+        if (_uiState.value.isTranscribing) return
         val failure = _uiState.value.voiceFailure ?: voice.state(VoiceOrigin.CHAT).failure ?: return
         if (!failure.canRetry || failure.requiresReRecord) {
             // Re-record, keeping the text the recognizer already produced.
@@ -1080,13 +1109,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
         })
     }
 
-    /** The only action that deletes a failed recording. */
+    /** The only action that deletes a failed or in-flight recording. */
     fun cancelVoiceFailure() {
         val failure = _uiState.value.voiceFailure
-        if (failure == null || failure.recordingId.isBlank()) {
+        val recordingId = failure?.recordingId?.takeIf { it.isNotBlank() }
+            ?: voice.state(VoiceOrigin.CHAT).recordingId?.takeIf { it.isNotBlank() }
+            ?: voice.state(VoiceOrigin.RECOVERED).recordingId?.takeIf { it.isNotBlank() }
+        if (recordingId == null) {
             voice.cancel(null, VoiceOrigin.CHAT)
         } else {
-            voice.cancel(failure.recordingId)
+            voice.cancel(recordingId)
         }
     }
 

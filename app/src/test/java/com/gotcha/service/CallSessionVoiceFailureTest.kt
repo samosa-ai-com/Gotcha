@@ -2,6 +2,7 @@ package com.gotcha.service
 
 import android.app.Application
 import android.os.Looper
+import android.speech.SpeechRecognizer
 import androidx.test.core.app.ApplicationProvider
 import com.gotcha.agent.MessageKind
 import com.gotcha.audio.AudioProvider
@@ -22,8 +23,10 @@ import com.gotcha.testsupport.FakeAndroidKeyStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,8 +39,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSpeechRecognizer
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Call-window side of the recovery contract: a failed push-to-talk recording
@@ -363,5 +369,116 @@ class CallSessionVoiceFailureTest {
         assertNotNull(failure)
         assertEquals(VoiceOrigin.CALL_HANDS_FREE, failure!!.origin)
         assertTrue(failure.canRetry)
+    }
+
+    @Test
+    fun `retry sets isVoiceTranscribing while upload is in flight, blocks startMic, and clears on success`() {
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val mock = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    arrived.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    return MockResponse().setResponseCode(200).setBody("""{"text":"call retried"}""")
+                }
+            }
+            start()
+        }
+        server = mock
+        settingsRepository.save(
+            apiSettings().copy(sttApiBaseUrl = mock.url("/v1").toString())
+        )
+        installController()
+        assertTrue(controller.startCall())
+        liveFailedCall()
+
+        try {
+            controller.retryVoiceTranscription()
+            assertTrue("upload never started", arrived.await(5, TimeUnit.SECONDS))
+            idle()
+
+            assertTrue(controller.isVoiceTranscribing.value)
+            assertNull(controller.currentVoiceFailure())
+
+            // Starting a second mic recording while transcribing must be blocked.
+            controller.startMic()
+            assertEquals(VoiceInputPhase.TRANSCRIBING, voice.state(VoiceOrigin.CALL_PTT).phase)
+            assertEquals(1, store.list().size)
+        } finally {
+            release.countDown()
+        }
+
+        assertTrue(
+            await { controller.transcript.value.any { it.kind == MessageKind.USER && it.text == "call retried" } }
+        )
+        assertFalse(controller.isVoiceTranscribing.value)
+        controller.endCall()
+    }
+
+    @Test
+    fun `failed retry and cancel clear isVoiceTranscribing`() {
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val mock = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    arrived.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    return MockResponse().setResponseCode(500).setBody("down")
+                }
+            }
+            start()
+        }
+        server = mock
+        settingsRepository.save(
+            apiSettings().copy(sttApiBaseUrl = mock.url("/v1").toString())
+        )
+        installController()
+        val recording = liveFailedCall()
+
+        try {
+            controller.retryVoiceTranscription()
+            assertTrue(arrived.await(5, TimeUnit.SECONDS))
+            idle()
+            assertTrue(controller.isVoiceTranscribing.value)
+        } finally {
+            release.countDown()
+        }
+
+        assertTrue(await { controller.currentVoiceFailure()?.attempts == 1 })
+        assertFalse(controller.isVoiceTranscribing.value)
+        assertTrue(store.audioFile(recording).isFile)
+
+        controller.cancelVoiceFailure()
+        idle()
+        assertFalse(controller.isVoiceTranscribing.value)
+        assertNull(controller.currentVoiceFailure())
+        assertFalse(store.audioFile(recording).exists())
+    }
+
+    @Test
+    fun `stopMic on Android recognizer transitions through isVoiceTranscribing and clears on failure`() {
+        settingsRepository.save(apiSettings().copy(sttProvider = AudioProvider.ANDROID))
+        installController()
+        assertTrue(controller.startCall())
+        // Advance past greeting so startMic runs and transitions to LISTENING.
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline && controller.state.value != CallState.LISTENING) {
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+        }
+        assertEquals(CallState.LISTENING, controller.state.value)
+        val recognizer = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+        recognizer.triggerSupportError(SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT)
+        idle()
+
+        controller.stopMic()
+        idle()
+        assertTrue("stopMic must mark CALL_PTT as transcribing", controller.isVoiceTranscribing.value)
+
+        recognizer.triggerOnError(SpeechRecognizer.ERROR_NO_MATCH)
+        assertTrue(await { controller.currentVoiceFailure() != null })
+        assertFalse(controller.isVoiceTranscribing.value)
+        controller.endCall()
     }
 }
