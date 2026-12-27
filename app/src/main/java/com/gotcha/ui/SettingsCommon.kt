@@ -96,6 +96,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.gotcha.BuildConfig
 import com.gotcha.Channel
+import com.gotcha.DocumentBlock
 import com.gotcha.R
 import com.gotcha.auth.ReferralClipboardHelper
 import com.gotcha.auth.SamosaDashboard
@@ -776,6 +777,28 @@ fun InfluencerProgramCard(email: String = "", isInfluencer: Boolean = false, mod
 }
 
 /**
+ * What signing in agrees to. This is the only place the Samosa AIR terms are agreed to, so the
+ * full text opens right here as well as on the Legal page.
+ */
+@Composable
+private fun SignInTerms() {
+    val context = LocalContext.current
+    var airTerms by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { airTerms = readAsset(context, "legal/samosa-air-terms.md") }
+    Text(
+        text = stringResource(R.string.samosa_sign_in_terms_notice),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("samosa_sign_in_terms_notice")
+    )
+    DocumentBlock(
+        title = stringResource(R.string.legal_consent_section_air_terms),
+        body = airTerms,
+        loadingLabel = stringResource(R.string.legal_consent_loading)
+    )
+}
+
+/**
  * Samosa AI sign-in block. The Account screen shows all of it; AI Configuration
  * and Speech pass [modelsOnly] and show just the sign-in, or once signed in,
  * a link to manage models: the account itself is reached from the drawer.
@@ -915,14 +938,8 @@ fun SamosaAuthSection(
                 ),
                 style = MaterialTheme.typography.bodySmall
             )
-            // Every sign-in button is in this section, so the notice reaches
-            // all of them. The full text is on the Legal page.
-            Text(
-                text = stringResource(R.string.samosa_sign_in_terms_notice),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.testTag("samosa_sign_in_terms_notice")
-            )
+            // Every sign-in button is in this section, so the terms reach all of them.
+            SignInTerms()
         }
         if (signedIn) {
             OutlinedButton(

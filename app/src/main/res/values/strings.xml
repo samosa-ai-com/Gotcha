@@ -6,8 +6,8 @@
     <string name="accessibility_service_description">Lets Gotcha read on-screen content and perform taps, swipes and text input on your behalf, so the assistant can operate other apps for you.</string>
     <string name="device_admin_description">Lets Gotcha lock the screen, enforce password policy and disable the camera when you ask it to.</string>
     <string name="legal_consent_title" translatable="false">Before you continue</string>
-    <string name="legal_consent_intro" translatable="false">Gotcha is an AI assistant that can take real, sometimes irreversible actions on your device. By tapping "I agree" you accept the Terms and Conditions, the Disclaimer and Declaration, the Data Retention and Privacy Policy, and, for when you sign in to Samosa AI, the Samosa AIR Terms of Service. You must be at least 18 years old.</string>
-    <string name="legal_consent_toggle_label" translatable="false">I have read and accept the full Terms and Conditions, Disclaimer, Data Retention Policy, and Samosa AIR Terms of Service.</string>
+    <string name="legal_consent_intro" translatable="false">Gotcha is an AI assistant that can take real, sometimes irreversible actions on your device. By tapping "I agree" you accept the Terms and Conditions, the Disclaimer and Declaration, and the Data Retention and Privacy Policy. You must be at least 18 years old.</string>
+    <string name="legal_consent_toggle_label" translatable="false">I have read and accept the full Terms and Conditions, Disclaimer, and Data Retention Policy.</string>
     <string name="legal_consent_age_label" translatable="false">I confirm that I am at least 18 years old.</string>
     <string name="legal_consent_usage_data_label">Share usage data</string>
     <string name="legal_consent_usage_data_hint">Counts and outcomes only — never your messages, screen contents, files or commands. It helps keep Gotcha improving, and you can change this any time in Settings ▸ Privacy.</string>
@@ -604,7 +604,7 @@
     <string name="about_allow_gotcha_to_install_updates">Allow Gotcha to install updates from this source, then return here.</string>
 
     <!-- LegalScreen -->
-    <string name="legal_by_using_gotcha_you_accept">By using Gotcha you accept these documents.</string>
+    <string name="legal_by_using_gotcha_you_accept">By using Gotcha you accept these documents. The Samosa AIR terms apply only if you sign in to Samosa AI.</string>
 
     <!-- PermissionsSection -->
     <string name="permissions_cancel">Cancel</string>

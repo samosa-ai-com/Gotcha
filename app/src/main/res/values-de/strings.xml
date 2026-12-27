@@ -409,7 +409,7 @@
     <string name="about_app_version_updates">App-Version und Updates</string>
     <string name="about_checking_for_updates">Suche nach Updates...</string>
     <string name="about_allow_gotcha_to_install_updates">Erlaube Gotcha, Updates aus dieser Quelle zu installieren, und komm dann hierher zurück.</string>
-    <string name="legal_by_using_gotcha_you_accept">Mit der Nutzung von Gotcha akzeptierst du diese Dokumente.</string>
+    <string name="legal_by_using_gotcha_you_accept">Mit der Nutzung von Gotcha akzeptierst du diese Dokumente. Die Samosa-AIR-Bedingungen gelten nur, wenn du dich bei Samosa AI anmeldest.</string>
     <string name="permissions_cancel">Abbrechen</string>
     <string name="permissions_health_connect_permission_needed">Health-Connect-Berechtigung erforderlich</string>
     <string name="permissions_open_health_connect">Health Connect öffnen</string>
