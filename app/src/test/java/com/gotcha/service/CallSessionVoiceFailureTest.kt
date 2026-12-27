@@ -22,6 +22,7 @@ import com.gotcha.data.SettingsRepository
 import com.gotcha.i18n.stringLookup
 import com.gotcha.testsupport.FakeAndroidKeyStore
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.spyk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -780,6 +781,51 @@ class CallSessionVoiceFailureTest {
         assertTrue("recording handed to chat must survive", capturedWav!!.isFile)
         assertEquals(recordingId, voice.state(VoiceOrigin.CHAT).failure?.recordingId)
         assertTrue(voice.state(VoiceOrigin.CHAT).failure?.canRetry == true)
+        controller.endCall()
+    }
+
+    @Test
+    fun `hands-free Android call returns to READY with failure when beginRecognizer returns null`() {
+        val blocker = File(root, "not_a_dir").apply {
+            parentFile?.mkdirs()
+            writeText("block mkdirs")
+        }
+        val failingStore = VoiceRecordingStore(application, blocker)
+        val spiedStt = spyk(SttEngine(application))
+        settingsRepository.save(apiSettings().copy(sttProvider = AudioProvider.ANDROID))
+        voice = VoiceInputController(
+            store = failingStore,
+            settingsProvider = { settingsRepository.load() },
+            stringLookup = { application.stringLookup() },
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            restoreOnInit = false
+        )
+        VoiceInputController.installForTests(voice)
+        controller = CallSessionController(
+            appContext = application,
+            scope = scope,
+            settingsRepository = settingsRepository,
+            sttEngine = spiedStt,
+            ttsEngine = TtsEngine(application)
+        )
+
+        assertTrue(controller.startWakeWordCall())
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline && controller.currentVoiceFailure() == null) {
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+        }
+        idle()
+
+        assertEquals("call must leave LISTENING when beginRecognizer fails", CallState.READY, controller.state.value)
+        assertFalse(controller.isVoiceTranscribing.value)
+        val failure = controller.currentVoiceFailure()
+        assertNotNull("storage failure must be surfaced", failure)
+        assertEquals(VoiceOrigin.CALL_HANDS_FREE, failure!!.origin)
+        assertTrue(failure.requiresReRecord)
+        assertEquals(application.getString(com.gotcha.R.string.voice_error_storage), failure.message)
+        coVerify(exactly = 0) {
+            spiedStt.listenForUtterance(any(), any(), any(), any(), any(), any())
+        }
         controller.endCall()
     }
 }

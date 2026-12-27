@@ -759,4 +759,34 @@ class VoiceInputControllerTest {
             executor.shutdownNow()
         }
     }
+
+    @Test
+    fun `beginRecognizer publishes STORAGE failure when store cannot create metadata`() = runTest {
+        val blocker = File(root, "not_a_dir").apply {
+            parentFile?.mkdirs()
+            writeText("block mkdirs")
+        }
+        val failingStore = VoiceRecordingStore(application, blocker)
+        val voice = VoiceInputController(
+            store = failingStore,
+            settingsProvider = { settings },
+            stringLookup = { application.stringLookup() },
+            scope = this,
+            restoreOnInit = false
+        )
+
+        val recording = voice.beginRecognizer(
+            origin = VoiceOrigin.CALL_HANDS_FREE,
+            provider = AudioProvider.ANDROID,
+            model = "android-speech-recognizer",
+            language = "en-US"
+        )
+
+        assertNull(recording)
+        val state = voice.state(VoiceOrigin.CALL_HANDS_FREE)
+        assertEquals(VoiceInputPhase.FAILED, state.phase)
+        assertNotNull(state.failure)
+        assertTrue(state.failure!!.requiresReRecord)
+        assertEquals(application.getString(com.gotcha.R.string.voice_error_storage), state.failure!!.message)
+    }
 }

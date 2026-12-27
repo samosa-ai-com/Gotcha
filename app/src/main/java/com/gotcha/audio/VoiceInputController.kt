@@ -214,9 +214,16 @@ class VoiceInputController(
             baseUrl = baseUrl,
             partialTranscript = partialTranscript
         )
-        if (recording != null) {
-            setState(origin, VoiceInputUiState(phase = VoiceInputPhase.RECORDING, recordingId = recording.id))
+        if (recording == null) {
+            setFailure(
+                origin = origin,
+                message = stringLookup()(com.gotcha.R.string.voice_error_storage),
+                type = SttFailureType.STORAGE,
+                recordingId = null
+            )
+            return null
         }
+        setState(origin, VoiceInputUiState(phase = VoiceInputPhase.RECORDING, recordingId = recording.id))
         return recording
     }
 

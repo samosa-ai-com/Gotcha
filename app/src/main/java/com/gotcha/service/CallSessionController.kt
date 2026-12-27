@@ -390,12 +390,34 @@ class CallSessionController(
                         language = s.sttLanguage.ifBlank { language.iso639 },
                         baseUrl = s.effectiveSttBaseUrl
                     )
-                    val capture = synchronized(captureTransitionLock) { callCapture }
+                    val (capture, activeRecognizer) = synchronized(captureTransitionLock) {
+                        callCapture to callRecognizerRecording
+                    }
                     if (provider.isApiBased() && capture == null) {
                         // The store refused the recording (no space / read failure)
                         // and already published the reason. Don't open the mic to
                         // write audio nowhere.
-                        _state.value = CallState.READY
+                        if (handsFree && isActive()) {
+                            _state.value = CallState.READY
+                        }
+                        return@launch
+                    }
+                    if (provider == AudioProvider.ANDROID &&
+                        (recording == null || activeRecognizer?.id != recording.id)
+                    ) {
+                        // The store refused the recognizer session (or the call
+                        // was cancelled while creating it). Surface the failure
+                        // and leave LISTENING before opening SpeechRecognizer so
+                        // the ownership guard cannot strand the call.
+                        if (recording == null && voice.state(VoiceOrigin.CALL_HANDS_FREE).failure == null) {
+                            voice.failWithoutRecording(
+                                VoiceOrigin.CALL_HANDS_FREE,
+                                SttFailures.of(SttFailureType.STORAGE, appContext.stringLookup())
+                            )
+                        }
+                        if (handsFree && isActive()) {
+                            _state.value = CallState.READY
+                        }
                         return@launch
                     }
                     val outcome = sttEngine.listenForUtterance(
