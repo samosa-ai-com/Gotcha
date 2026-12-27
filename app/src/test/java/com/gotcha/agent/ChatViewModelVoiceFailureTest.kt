@@ -150,6 +150,11 @@ class ChatViewModelVoiceFailureTest {
         assertEquals(recording.id, failure!!.recordingId)
         assertTrue("Retry is offered while the audio exists", failure.canRetry)
         assertFalse(failure.requiresReRecord)
+        assertEquals(
+            application.getString(com.gotcha.R.string.voice_error_retry_or_cancel),
+            failure.message
+        )
+        assertFalse(failure.message.contains('\n'))
         assertTrue(store.audioFile(recording).isFile)
     }
 
@@ -264,7 +269,47 @@ class ChatViewModelVoiceFailureTest {
         assertNotNull(failure)
         assertFalse(failure!!.canRetry)
         assertTrue(failure.requiresReRecord)
+        assertEquals(
+            application.getString(com.gotcha.R.string.voice_error_try_again_or_cancel),
+            failure.message
+        )
+        assertFalse(failure.message.contains('\n'))
         assertEquals("what it heard", failure.partialTranscript)
+    }
+
+    @Test
+    fun `a zero-byte recording in chat shows empty-recording message without retry`() {
+        val recording = store.create(
+            origin = VoiceOrigin.CHAT,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en",
+            contentType = "audio/m4a"
+        )!!
+        store.update(recording.id) {
+            it.copy(
+                state = VoiceRecordingState.FAILED,
+                failure = StoredFailure(SttFailureType.EMPTY_AUDIO.name)
+            )
+        }
+        controller = VoiceInputController(
+            store = store,
+            settingsProvider = { settingsRepository.load() },
+            stringLookup = { application.stringLookup() },
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        )
+        VoiceInputController.installForTests(controller)
+
+        val viewModel = newViewModel()
+        val failure = viewModel.uiState.value.voiceFailure
+        assertNotNull(failure)
+        assertFalse(failure!!.canRetry)
+        assertTrue(failure.requiresReRecord)
+        assertEquals(
+            application.getString(com.gotcha.R.string.voice_error_empty_recording),
+            failure.message
+        )
+        assertFalse(failure.message.contains('\n'))
     }
 
     @Test

@@ -986,6 +986,17 @@ class SttEngine(
                         SttFailureException(SttFailures.of(SttFailureType.AUDIO, strings(), stop.error?.message))
                     )
                 }
+                if (file.length() == 0L) {
+                    return Result.failure(
+                        SttFailureException(
+                            SttFailures.of(
+                                SttFailureType.EMPTY_AUDIO,
+                                strings(),
+                                stop.error?.message ?: "zero-byte recording"
+                            )
+                        )
+                    )
+                }
                 transcribeApi(file, model, language)
             }
             else -> Result.failure(SttFailureException(SttFailures.of(SttFailureType.CONFIG, strings())))

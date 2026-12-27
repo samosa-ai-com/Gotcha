@@ -205,7 +205,7 @@ class AudioApi(
         }
         val length = audioFile.length()
         if (length == 0L) {
-            throw AudioFileException(SttFailureType.AUDIO, "Recording '${audioFile.name}' is empty")
+            throw AudioFileException(SttFailureType.EMPTY_AUDIO, "Recording '${audioFile.name}' is empty")
         }
         if (length > MAX_UPLOAD_BYTES) {
             throw AudioTooLargeException(length, MAX_UPLOAD_BYTES)

@@ -27,7 +27,8 @@ enum class VoiceInputPhase { IDLE, RECORDING, TRANSCRIBING, FAILED }
 /**
  * The sticky failure a surface shows until the user retries or cancels.
  * [canRetry] means the audio is still on disk and Retry re-transcribes it.
- * [requiresReRecord] means Android's recognizer gave us no audio at all, so the
+ * [requiresReRecord] means there is no usable audio file to retry (such as an
+ * Android recognizer session, a missing file, or a zero-byte recording), so the
  * only way forward is to speak again — the UI must say so instead of pretending
  * a retry will replay the same recording.
  */
@@ -182,8 +183,7 @@ class VoiceInputController(
         if (recording == null) {
             setFailure(
                 origin = origin,
-                message = stringLookup()(com.gotcha.R.string.voice_error_storage),
-                type = SttFailureType.STORAGE,
+                failure = SttFailures.of(SttFailureType.STORAGE, stringLookup()),
                 recordingId = null
             )
             return null
@@ -217,8 +217,7 @@ class VoiceInputController(
         if (recording == null) {
             setFailure(
                 origin = origin,
-                message = stringLookup()(com.gotcha.R.string.voice_error_storage),
-                type = SttFailureType.STORAGE,
+                failure = SttFailures.of(SttFailureType.STORAGE, stringLookup()),
                 recordingId = null
             )
             return null
@@ -275,7 +274,12 @@ class VoiceInputController(
         if (jobs[recording.id]?.isActive == true) return
         val file = store.audioFile(recording)
         if (!file.isFile || file.length() == 0L) {
-            val failure = SttFailures.of(SttFailureType.MISSING_AUDIO, stringLookup())
+            val isZeroByte = file.isFile
+            val failure = SttFailures.of(
+                type = if (isZeroByte) SttFailureType.EMPTY_AUDIO else SttFailureType.MISSING_AUDIO,
+                strings = stringLookup(),
+                detail = if (isZeroByte) "zero-byte file: ${file.name}" else "missing file: ${file.name}"
+            )
             store.update(recording.id) {
                 it.copy(
                     state = VoiceRecordingState.FAILED,
@@ -443,7 +447,7 @@ class VoiceInputController(
 
     /** Records a failure that happened before any audio existed (mic refused, etc.). */
     fun failWithoutRecording(origin: VoiceOrigin, failure: SttFailure) {
-        setFailure(origin = origin, message = failure.message, type = failure.type, recordingId = null)
+        setFailure(origin = origin, failure = failure, recordingId = null)
     }
 
     fun fail(
@@ -479,22 +483,36 @@ class VoiceInputController(
         skipIfActive: Boolean = false
     ) {
         val file = store.audioFile(recording)
-        val audioAvailable = recording.hasAudio && file.isFile && file.length() > 0
+        val fileExists = file.isFile
+        val fileLength = if (fileExists) file.length() else 0L
+        val audioAvailable = recording.hasAudio && fileExists && fileLength > 0L &&
+            failure.type != SttFailureType.EMPTY_AUDIO &&
+            failure.type != SttFailureType.MISSING_AUDIO
+        val displayMessage = SttFailures.cardMessage(
+            failure = failure,
+            audioAvailable = audioAvailable,
+            recordingHasAudio = recording.hasAudio,
+            fileExists = fileExists,
+            strings = stringLookup()
+        )
+        val diagnosticDetail = diagnosticDetailOf(failure, displayMessage)
+        Log.w(
+            TAG,
+            "Voice failure origin=${recording.origin} id=${recording.id} type=${failure.type} " +
+                "http=${failure.httpCode} code=${failure.recognizerCode} audioAvailable=$audioAvailable " +
+                "detail=${diagnosticDetail ?: displayMessage}"
+        )
         val next = VoiceInputUiState(
             phase = VoiceInputPhase.FAILED,
             recordingId = recording.id,
             failure = VoiceFailureUi(
                 recordingId = recording.id,
                 origin = recording.origin,
-                message = if (recording.hasAudio) {
-                    failure.message
-                } else {
-                    "${failure.message}\n" + stringLookup()(com.gotcha.R.string.voice_error_no_audio)
-                },
-                detail = failure.detail,
+                message = displayMessage,
+                detail = diagnosticDetail,
                 partialTranscript = recording.partialTranscript,
                 canRetry = audioAvailable,
-                requiresReRecord = !recording.hasAudio,
+                requiresReRecord = !audioAvailable,
                 attempts = recording.attempts,
                 createdAtMs = recording.createdAtMs
             )
@@ -508,10 +526,23 @@ class VoiceInputController(
 
     private fun setFailure(
         origin: VoiceOrigin,
-        message: String,
-        type: SttFailureType,
+        failure: SttFailure,
         recordingId: String?
     ) {
+        val displayMessage = SttFailures.cardMessage(
+            failure = failure,
+            audioAvailable = false,
+            recordingHasAudio = false,
+            fileExists = false,
+            strings = stringLookup()
+        )
+        val diagnosticDetail = diagnosticDetailOf(failure, displayMessage)
+        Log.w(
+            TAG,
+            "Voice failure origin=$origin id=${recordingId.orEmpty()} type=${failure.type} " +
+                "http=${failure.httpCode} code=${failure.recognizerCode} audioAvailable=false " +
+                "detail=${diagnosticDetail ?: displayMessage}"
+        )
         setState(
             origin,
             VoiceInputUiState(
@@ -520,14 +551,20 @@ class VoiceInputController(
                 failure = VoiceFailureUi(
                     recordingId = recordingId.orEmpty(),
                     origin = origin,
-                    message = message,
-                    detail = type.name,
+                    message = displayMessage,
+                    detail = diagnosticDetail,
                     canRetry = false,
                     requiresReRecord = true
                 )
             )
         )
     }
+
+    private fun diagnosticDetailOf(failure: SttFailure, displayMessage: String): String? =
+        listOfNotNull(
+            failure.message.takeIf { it.isNotBlank() && it != displayMessage },
+            failure.detail?.takeIf { it.isNotBlank() }
+        ).distinct().joinToString(" | ").ifBlank { null }
 
     private fun notifyListeners() {
         listeners.forEach { listener ->

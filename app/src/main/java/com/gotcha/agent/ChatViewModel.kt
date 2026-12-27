@@ -1053,7 +1053,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
             if (!stop.hasAudio) {
                 voice.fail(
                     capture.recording,
-                    SttFailures.of(SttFailureType.AUDIO, strings(), stop.error?.message)
+                    SttFailures.fromEmptyStop(stop, strings())
                 )
                 return@launch
             }
@@ -1371,7 +1371,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application), C
             } else {
                 voice.fail(
                     capture.recording,
-                    SttFailures.of(SttFailureType.AUDIO, strings(), stop.error?.message)
+                    SttFailures.fromEmptyStop(stop, strings())
                 )
             }
         }

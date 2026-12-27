@@ -57,6 +57,9 @@ enum class SttFailureType {
     /** The microphone or the recorder failed while recording. */
     AUDIO,
 
+    /** The recording file exists but is empty (zero bytes); only a re-record can help. */
+    EMPTY_AUDIO,
+
     /** The saved audio vanished or was never written; only a re-record can help. */
     MISSING_AUDIO,
 
@@ -76,7 +79,7 @@ enum class SttFailureType {
         get() = when (this) {
             NETWORK, TIMEOUT, SERVER, RATE_LIMITED, AUDIO, UNKNOWN,
             NO_SPEECH, NO_MATCH, EMPTY_TRANSCRIPT, INTERRUPTED -> true
-            AUTH, PERMISSION, CONFIG, TOO_LARGE, STORAGE, MISSING_AUDIO, CANCELLED -> false
+            AUTH, PERMISSION, CONFIG, TOO_LARGE, STORAGE, EMPTY_AUDIO, MISSING_AUDIO, CANCELLED -> false
         }
 }
 
@@ -152,6 +155,7 @@ object SttFailures {
         SttFailureType.NO_MATCH -> strings(R.string.error_could_not_understand_speech_please)
         SttFailureType.EMPTY_TRANSCRIPT -> strings(R.string.voice_error_empty_transcript)
         SttFailureType.AUDIO -> strings(R.string.error_microphone_hardware_error_ensure_your)
+        SttFailureType.EMPTY_AUDIO -> strings(R.string.voice_error_empty_recording)
         SttFailureType.MISSING_AUDIO -> strings(R.string.voice_error_missing_audio)
         SttFailureType.CANCELLED -> strings(R.string.voice_error_cancelled)
         SttFailureType.INTERRUPTED -> strings(R.string.voice_error_interrupted)
@@ -160,6 +164,48 @@ object SttFailures {
 
     fun of(type: SttFailureType, strings: StringLookup, detail: String? = null): SttFailure =
         SttFailure(type = type, message = messageFor(type, strings), detail = detail)
+
+    /**
+     * Classifies a recorder stop that produced no usable audio. A zero-byte file
+     * or a clean stop with no file becomes [SttFailureType.EMPTY_AUDIO]; a stop
+     * that threw with no file stays [SttFailureType.AUDIO] for diagnostics.
+     */
+    fun fromEmptyStop(stop: RecordingStop, strings: StringLookup): SttFailure {
+        val file = stop.file
+        val isZeroByte = file != null && file.isFile && file.length() == 0L
+        val type = if (isZeroByte || stop.error == null) SttFailureType.EMPTY_AUDIO else SttFailureType.AUDIO
+        val detail = stop.error?.message ?: if (isZeroByte) "zero-byte recording" else "no audio captured"
+        return of(type, strings, detail)
+    }
+
+    /**
+     * Single concise user-facing line for sticky voice failure cards.
+     * Diagnostic details stay in [SttFailure.message], [SttFailure.detail], and logs.
+     */
+    @Suppress("CyclomaticComplexMethod")
+    fun cardMessage(
+        failure: SttFailure,
+        audioAvailable: Boolean,
+        recordingHasAudio: Boolean,
+        fileExists: Boolean,
+        strings: StringLookup
+    ): String = when (failure.type) {
+        SttFailureType.EMPTY_AUDIO -> strings(R.string.voice_error_empty_recording)
+        SttFailureType.MISSING_AUDIO -> strings(R.string.voice_error_missing_audio)
+        SttFailureType.EMPTY_TRANSCRIPT -> strings(R.string.voice_error_empty_transcript)
+        SttFailureType.NO_SPEECH, SttFailureType.NO_MATCH -> strings(R.string.voice_error_no_speech)
+        SttFailureType.STORAGE -> strings(R.string.voice_error_storage)
+        SttFailureType.PERMISSION -> strings(R.string.voice_error_permission)
+        SttFailureType.CONFIG -> strings(R.string.voice_error_config)
+        SttFailureType.TOO_LARGE -> strings(R.string.voice_error_too_large)
+        SttFailureType.AUDIO -> strings(R.string.voice_error_audio)
+        else -> when {
+            recordingHasAudio && !audioAvailable && fileExists -> strings(R.string.voice_error_empty_recording)
+            recordingHasAudio && !audioAvailable -> strings(R.string.voice_error_missing_audio)
+            audioAvailable -> strings(R.string.voice_error_retry_or_cancel)
+            else -> strings(R.string.voice_error_try_again_or_cancel)
+        }
+    }
 
     /**
      * Rebuilds a stored failure in the current display language.

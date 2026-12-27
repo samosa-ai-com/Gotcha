@@ -283,7 +283,117 @@ class SttFailureTest {
         assertTrue(SttFailureType.SERVER.retryable)
         assertFalse(SttFailureType.AUTH.retryable)
         assertFalse(SttFailureType.PERMISSION.retryable)
+        assertFalse(SttFailureType.EMPTY_AUDIO.retryable)
         assertFalse(SttFailureType.MISSING_AUDIO.retryable)
         assertFalse(SttFailureType.CANCELLED.retryable)
+    }
+
+    @Test
+    fun `empty recording stop is classified distinctly from recorder error`() {
+        val zeroByte = java.io.File.createTempFile("empty-stop", ".m4a")
+        try {
+            val withError = SttFailures.fromEmptyStop(
+                RecordingStop(zeroByte, RuntimeException("stop failed")),
+                strings
+            )
+            assertEquals(SttFailureType.EMPTY_AUDIO, withError.type)
+            assertEquals(strings(com.gotcha.R.string.voice_error_empty_recording), withError.message)
+            assertEquals("stop failed", withError.detail)
+            assertFalse(withError.retryable)
+
+            val cleanNoFile = SttFailures.fromEmptyStop(RecordingStop(null, null), strings)
+            assertEquals(SttFailureType.EMPTY_AUDIO, cleanNoFile.type)
+            assertEquals("no audio captured", cleanNoFile.detail)
+
+            val errorNoFile = SttFailures.fromEmptyStop(
+                RecordingStop(null, RuntimeException("recorder broke")),
+                strings
+            )
+            assertEquals(SttFailureType.AUDIO, errorNoFile.type)
+            assertEquals("recorder broke", errorNoFile.detail)
+        } finally {
+            zeroByte.delete()
+        }
+    }
+
+    @Test
+    fun `card messages stay concise and single-line across all failure types`() {
+        for (type in SttFailureType.entries) {
+            val failure = SttFailures.of(type, strings, detail = "technical stacktrace detail")
+            val retryableCard = SttFailures.cardMessage(
+                failure = failure,
+                audioAvailable = true,
+                recordingHasAudio = true,
+                fileExists = true,
+                strings = strings
+            )
+            val reRecordCard = SttFailures.cardMessage(
+                failure = failure,
+                audioAvailable = false,
+                recordingHasAudio = false,
+                fileExists = false,
+                strings = strings
+            )
+            for (msg in listOf(retryableCard, reRecordCard)) {
+                assertTrue("$type produced blank message", msg.isNotBlank())
+                assertFalse("$type produced multiline message: $msg", msg.contains('\n'))
+                assertTrue("$type message too long (${msg.length}): $msg", msg.length <= 60)
+                assertFalse("$type leaked diagnostic detail: $msg", msg.contains("stacktrace"))
+            }
+        }
+
+        // Zero-byte audio file left behind after a SERVER failure reports empty recording.
+        assertEquals(
+            strings(com.gotcha.R.string.voice_error_empty_recording),
+            SttFailures.cardMessage(
+                failure = SttFailures.fromHttpCode(500, "boom", strings),
+                audioAvailable = false,
+                recordingHasAudio = true,
+                fileExists = true,
+                strings = strings
+            )
+        )
+        // Missing audio file left behind after a SERVER failure reports missing recording.
+        assertEquals(
+            strings(com.gotcha.R.string.voice_error_missing_audio),
+            SttFailures.cardMessage(
+                failure = SttFailures.fromHttpCode(500, "boom", strings),
+                audioAvailable = false,
+                recordingHasAudio = true,
+                fileExists = false,
+                strings = strings
+            )
+        )
+        // Blank transcript wording is distinct from empty recording wording.
+        assertEquals(
+            strings(com.gotcha.R.string.voice_error_empty_transcript),
+            SttFailures.cardMessage(
+                failure = SttFailures.of(SttFailureType.EMPTY_TRANSCRIPT, strings),
+                audioAvailable = true,
+                recordingHasAudio = true,
+                fileExists = true,
+                strings = strings
+            )
+        )
+        assertEquals(
+            strings(com.gotcha.R.string.voice_error_retry_or_cancel),
+            SttFailures.cardMessage(
+                failure = SttFailures.fromHttpCode(500, "boom", strings),
+                audioAvailable = true,
+                recordingHasAudio = true,
+                fileExists = true,
+                strings = strings
+            )
+        )
+        assertEquals(
+            strings(com.gotcha.R.string.voice_error_try_again_or_cancel),
+            SttFailures.cardMessage(
+                failure = SttFailures.fromSpeechCode(SpeechRecognizer.ERROR_NETWORK, strings),
+                audioAvailable = false,
+                recordingHasAudio = false,
+                fileExists = false,
+                strings = strings
+            )
+        )
     }
 }

@@ -247,7 +247,9 @@ class AudioApiTest {
         val empty = java.io.File.createTempFile("stt-empty", ".m4a")
         try {
             val result = audioApi.transcribe(empty, model = "m")
-            assert(result.exceptionOrNull() is AudioFileException)
+            val error = result.exceptionOrNull()
+            assert(error is AudioFileException)
+            assertEquals(SttFailureType.EMPTY_AUDIO, (error as AudioFileException).type)
         } finally {
             empty.delete()
         }

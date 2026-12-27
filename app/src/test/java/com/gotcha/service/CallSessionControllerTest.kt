@@ -290,12 +290,17 @@ class CallSessionControllerTest {
 
         val failure = controller.currentVoiceFailure()
         assertTrue("expected a mic-start message but got: $failure", failure != null)
+        assertEquals(
+            application.getString(com.gotcha.R.string.voice_error_audio),
+            failure?.message
+        )
         assertTrue(
-            "the message must say the microphone could not start: ${failure?.message}",
-            failure?.message?.contains("Couldn't start the microphone") == true
+            "diagnostic detail must keep the original mic-start message: ${failure?.detail}",
+            failure?.detail?.contains("Couldn't start the microphone") == true
         )
         // Nothing was recorded, so the only offer is to try again.
         assertFalse(failure?.canRetry == true)
+        assertTrue(failure?.requiresReRecord == true)
     }
 
     @Test

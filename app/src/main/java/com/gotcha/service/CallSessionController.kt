@@ -856,7 +856,7 @@ class CallSessionController(
         voice.failWithoutRecording(
             VoiceOrigin.CALL_PTT,
             SttFailure(
-                type = SttFailureType.CONFIG,
+                type = SttFailureType.AUDIO,
                 message = appContext.getString(R.string.call_error_mic_start)
             )
         )
@@ -1001,7 +1001,7 @@ class CallSessionController(
                 _state.value = CallState.READY
                 voice.fail(
                     capture.recording,
-                    SttFailures.of(SttFailureType.AUDIO, appContext.stringLookup(), stop.error?.message)
+                    SttFailures.fromEmptyStop(stop, appContext.stringLookup())
                 )
                 return@launch
             }

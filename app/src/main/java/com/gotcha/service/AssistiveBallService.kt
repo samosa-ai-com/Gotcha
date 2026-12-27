@@ -819,7 +819,7 @@ class AssistiveBallService : Service() {
                     return@collect
                 }
                 chatWindow.showVoiceFailure(
-                    message = voiceFailureText(failure),
+                    message = failure.message,
                     canRetry = failure.canRetry,
                     onRetry = { callController.retryVoiceTranscription() },
                     onCancel = { callController.cancelVoiceFailure() },
@@ -854,25 +854,6 @@ class AssistiveBallService : Service() {
                 )
             }
         }
-    }
-
-    /** The panel card's copy: what failed, what was kept, and what the buttons do. */
-    private fun voiceFailureText(failure: com.gotcha.audio.VoiceFailureUi): String = buildString {
-        append(failure.message)
-        if (failure.partialTranscript.isNotBlank()) {
-            append("\n")
-            append(getString(R.string.voice_error_partial))
-        }
-        append("\n")
-        append(
-            getString(
-                when {
-                    failure.canRetry -> R.string.voice_error_kept
-                    failure.requiresReRecord -> R.string.voice_error_nothing_saved
-                    else -> R.string.voice_error_missing_audio
-                }
-            )
-        )
     }
 
     private fun setupScreenCompanionPanel() {
@@ -1116,7 +1097,7 @@ class AssistiveBallService : Service() {
             if (!stop.hasAudio) {
                 voice.fail(
                     capture.recording,
-                    SttFailures.of(SttFailureType.AUDIO, stringLookup(), stop.error?.message)
+                    SttFailures.fromEmptyStop(stop, stringLookup())
                 )
                 return@launch
             }
@@ -1231,7 +1212,7 @@ class AssistiveBallService : Service() {
                     screenCompanionPanel.hideVoiceFailure()
                 } else {
                     screenCompanionPanel.showVoiceFailure(
-                        message = voiceFailureText(failure),
+                        message = failure.message,
                         canRetry = failure.canRetry,
                         onRetry = ::retryPanelVoiceInput,
                         onCancel = ::cancelPanelVoiceInput,

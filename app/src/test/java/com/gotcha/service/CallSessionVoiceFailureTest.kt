@@ -182,7 +182,11 @@ class CallSessionVoiceFailureTest {
         assertEquals(VoiceOrigin.CALL_PTT, failure!!.origin)
         assertTrue(failure.canRetry)
         assertFalse(failure.requiresReRecord)
-        assertTrue(failure.message.isNotBlank())
+        assertEquals(
+            application.getString(com.gotcha.R.string.voice_error_retry_or_cancel),
+            failure.message
+        )
+        assertFalse(failure.message.contains('\n'))
     }
 
     @Test
@@ -240,6 +244,11 @@ class CallSessionVoiceFailureTest {
         val chat = voice.state(VoiceOrigin.CHAT)
         assertEquals(recording.id, chat.failure?.recordingId)
         assertEquals("half heard", chat.failure?.partialTranscript)
+        assertEquals(
+            application.getString(com.gotcha.R.string.voice_error_try_again_or_cancel),
+            chat.failure?.message
+        )
+        assertFalse(chat.failure!!.message.contains('\n'))
         assertTrue("Retry now means re-record, not a file", chat.failure!!.requiresReRecord)
     }
 
@@ -378,6 +387,33 @@ class CallSessionVoiceFailureTest {
         assertNotNull(failure)
         assertEquals(VoiceOrigin.CALL_HANDS_FREE, failure!!.origin)
         assertTrue(failure.canRetry)
+        assertFalse(failure.message.contains('\n'))
+    }
+
+    @Test
+    fun `an empty call recording shows empty-recording wording without claiming retry`() {
+        installController()
+        val capture = voice.beginCapture(
+            origin = VoiceOrigin.CALL_PTT,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en",
+            contentType = "audio/m4a"
+        )!!
+        voice.fail(
+            capture.recording,
+            SttFailures.of(SttFailureType.EMPTY_AUDIO, application.stringLookup())
+        )
+
+        val failure = controller.currentVoiceFailure()
+        assertNotNull(failure)
+        assertFalse(failure!!.canRetry)
+        assertTrue(failure.requiresReRecord)
+        assertEquals(
+            application.getString(com.gotcha.R.string.voice_error_empty_recording),
+            failure.message
+        )
+        assertFalse(failure.message.contains('\n'))
     }
 
     @Test

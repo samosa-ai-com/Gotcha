@@ -99,7 +99,12 @@ class VoiceInputControllerTest {
         assertNotNull(failure)
         assertTrue("Retry must be offered while the audio exists", failure!!.canRetry)
         assertFalse(failure.requiresReRecord)
-        assertTrue(failure.message.contains("Server error", ignoreCase = true))
+        assertEquals(
+            application.getString(com.gotcha.R.string.voice_error_retry_or_cancel),
+            failure.message
+        )
+        assertFalse(failure.message.contains('\n'))
+        assertTrue(failure.detail!!.contains("Server error", ignoreCase = true))
         assertTrue(delivered!!.isFailure)
     }
 
@@ -145,7 +150,11 @@ class VoiceInputControllerTest {
         assertTrue("the audio is kept so it can be retried", capture.file.isFile)
         val failure = voice.state(VoiceOrigin.CHAT).failure
         assertNotNull(failure)
-        assertTrue(failure!!.message.contains("returned no text", ignoreCase = true))
+        assertEquals(
+            application.getString(com.gotcha.R.string.voice_error_empty_transcript),
+            failure!!.message
+        )
+        assertFalse(failure.message.contains('\n'))
         assertTrue(failure.canRetry)
     }
 
@@ -218,10 +227,14 @@ class VoiceInputControllerTest {
 
         val failure = voice.state(VoiceOrigin.CHAT).failure
         assertNotNull(failure)
-        assertTrue(failure!!.message.contains("500"))
+        assertEquals(
+            application.getString(com.gotcha.R.string.voice_error_retry_or_cancel),
+            failure!!.message
+        )
+        assertTrue(failure.detail!!.contains("500"))
         assertFalse(
             "an API failure must not be described as a device error",
-            failure.message.contains("Device speech", ignoreCase = true)
+            failure.detail!!.contains("Device speech", ignoreCase = true)
         )
         assertTrue("the saved audio is retryable", failure.canRetry)
         assertTrue(store.audioFile(seed).isFile)
@@ -343,8 +356,68 @@ class VoiceInputControllerTest {
         assertNotNull(failure)
         assertFalse("there is no file to retry", failure!!.canRetry)
         assertTrue(failure.requiresReRecord)
+        assertEquals(
+            application.getString(com.gotcha.R.string.voice_error_try_again_or_cancel),
+            failure.message
+        )
+        assertFalse("card message must stay single-line without recognizer paragraph", failure.message.contains('\n'))
+        assertTrue(failure.detail!!.contains("Network", ignoreCase = true))
         assertEquals("half a sentence", failure.partialTranscript)
         assertFalse(voice.retry(recording.id))
+    }
+
+    @Test
+    fun `a zero-byte recording reports empty recording and requires re-record`() = runTest {
+        val voice = controller(this)
+        val capture = voice.beginCapture(
+            origin = VoiceOrigin.CHAT,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en",
+            contentType = "audio/m4a"
+        )!!
+        val recording = voice.markCaptured(capture, 0)
+
+        var delivered: Result<String>? = null
+        voice.transcribe(recording, transcriber = { Result.success("never") }, onResult = { delivered = it })
+        advanceUntilIdle()
+
+        assertTrue(delivered!!.isFailure)
+        assertEquals(SttFailureType.EMPTY_AUDIO.name, store.load(recording.id)?.failure?.type)
+        val failure = voice.state(VoiceOrigin.CHAT).failure
+        assertNotNull(failure)
+        assertFalse(failure!!.canRetry)
+        assertTrue(failure.requiresReRecord)
+        assertEquals(
+            application.getString(com.gotcha.R.string.voice_error_empty_recording),
+            failure.message
+        )
+        assertFalse(failure.message.contains('\n'))
+    }
+
+    @Test
+    fun `a server failure on a zero-byte file shows empty recording and keeps diagnostics`() = runTest {
+        val voice = controller(this)
+        val capture = voice.beginCapture(
+            origin = VoiceOrigin.CHAT,
+            provider = AudioProvider.API,
+            model = "whisper-1",
+            language = "en",
+            contentType = "audio/m4a"
+        )!!
+        val recording = voice.markCaptured(capture, 0)
+
+        voice.fail(recording, SttFailures.fromHttpCode(500, "upstream boom", application.stringLookup()))
+
+        val failure = voice.state(VoiceOrigin.CHAT).failure
+        assertNotNull(failure)
+        assertFalse(failure!!.canRetry)
+        assertTrue(failure.requiresReRecord)
+        assertEquals(
+            application.getString(com.gotcha.R.string.voice_error_empty_recording),
+            failure.message
+        )
+        assertTrue(failure.detail!!.contains("500"))
     }
 
     @Test
@@ -359,9 +432,16 @@ class VoiceInputControllerTest {
         advanceUntilIdle()
 
         assertTrue(delivered!!.isFailure)
+        assertEquals(SttFailureType.MISSING_AUDIO.name, store.load(recording.id)?.failure?.type)
         val failure = voice.state(VoiceOrigin.CHAT).failure
         assertNotNull(failure)
         assertFalse(failure!!.canRetry)
+        assertTrue(failure.requiresReRecord)
+        assertEquals(
+            application.getString(com.gotcha.R.string.voice_error_missing_audio),
+            failure.message
+        )
+        assertFalse(failure.message.contains('\n'))
     }
 
     @Test

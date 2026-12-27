@@ -909,17 +909,6 @@ fun ChatScreen(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(failure.message, style = MaterialTheme.typography.bodySmall)
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            stringResource(
-                                when {
-                                    failure.canRetry -> R.string.voice_error_kept
-                                    failure.requiresReRecord -> R.string.voice_error_nothing_saved
-                                    else -> R.string.voice_error_missing_audio
-                                }
-                            ),
-                            style = MaterialTheme.typography.bodySmall
-                        )
                         if (failure.partialTranscript.isNotBlank()) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
