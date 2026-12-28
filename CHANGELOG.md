@@ -3,6 +3,8 @@
 All notable changes to Gotcha are documented here.
 
 ## [Unreleased]
+
+## [2.1.5]
 ### Changed
 - **The F-Droid build does not register while usage data is off.** It used to
   register the install and send the choice even then. It now contacts the
