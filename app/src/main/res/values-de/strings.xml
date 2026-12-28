@@ -1716,6 +1716,7 @@
     <string name="privacy_usage_data_switch">Nutzungsdaten teilen</string>
     <string name="privacy_usage_data_mobile">Auch über mobile Daten senden</string>
     <string name="privacy_usage_data_status_off">Aus. Es wird nichts gesendet.</string>
+    <string name="privacy_usage_data_status_off_registered">Aus. Nur die Registrierung der Installation und diese Auswahl werden gesendet.</string>
     <string name="privacy_usage_data_status_waiting">An. Noch nichts gesendet; die Daten gehen gebündelt über WLAN raus.</string>
     <string name="privacy_usage_data_status_sent">An. Zuletzt gesendet: %1$s.</string>
     <string name="privacy_usage_data_status_paused">An, aber vom Server pausiert. Gotcha versucht es später erneut.</string>

@@ -59,7 +59,7 @@ class TelemetryClientTest {
     private fun client(
         url: String = server.url("/").toString(),
         key: String = "enrollment-key",
-        registerBeforeConsent: Boolean = true
+        registerRegardless: Boolean = true
     ): TelemetryClient {
         val config = TelemetryConfig(url, key)
         return TelemetryClient(
@@ -72,7 +72,7 @@ class TelemetryClientTest {
             clock = { now },
             random = { 0.5 },
             executor = { it.run() },
-            registerBeforeConsent = registerBeforeConsent
+            registerRegardless = registerRegardless
         )
     }
 
@@ -430,17 +430,58 @@ class TelemetryClientTest {
 
     @Test
     fun `the F-Droid build sends nothing before the terms are accepted`() {
-        val c = client(registerBeforeConsent = false)
+        val c = client(registerRegardless = false)
         assertFalse(runBlocking { c.ensureRegistered() })
         runBlocking { c.flush(force = true) }
         assertEquals(0, server.requestCount)
         // The region is unknown until then, so the first screen offers the usage-data choice.
         assertEquals(null, c.region)
 
-        c.recordConsent(false, ConsentSurface.FIRST_RUN)
+        c.recordConsent(true, ConsentSurface.FIRST_RUN)
         server.enqueue(registration())
         assertTrue(runBlocking { c.ensureRegistered() })
         assertEquals("/v1/install", server.takeRequest().path)
+    }
+
+    @Test
+    fun `the F-Droid build sends nothing while usage data is off, and registers once it is on`() {
+        val c = client(registerRegardless = false)
+        c.recordConsent(false, ConsentSurface.FIRST_RUN)
+        assertFalse(runBlocking { c.ensureRegistered() })
+        assertEquals(FlushOutcome.OFF, runBlocking { c.flush(force = true) })
+        assertEquals(0, queue.size())
+        // A later start is a new client on the same settings.
+        val later = client(registerRegardless = false)
+        assertFalse(runBlocking { later.ensureRegistered() })
+        assertEquals(FlushOutcome.OFF, runBlocking { later.flush(force = true) })
+        assertEquals(0, server.requestCount)
+
+        later.setEnabled(true)
+        server.enqueue(registration())
+        server.enqueue(accepted())
+        assertEquals(FlushOutcome.SENT, runBlocking { later.flush(force = true) })
+        assertEquals(listOf("/v1/install", "/v1/events"), List(2) { server.takeRequest().path })
+    }
+
+    @Test
+    fun `a registered F-Droid install sends nothing more once usage data is turned off`() {
+        val c = client(registerRegardless = false)
+        ready(c)
+        c.track(TelemetryEvents.sessionEnd(10_000))
+        c.setEnabled(false)
+        assertEquals(0, queue.size())
+        assertEquals(FlushOutcome.OFF, runBlocking { c.flush(force = true) })
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `the GitHub build registers and sends the choice when usage data is declined`() {
+        val c = client()
+        c.recordConsent(false, ConsentSurface.FIRST_RUN)
+        server.enqueue(registration())
+        server.enqueue(accepted())
+        assertEquals(FlushOutcome.SENT, runBlocking { c.flush(force = true) })
+        assertEquals(listOf("/v1/install", "/v1/events"), List(2) { server.takeRequest().path })
     }
 
     @Test

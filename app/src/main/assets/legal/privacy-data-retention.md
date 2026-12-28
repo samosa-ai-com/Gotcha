@@ -1,6 +1,6 @@
 DATA RETENTION AND PRIVACY POLICY
 
-Last updated: 23 November 2026
+Last updated: 28 December 2026
 
 This policy explains what data the Gotcha App ("App") and the underlying
 AI backends handle, how long it is kept, and where it lives. The short
@@ -11,7 +11,8 @@ provider you configure yourself. On first
 launch the App registers the install with us; that registration
 describes the build and the device in broad terms and identifies no
 one. Usage data, which is counts and outcomes only, is on by default
-and can be turned off; see Section 11.
+and can be turned off. The F-Droid build registers only after you accept
+the terms, and only while usage data is on; see Section 11.
 
 1. WHAT THE APP STORES, AND WHERE
 
@@ -30,14 +31,13 @@ and can be turned off; see Section 11.
        SharedPreferences on your device. They are never uploaded to us.
    1.4 The App does not ship any third-party analytics,
        crash-reporting or tracking SDK. The only server-side records we
-       keep are the install registration made on first launch and the
-       usage data described in Section 11. Neither contains your
-       content.
+       keep are the install registration and the usage data described
+       in Section 11. Neither contains your content.
 
 2. WHAT IS TRANSMITTED, AND WHEN
 
-   2.1 The App transmits data when it registers an install on first
-       launch (Section 11), when you send a request to an AI backend, or
+   2.1 The App transmits data when it registers an install
+       (Section 11), when you send a request to an AI backend, or
        when usage data is on (also Section 11). An AI request is sent
        only when you (or the agent you have configured) initiate one —
        for example, by typing a message, starting a voice call, or
@@ -196,7 +196,9 @@ and can be turned off; see Section 11.
 
     11.1 Install registration. On first launch, whether usage data is
          on or off, the App registers the install with a server
-         operated by Samosa AI over HTTPS. The registration contains:
+         operated by Samosa AI over HTTPS. The F-Droid build registers
+         only after you accept the terms, and only while usage data is
+         on. The registration contains:
            (a) the App's version, build number and build type, and
                whether it came from a store or was sideloaded;
            (b) the Android version, API level and security patch level;
@@ -221,8 +223,9 @@ and can be turned off; see Section 11.
          always in Settings → Privacy → "Share usage data". On the
          first screen it is shown as well where the law treats prior
          consent as required (for example the European Economic Area
-         and the United Kingdom), so the disclosure and the control sit
-         together; elsewhere it is on by default and only in Settings.
+         and the United Kingdom), and on every new install of the
+         F-Droid build, so the disclosure and the control sit together;
+         elsewhere it is on by default and only in Settings.
          Nothing in the App depends on it, and turning it off costs you
          no feature.
 
@@ -272,7 +275,8 @@ and can be turned off; see Section 11.
          together with the surface it was made on (first run or
          Settings) and the policy version. This record is kept whether
          you accept or decline, and it is kept if you later change the
-         choice.
+         choice. In the F-Droid build, a choice to decline stays on your
+         phone and is not sent to us.
 
     11.9 Your choices: turning usage data off stops collection at once
          and deletes anything waiting on the phone. Turning it back on

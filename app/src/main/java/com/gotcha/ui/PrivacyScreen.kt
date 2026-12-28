@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.gotcha.Channel
 import com.gotcha.R
 import com.gotcha.data.UsageOverview
 import com.gotcha.data.loadUsageOverview
@@ -292,7 +293,13 @@ private fun statusLine(status: TelemetryStatus?): String =
     when (usageDataState(status)) {
         UsageDataState.NOT_CONFIGURED ->
             stringResource(R.string.privacy_usage_data_status_not_configured)
-        UsageDataState.OFF -> stringResource(R.string.privacy_usage_data_status_off)
+        UsageDataState.OFF -> stringResource(
+            if (Channel.isFdroid) {
+                R.string.privacy_usage_data_status_off
+            } else {
+                R.string.privacy_usage_data_status_off_registered
+            }
+        )
         UsageDataState.PAUSED -> stringResource(R.string.privacy_usage_data_status_paused)
         UsageDataState.WAITING -> stringResource(R.string.privacy_usage_data_status_waiting)
         UsageDataState.SENT -> stringResource(
