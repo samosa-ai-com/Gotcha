@@ -1693,6 +1693,7 @@
     <string name="privacy_usage_data_switch">分享使用数据</string>
     <string name="privacy_usage_data_mobile">也通过移动数据发送</string>
     <string name="privacy_usage_data_status_off">已关闭。不会发送任何内容。</string>
+    <string name="privacy_usage_data_status_off_registered">已关闭。仅发送安装注册信息和此选择。</string>
     <string name="privacy_usage_data_status_waiting">已开启。尚未发送；数据会在连接 Wi-Fi 时分批发送。</string>
     <string name="privacy_usage_data_status_sent">已开启。上次发送：%1$s。</string>
     <string name="privacy_usage_data_status_paused">已开启，但被服务器暂停。Gotcha 稍后会重试。</string>

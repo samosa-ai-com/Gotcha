@@ -47,7 +47,8 @@ class GotchaApp : Application() {
         com.gotcha.auth.SamosaSession.install(this)
         // Usage data waits for the first terms decision, and is a no-op in a build
         // without an endpoint; installed early so the crash handler below can use it.
-        // The install registers right away, except in the F-Droid build, where it waits too.
+        // The install registers right away, except in the F-Droid build, where that waits too
+        // and happens only while usage data is on.
         com.gotcha.telemetry.Telemetry.install(this)
         com.gotcha.telemetry.Telemetry.ensureRegistered()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {

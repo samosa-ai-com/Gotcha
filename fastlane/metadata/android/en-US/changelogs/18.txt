@@ -1,0 +1,6 @@
+First release on F-Droid. This build has only free software: QR codes are read with ZXing, sign-in goes through the Samosa AI website, and the wake word, Lens text copying, the self-updater and Gotcha Shell are left out.
+
+Recent changes:
+- Registers the install only after you accept the terms, and only while usage data is on
+- Asks before every call and text, and shows the whole email before sending
+- Keeps a voice message that could not be transcribed, so you can retry

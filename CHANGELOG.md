@@ -3,6 +3,19 @@
 All notable changes to Gotcha are documented here.
 
 ## [Unreleased]
+### Changed
+- **The F-Droid build does not register while usage data is off.** It used to
+  register the install and send the choice even then. It now contacts the
+  usage-data server only after you accept the terms, and only while usage data
+  is on.
+
+### Fixed
+- **Settings and the privacy text say what is sent with usage data off.** The
+  GitHub build said "Nothing is sent", although the install registration and
+  the choice itself are.
+- **A text refused by the phone is no longer blamed on the permission.** When
+  the SMS permission is granted, for example in airplane mode, Gotcha now says
+  that the phone refused the text.
 
 ## [2.1.5]
 ### Changed

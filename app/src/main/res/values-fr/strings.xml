@@ -1738,6 +1738,7 @@
     <string name="privacy_usage_data_switch">Partager les données d\'utilisation</string>
     <string name="privacy_usage_data_mobile">Envoyer aussi sur les données mobiles</string>
     <string name="privacy_usage_data_status_off">Désactivé. Rien n\'est envoyé.</string>
+    <string name="privacy_usage_data_status_off_registered">Désactivé. Seuls l\'enregistrement de l\'installation et ce choix sont envoyés.</string>
     <string name="privacy_usage_data_status_waiting">Activé. Rien d\'envoyé pour l\'instant ; l\'envoi se fait par lots en Wi-Fi.</string>
     <string name="privacy_usage_data_status_sent">Activé. Dernier envoi : %1$s.</string>
     <string name="privacy_usage_data_status_paused">Activé, mais mis en pause par le serveur. Gotcha réessaiera plus tard.</string>

@@ -98,10 +98,12 @@ class SmsTool(private val context: Context) {
                 append(".")
                 if (threadContext != null) append("\n\nConversation:\n$threadContext")
             }.let { ToolResult.ok(it) }
-        } catch (_: SecurityException) {
-            ToolResult.permissionNeeded(
-                Manifest.permission.SEND_SMS,
-                "The SMS permission is not granted. Go to Settings → Permissions → SMS and enable it, then ask again."
+        } catch (e: SecurityException) {
+            // Phones also throw this with the permission granted, for example in airplane mode.
+            sendProblem(number, message) ?: ToolResult.error(
+                "The text to $trimmed was not sent: the phone refused it (${e.message}). The SMS permission is " +
+                    "granted, so airplane mode or a restriction on the phone may be the reason. Tell the user, " +
+                    "and don't try again unless they ask."
             )
         } catch (e: Exception) {
             ToolResult.error("Could not send the text: ${e.message}")
