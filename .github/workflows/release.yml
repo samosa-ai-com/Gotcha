@@ -51,8 +51,11 @@ jobs:
       - name: Point at BeyondMax Android SDK
         if: runner.environment != 'github-hosted'
         run: |
-          echo "ANDROID_HOME=/home/rishabh/Android/Sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=/home/rishabh/Android/Sdk" >> "$GITHUB_ENV"
+          # Runners that already export ANDROID_HOME (pioneer's .env) keep their own SDK;
+          # BeyondMax has none set and falls back to its path.
+          SDK="${ANDROID_HOME:-/home/rishabh/Android/Sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
       - name: Read version from app/build.gradle.kts
         id: version
