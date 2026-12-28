@@ -78,8 +78,12 @@ class TelemetryClient internal constructor(
     private val executor: Executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "telemetry").apply { isDaemon = true }
     },
-    /** False in the F-Droid build: nothing is sent, the registration included, before the terms are accepted. */
-    private val registerBeforeConsent: Boolean = true
+    /**
+     * True: the install registers at first launch whatever the user chooses, and a choice to turn
+     * usage data off is sent too. False in the F-Droid build: this client sends nothing, the
+     * registration and that choice included, unless the terms are accepted and usage data is on.
+     */
+    private val registerRegardless: Boolean = true
 ) {
     private val flushLock = Mutex()
     private val registerLock = Mutex()
@@ -154,18 +158,10 @@ class TelemetryClient internal constructor(
         }
     }
 
-    /** First terms decision, or a later Settings choice. Consent is sent even when declined. */
+    /** First terms decision. Consent is sent even when declined, except as [registerRegardless] says. */
     fun recordConsent(usageData: Boolean, surface: ConsentSurface) {
         prefs.edit().putLong(KEY_CONSENT_AT, clock()).putBoolean(KEY_ENABLED, usageData).apply()
-        val event = TelemetryEvents.consent(usageData, surface)
-        if (isConfigured && TelemetrySchema.accepts(event)) {
-            runCatching {
-                if (!usageData) queue.retainConsent()
-                queue.append(QueuedEvent(UUID.randomUUID().toString(), event.name, clock(), sessionId, event.props))
-            }.onFailure {
-                GotchaLog.w(TAG) { "consent queue failed: ${it.javaClass.simpleName}" }
-            }
-        }
+        queueConsent(usageData, surface)
     }
 
     /** Records a Settings choice, including a toggle before the first terms decision. */
@@ -173,35 +169,36 @@ class TelemetryClient internal constructor(
         prefs.edit().putLong(KEY_CONSENT_AT, clock()).putBoolean(KEY_ENABLED, on)
             .remove(KEY_PAUSED_UNTIL).apply()
         executor.execute {
-            runCatching {
-                if (!on) queue.retainConsent()
-                if (isConfigured) {
-                    val event = TelemetryEvents.consent(on, ConsentSurface.SETTINGS)
-                    if (TelemetrySchema.accepts(event)) {
-                        queue.append(
-                            QueuedEvent(
-                                UUID.randomUUID().toString(),
-                                event.name,
-                                clock(),
-                                sessionId,
-                                event.props
-                            )
-                        )
-                    }
-                }
-            }.onFailure { GotchaLog.w(TAG) { "consent queue failed: ${it.javaClass.simpleName}" } }
+            queueConsent(on, ConsentSurface.SETTINGS)
             runCatching { afterRecorded() }
         }
     }
 
+    private fun queueConsent(on: Boolean, surface: ConsentSurface) {
+        runCatching {
+            if (!on && !registerRegardless) {
+                queue.clear()
+                return
+            }
+            if (!on) queue.retainConsent()
+            val event = TelemetryEvents.consent(on, surface)
+            if (isConfigured && TelemetrySchema.accepts(event)) {
+                queue.append(QueuedEvent(UUID.randomUUID().toString(), event.name, clock(), sessionId, event.props))
+            }
+        }.onFailure { GotchaLog.w(TAG) { "consent queue failed: ${it.javaClass.simpleName}" } }
+    }
+
+    /** Whether the usage-data server may be contacted at all: see [registerRegardless]. */
+    private val maySend: Boolean get() = registerRegardless || (hasConsent && enabled)
+
     /**
-     * Registration bypasses the usage switch and can be retried after a network failure.
-     * The F-Droid build waits for the first terms decision (see [registerBeforeConsent]).
+     * Registration can be retried after a network failure. It bypasses the usage switch, except in
+     * the F-Droid build, which registers only while usage data is on (see [registerRegardless]).
      */
     suspend fun ensureRegistered(): Boolean = withContext(Dispatchers.IO) {
         registerLock.withLock {
             if (registered) return@withLock true
-            if (!registerBeforeConsent && !hasConsent) return@withLock false
+            if (!maySend) return@withLock false
             val sent = sender ?: return@withLock false
             val installedAt = prefs.getLong(KEY_INSTALLED_AT, 0L).takeIf { it > 0L }
                 ?: (clock() / DAY_MS * DAY_MS).also { prefs.edit().putLong(KEY_INSTALLED_AT, it).apply() }
@@ -262,6 +259,7 @@ class TelemetryClient internal constructor(
     @Suppress("ReturnCount", "CyclomaticComplexMethod")
     private suspend fun flushLocked(force: Boolean): FlushOutcome {
         val sent = sender ?: return FlushOutcome.NOT_CONFIGURED
+        if (!maySend) return FlushOutcome.OFF
         if (paused()) return FlushOutcome.PAUSED
         if (!registered) {
             if (clock() < prefs.getLong(KEY_RETRY_AFTER, 0L)) return FlushOutcome.NOT_DUE
@@ -435,7 +433,7 @@ object Telemetry {
                 ?.let { TelemetrySender(it.url, it.key) },
             appInfo = { appInfo(app) },
             network = { networkState(app) },
-            registerBeforeConsent = !Channel.isFdroid
+            registerRegardless = !Channel.isFdroid
         )
     }
 

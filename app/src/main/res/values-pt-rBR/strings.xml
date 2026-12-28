@@ -1738,6 +1738,7 @@
     <string name="privacy_usage_data_switch">Compartilhar dados de uso</string>
     <string name="privacy_usage_data_mobile">Enviar também pelos dados móveis</string>
     <string name="privacy_usage_data_status_off">Desligado. Nada é enviado.</string>
+    <string name="privacy_usage_data_status_off_registered">Desligado. Só o registro da instalação e esta escolha são enviados.</string>
     <string name="privacy_usage_data_status_waiting">Ligado. Nada enviado ainda; os dados saem em lotes pelo Wi-Fi.</string>
     <string name="privacy_usage_data_status_sent">Ligado. Último envio: %1$s.</string>
     <string name="privacy_usage_data_status_paused">Ligado, mas pausado pelo servidor. O Gotcha tentará de novo mais tarde.</string>

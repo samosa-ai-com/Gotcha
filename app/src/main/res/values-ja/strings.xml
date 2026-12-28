@@ -1693,6 +1693,7 @@
     <string name="privacy_usage_data_switch">利用データを共有</string>
     <string name="privacy_usage_data_mobile">モバイルデータでも送信</string>
     <string name="privacy_usage_data_status_off">オフ。何も送信されません。</string>
+    <string name="privacy_usage_data_status_off_registered">オフ。インストールの登録とこの選択だけが送信されます。</string>
     <string name="privacy_usage_data_status_waiting">オン。まだ送信していません。Wi-Fi 接続時にまとめて送信します。</string>
     <string name="privacy_usage_data_status_sent">オン。最終送信: %1$s</string>
     <string name="privacy_usage_data_status_paused">オンですが、サーバーにより一時停止中です。Gotcha は後で再試行します。</string>

@@ -170,9 +170,11 @@ class ChatViewModelCompletionNotificationTest {
     private val inbox by lazy { LocalNotificationStore(application) }
 
     /** Marking a chat read is written off the main thread; waits for it. */
-    private fun waitForInbox(unread: Int) {
+    private fun waitForInbox(unread: Int) = waitUntil { inbox.unreadCount() == unread }
+
+    private fun waitUntil(done: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 5_000
-        while (System.currentTimeMillis() < deadline && inbox.unreadCount() != unread) {
+        while (System.currentTimeMillis() < deadline && !done()) {
             ShadowLooper.idleMainLooper()
             Thread.sleep(10)
         }
@@ -190,6 +192,8 @@ class ChatViewModelCompletionNotificationTest {
 
         viewModel.setForeground(true)
         waitForInbox(unread = 0)
+        // The change is announced just after the entry is written.
+        waitUntil { viewModel.inboxChanges.value > changesBefore }
 
         assertEquals(0, inbox.unreadCount())
         assertTrue(inbox.entries().single().read)

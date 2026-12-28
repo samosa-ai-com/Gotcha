@@ -1716,6 +1716,7 @@
     <string name="privacy_usage_data_switch">इस्तेमाल का डेटा शेयर करें</string>
     <string name="privacy_usage_data_mobile">मोबाइल डेटा पर भी भेजें</string>
     <string name="privacy_usage_data_status_off">बंद। कुछ नहीं भेजा जाता।</string>
+    <string name="privacy_usage_data_status_off_registered">बंद। सिर्फ़ इंस्टॉल का रजिस्ट्रेशन और यह विकल्प भेजा जाता है।</string>
     <string name="privacy_usage_data_status_waiting">चालू। अभी तक कुछ नहीं भेजा गया; डेटा Wi-Fi पर बैच में जाता है।</string>
     <string name="privacy_usage_data_status_sent">चालू। आख़िरी बार भेजा गया: %1$s।</string>
     <string name="privacy_usage_data_status_paused">चालू, पर सर्वर ने रोक रखा है। Gotcha बाद में फिर कोशिश करेगा।</string>
