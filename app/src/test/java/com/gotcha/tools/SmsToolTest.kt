@@ -8,6 +8,8 @@ import android.os.Looper
 import android.telephony.SmsManager
 import androidx.test.core.app.ApplicationProvider
 import com.gotcha.testsupport.ShadowSplittingSmsManager
+import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -30,6 +32,11 @@ class SmsToolTest {
     @Before
     fun setUp() {
         shadowOf(app).grantPermissions(Manifest.permission.SEND_SMS)
+    }
+
+    @After
+    fun tearDown() {
+        ShadowSplittingSmsManager.refusal = null
     }
 
     /** Sends off the main thread, as the executor does, and answers each part with [answers]. */
@@ -80,6 +87,18 @@ class SmsToolTest {
 
         assertFalse(result.success)
         assertTrue(result.message, result.message.contains("no mobile service"))
+    }
+
+    @Test
+    fun `a phone that refuses the text is not reported as a missing permission`() {
+        ShadowSplittingSmsManager.refusal = SecurityException("not now")
+        val granted = SmsTool(app).sendSms("+4917604069017", "hello")
+        assertFalse(granted.message, granted.success)
+        assertTrue(granted.message, granted.message.contains("was not sent"))
+        assertEquals(null, granted.needsPermission)
+
+        shadowOf(app).denyPermissions(Manifest.permission.SEND_SMS)
+        assertEquals(Manifest.permission.SEND_SMS, SmsTool(app).sendSms("+4917604069017", "hello").needsPermission)
     }
 
     @Test
